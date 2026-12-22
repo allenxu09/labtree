@@ -1,0 +1,71 @@
+---
+name: labtree
+description: >
+  Mandatory research workflow, naming freeze, traffic-light reporting, strict node-scoped
+  session logging, and hypothesis-tree state management via the global `labtree` CLI.
+  Activate whenever working inside any ML/AI research repository that contains `.labtree/`,
+  or whenever starting a new research project, pivoting an experiment, reporting progress,
+  or coordinating with Codex / Claude Code.
+---
+
+# labtree Research Workflow
+
+When working in a repository with `.labtree/` (or starting a new research project):
+
+## 1. Start of Every Session (Zero Context Bloat)
+1. Run `labtree brief` first to load the active node, pre-agreed pass/fail criteria, Graveyard of dead paths, and verified metrics.
+2. Read the repo's `AGENTS.md` (if present) for project-specific terminology and engineering rules.
+3. Record this conversation on the active node immediately:
+   ```bash
+   labtree session <node-id> --current --role work --title "<short plain topic>"
+   ```
+4. Respect the **Graveyard**: never re-propose components marked `dead` unless the user explicitly asks to revive them.
+
+## 2. Traffic-Light Reporting (ALWAYS FIRST LINE)
+Every progress or result report to the user MUST open with an explicit verdict:
+- **`【信号：🟢 好结果】`** — meets `pass_criteria`.
+- **`【信号：🔴 坏结果】`** — fails `pass_criteria`; recommend stopping or pivoting.
+- **`【信号：🟡 还得等】`** — decisive run/wave still in progress; state which run and measured ETA (`labtree update <node-id> --eta "..."`).
+- **`【信号：🟠 喜忧参半】`** — state clearly which metric won and which lost.
+
+Follow with at most 3 plain sentences:
+1. What this experiment/wave actually tests.
+2. Win or lose vs the strongest baseline (using human names from `.labtree/config.yaml` `aliases`).
+3. Recommended next action.
+
+## 3. Pre-Registered Gate, Benchmark Purity & Naming Freeze
+- **Pre-register before burning GPU**: Agree on a 1-sentence `pass_criteria` and save it via `labtree add/update --pass-criteria "..."`.
+- **Naming Freeze**: Never rename existing methods or baselines arbitrarily. Never leak raw code slugs or relative labels (`old`/`new`); always use concrete, self-explanatory names in `.labtree/config.yaml` `aliases`.
+- **Clean Node Metadata**: When creating a node (`labtree add`), always pass `--benchmark "<Dataset>"` (pure benchmark name only — keep step counts/KL/LR in hyperparams), `--model "<Backbone>"`, and `--metrics-source <local-runs-dir>`.
+
+## 4. Mandatory Bookkeeping via CLI (Zero Manual Board Work)
+Update `.labtree/tree.jsonl` automatically whenever state changes (`labtree ui` hot-reloads over SSE within 1 second):
+
+- **Update signal & ETA**:
+  ```bash
+  labtree signal <node-id> good|bad|waiting|mixed --why "<1-sentence verdict>" --eta "<HH:MM · ~45m>"
+  ```
+  Clear ETA with `--eta ""` as soon as runs finish or stop.
+- **Pivot / abandon a hypothesis**:
+  ```bash
+  labtree kill <old-id> --why "<1-sentence failure cause>"
+  labtree add <new-id> --parent <old-id> --title "<short title>" --benchmark "<Dataset>" --model "<Model>" --bet "<1-sentence goal>" --pass-criteria "<pass gate>" --metrics-source <runs-dir>
+  ```
+- **Record every Codex / reviewer session & decision**:
+  - Pass `labtree brief --for codex` before asking Codex to review.
+  - Log key conclusions:
+    ```bash
+    labtree debate <node-id> --by codex --topic "<plain topic>" --takeaway "<2-3 line conclusion>" --session "codex:<thread-id>"
+    ```
+  - Log standalone Codex audit/fix threads:
+    ```bash
+    labtree session <node-id> "codex:<thread-id>" --role review --title "<what Codex checked>"
+    ```
+- **Paper Writing & Multi-Agent Alignment**:
+  - Pass `labtree brief --for paper` to any paper-writing Agent so it only cites verified numbers, obeys the locked `aliases` naming freeze, and avoids Graveyard items.
+  - Record paper-writing chats with `--role paper`: `labtree session <node-id> --current --role paper --title "<paper section edit>"`.
+- **Live GPU probe (Single-GPU & Multi-GPU) & event-driven auto-sync**:
+  - When configuring `gpu_probe.command` (`--json`), emit `"node_id"`, `"eta"` / `"eta_min"`, per-worker `"eval_history"` (and optional `"gpu_ids": [0, 1]`), optional multi-GPU `"gpus": [{"index": 0, "name": "...", "util": 92, "mem_used_mib": 68000, "mem_total_mib": 81920, "temp_c": 61}, ...]`, and per-wave structured fields (`stage`, `extra`, `goal`, `model`, `benchmark`, `hparams`, `command`).
+  - `labtree ui` automatically runs `gpu_probe.rsync_command` on new eval checkpoints, wave completions, or worker switches (toggleable in Settings).
+- **Quick Terminal Utilities**:
+  - `labtree sync` · `labtree gpu` · `labtree metrics [node-id]` · `labtree sessions [node-id]` · `labtree doctor` · `labtree ui --daemon|--status|--stop`.

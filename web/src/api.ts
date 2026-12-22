@@ -1,0 +1,259 @@
+import type {
+  AutoSyncMode,
+  BriefResponse,
+  ConfigResponse,
+  CurveResponse,
+  DoctorResponse,
+  GpuProbeResponse,
+  GpuTestResponse,
+  LabTreeState,
+  NodeStatus,
+  PaperLink,
+  PaperOverviewResponse,
+  ProjectsResponse,
+  RepoRunRow,
+  SessionsResponse,
+} from './types';
+
+export async function fetchState(): Promise<LabTreeState> {
+  const res = await fetch('/api/state');
+  if (!res.ok) throw new Error(`Failed to load state (${res.status})`);
+  return res.json();
+}
+
+export async function fetchGpu(force = false): Promise<GpuProbeResponse> {
+  const res = await fetch(`/api/gpu${force ? '?force=1' : ''}`);
+  if (!res.ok) throw new Error(`Failed to load GPU (${res.status})`);
+  return res.json();
+}
+
+export async function fetchNodeCurves(nodeId: string): Promise<CurveResponse> {
+  const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/curves`);
+  if (!res.ok) throw new Error(`Failed to load curves (${res.status})`);
+  return res.json();
+}
+
+export async function fetchAllRuns(limit = 150): Promise<RepoRunRow[]> {
+  const res = await fetch(`/api/runs?limit=${limit}`);
+  if (!res.ok) throw new Error(`Failed to load runs (${res.status})`);
+  const data = await res.json();
+  return data.runs || [];
+}
+
+export async function fetchMultiRunCurves(paths: string[]): Promise<CurveResponse> {
+  const qs = paths.map((p) => `paths=${encodeURIComponent(p)}`).join('&');
+  const res = await fetch(`/api/runs/curves?${qs}`);
+  if (!res.ok) throw new Error(`Failed to load curves (${res.status})`);
+  return res.json();
+}
+
+export async function triggerRsync(): Promise<{ ok: boolean; output?: string; error?: string }> {
+  const res = await fetch('/api/gpu/rsync', { method: 'POST' });
+  return res.json();
+}
+
+export async function fetchBrief(
+  nodeId: string,
+  audience: 'agy' | 'codex' | 'paper' | 'raw',
+): Promise<BriefResponse> {
+  const res = await fetch(`/api/brief/${encodeURIComponent(nodeId)}?audience=${audience}`);
+  if (!res.ok) throw new Error(`Failed to compile brief (${res.status})`);
+  return res.json();
+}
+
+export async function updateNodeStatus(
+  nodeId: string,
+  status: NodeStatus,
+  verdict?: string,
+  signal?: 'waiting' | 'good' | 'bad' | 'mixed',
+  passCriteria?: string,
+  eta?: string,
+): Promise<void> {
+  const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      status,
+      verdict,
+      signal,
+      pass_criteria: passCriteria,
+      eta,
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed to update node (${res.status})`);
+}
+
+export async function fetchSessions(scope: 'project' | 'all' = 'project'): Promise<SessionsResponse> {
+  const res = await fetch(`/api/sessions?scope=${scope}`);
+  if (!res.ok) throw new Error(`Failed to load sessions (${res.status})`);
+  return res.json();
+}
+
+export async function linkNodeSession(
+  nodeId: string,
+  sessionId: string,
+  meta?: { source?: string; role?: string; title?: string },
+): Promise<void> {
+  const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      session_id: sessionId,
+      source: meta?.source || '',
+      role: meta?.role || 'work',
+      title: meta?.title || '',
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed to link session (${res.status})`);
+}
+
+export async function unlinkNodeSession(nodeId: string, sessionId: string): Promise<void> {
+  const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/sessions/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId }),
+  });
+  if (!res.ok) throw new Error(`Failed to remove session (${res.status})`);
+}
+
+export async function fetchProjects(): Promise<ProjectsResponse> {
+  const res = await fetch('/api/projects');
+  if (!res.ok) throw new Error(`Failed to load projects (${res.status})`);
+  return res.json();
+}
+
+export async function switchProject(path: string): Promise<ProjectsResponse> {
+  const res = await fetch('/api/projects/switch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to switch project (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function createProject(payload: {
+  path: string;
+  name: string;
+  subtitle?: string;
+  paper_repo?: string;
+  with_agents_md?: boolean;
+}): Promise<ProjectsResponse> {
+  const res = await fetch('/api/projects/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to create project (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function createNode(payload: {
+  id: string;
+  title: string;
+  parent?: string | null;
+  benchmark?: string;
+  model?: string;
+  bet?: string;
+  pass_criteria?: string;
+  metrics_source?: string;
+}): Promise<{ id: string }> {
+  const res = await fetch('/api/nodes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to create node (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchConfig(): Promise<ConfigResponse> {
+  const res = await fetch('/api/config');
+  if (!res.ok) throw new Error(`Failed to load config (${res.status})`);
+  return res.json();
+}
+
+export async function saveConfig(payload: {
+  raw_yaml?: string;
+  name?: string;
+  subtitle?: string;
+  paper_repo?: string;
+  figures_dir?: string;
+  ours_patterns?: string[];
+  gpu_probe?: {
+    label: string;
+    command: string;
+    rsync_command: string;
+    interval_seconds: number;
+    timeout_seconds?: number;
+    auto_sync: boolean;
+    auto_sync_mode?: AutoSyncMode;
+    auto_sync_interval_seconds?: number;
+    auto_sync_cooldown_seconds?: number;
+  } | null;
+}): Promise<void> {
+  const res = await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to save config (${res.status})`);
+  }
+}
+
+export async function fetchPaper(): Promise<PaperOverviewResponse> {
+  const res = await fetch('/api/paper');
+  if (!res.ok) throw new Error(`Failed to load paper info (${res.status})`);
+  return res.json();
+}
+
+export async function savePaperLinks(links: PaperLink[]): Promise<void> {
+  const res = await fetch('/api/paper/links', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ links }),
+  });
+  if (!res.ok) throw new Error(`Failed to save paper links (${res.status})`);
+}
+
+export async function markPaperSynced(nodeId?: string): Promise<void> {
+  const res = await fetch('/api/paper/mark-synced', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ node_id: nodeId || null }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to mark synced (${res.status})`);
+  }
+}
+
+export async function testGpuProbe(
+  command?: string,
+  timeoutSeconds?: number,
+): Promise<GpuTestResponse> {
+  const res = await fetch('/api/gpu/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command, timeout_seconds: timeoutSeconds }),
+  });
+  if (!res.ok) throw new Error(`Failed to test probe (${res.status})`);
+  return res.json();
+}
+
+export async function fetchDoctor(): Promise<DoctorResponse> {
+  const res = await fetch('/api/doctor');
+  if (!res.ok) throw new Error(`Failed to run doctor (${res.status})`);
+  return res.json();
+}

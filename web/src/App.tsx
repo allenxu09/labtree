@@ -1,0 +1,637 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BarChart2,
+  BookOpen,
+  Check,
+  Copy,
+  Eye,
+  FileText,
+  LayoutGrid,
+  PanelLeft,
+  Settings,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
+import {
+  createNode,
+  createProject,
+  fetchBrief,
+  fetchGpu,
+  fetchNodeCurves,
+  fetchProjects,
+  fetchState,
+  switchProject,
+  triggerRsync,
+  updateNodeStatus,
+} from './api';
+import { BriefModal } from './components/BriefModal';
+import { GpuPopover } from './components/GpuPopover';
+import { NewNodeModal } from './components/NewNodeModal';
+import { NewProjectModal } from './components/NewProjectModal';
+import { PaperPanel } from './components/PaperPanel';
+import { SessionsPanel } from './components/SessionsPanel';
+import { SettingsModal } from './components/SettingsModal';
+import { Sidebar, type NavView, type SeriesMode } from './components/Sidebar';
+import { StatusModal } from './components/StatusModal';
+import { SwanCharts } from './components/SwanCharts';
+import { SwanOverview } from './components/SwanOverview';
+import { Badge } from './components/ui/badge';
+import { Button } from './components/ui/button';
+import { loadUserPrefs, saveUserPrefs, type UserPrefs } from './lib/prefs';
+import { cn } from './lib/utils';
+import type {
+  BriefResponse,
+  CurveResponse,
+  GpuProbeResponse,
+  HoverReadout,
+  LabTreeState,
+  NodeStatus,
+  ProjectEntry,
+  SignalKind,
+} from './types';
+
+/* Official SwanLab-Dashboard palette (swanboard/utils/font.py) */
+const SWANLAB_PALETTE = [
+  '#528d59',
+  '#587ad2',
+  '#c24d46',
+  '#9cbe5d',
+  '#6ebad3',
+  '#dfb142',
+  '#6d4ba4',
+  '#40877c',
+  '#d47694',
+  '#905f4a',
+  '#b15fbb',
+  '#989fa3',
+];
+
+export default function App() {
+  const [state, setState] = useState<LabTreeState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [nav, setNav] = useState<NavView>('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
+  const [curves, setCurves] = useState<CurveResponse | null>(null);
+  const [curvesLoading, setCurvesLoading] = useState(false);
+  const [seriesMode, setSeriesMode] = useState<SeriesMode>(() => loadUserPrefs().defaultSeriesMode);
+
+  const handleChangePrefs = (next: UserPrefs) => {
+    setPrefs(next);
+    saveUserPrefs(next);
+    if (next.defaultSeriesMode !== prefs.defaultSeriesMode) {
+      setSeriesMode(next.defaultSeriesMode);
+    }
+  };
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [hoverReadout, setHoverReadout] = useState<HoverReadout | null>(null);
+
+  const [gpu, setGpu] = useState<GpuProbeResponse | null>(null);
+  const [gpuLoading, setGpuLoading] = useState(false);
+  const [rsyncBusy, setRsyncBusy] = useState(false);
+  const [rsyncMsg, setRsyncMsg] = useState<string | null>(null);
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newNodeOpen, setNewNodeOpen] = useState(false);
+  const [projects, setProjects] = useState<ProjectEntry[]>([]);
+  const [previewBrief, setPreviewBrief] = useState<BriefResponse | null>(null);
+
+  const loadProjects = useCallback(async () => {
+    try {
+      const res = await fetchProjects();
+      setProjects(res.projects || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadState = useCallback(async () => {
+    try {
+      const data = await fetchState();
+      setState(data);
+      setSelectedId((prev) => {
+        if (prev && data.nodes.some((n) => n.id === prev)) return prev;
+        return data.active_node_id || data.nodes[data.nodes.length - 1]?.id || null;
+      });
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const loadGpu = useCallback(async (force = false) => {
+    setGpuLoading(true);
+    try {
+      setGpu(await fetchGpu(force));
+    } catch {
+      // ignore
+    } finally {
+      setGpuLoading(false);
+    }
+  }, []);
+
+  const loadCurves = useCallback(async (nodeId: string | null) => {
+    if (!nodeId) {
+      setCurves(null);
+      return;
+    }
+    setCurvesLoading(true);
+    try {
+      setCurves(await fetchNodeCurves(nodeId));
+    } catch {
+      setCurves(null);
+    } finally {
+      setCurvesLoading(false);
+    }
+  }, []);
+
+  const gpuIntervalMs = Math.max(5, state?.config?.gpu_probe?.interval_seconds || 10) * 1000;
+
+  useEffect(() => {
+    loadState();
+    loadProjects();
+    loadGpu(false);
+  }, [loadState, loadProjects, loadGpu]);
+
+  useEffect(() => {
+    const t = window.setInterval(() => loadGpu(false), gpuIntervalMs);
+    return () => window.clearInterval(t);
+  }, [loadGpu, gpuIntervalMs]);
+
+  useEffect(() => {
+    if (state?.config?.name) {
+      document.title = `${state.config.name} · labtree`;
+    } else {
+      document.title = 'labtree';
+    }
+  }, [state?.config?.name]);
+
+  // Real-time SSE live reload: CLI updates & auto-sync refresh UI within 1s (zero manual F5!)
+  useEffect(() => {
+    if (!prefs.sseEnabled || window.location.search.includes('nosse=1')) return;
+    const es = new EventSource('/api/events');
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data) as { kind?: string };
+        if (msg.kind === 'state') {
+          loadState();
+          loadCurves(selectedId);
+        } else if (msg.kind === 'curves') {
+          loadState();
+          loadCurves(selectedId);
+          loadGpu(false);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    return () => es.close();
+  }, [loadState, loadCurves, loadGpu, selectedId, prefs.sseEnabled]);
+
+  useEffect(() => {
+    setHiddenIds(new Set());
+    setHoveredId(null);
+    setHoverReadout(null);
+    loadCurves(selectedId);
+  }, [selectedId, loadCurves]);
+
+  const activeSeries = useMemo(() => {
+    if (!curves) return [];
+    if (seriesMode === 'seeds' && curves.run_series && curves.run_series.length > 0) {
+      return curves.run_series;
+    }
+    return curves.series || [];
+  }, [curves, seriesMode]);
+
+  useEffect(() => {
+    if (activeSeries.length > 8) {
+      const keep = new Set(activeSeries.slice(0, 6).map((s) => s.id));
+      setHiddenIds(new Set(activeSeries.filter((s) => !keep.has(s.id)).map((s) => s.id)));
+    } else {
+      setHiddenIds(new Set());
+    }
+  }, [seriesMode, curves?.source, activeSeries.length]);
+
+  const colorMap = useMemo(() => {
+    const m = new Map<string, string>();
+    activeSeries.forEach((s, i) => m.set(s.id, SWANLAB_PALETTE[i % SWANLAB_PALETTE.length]));
+    return m;
+  }, [activeSeries]);
+
+  const copyText = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1800);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleCopyBrief = async (aud: 'agy' | 'codex' | 'paper') => {
+    if (!selectedId) return;
+    const br = await fetchBrief(selectedId, aud);
+    await copyText(`brief-${aud}`, br.markdown);
+  };
+
+  const handlePreviewBrief = async (aud: 'agy' | 'codex' | 'paper') => {
+    if (!selectedId) return;
+    setPreviewBrief(await fetchBrief(selectedId, aud));
+  };
+
+  const handleSaveStatus = async (
+    status: NodeStatus,
+    verdict: string,
+    signal: SignalKind,
+    passCriteria: string,
+    eta: string,
+  ) => {
+    if (!selectedId) return;
+    await updateNodeStatus(selectedId, status, verdict, signal, passCriteria, eta);
+    await loadState();
+  };
+
+  const handleSwitchProject = async (path: string) => {
+    const res = await switchProject(path);
+    setProjects(res.projects || []);
+    setSelectedId(null);
+    setCurves(null);
+    await loadState();
+    await loadGpu(true);
+  };
+
+  const handleCreateProject = async (payload: {
+    path: string;
+    name: string;
+    subtitle?: string;
+    paper_repo?: string;
+    with_agents_md?: boolean;
+  }) => {
+    const res = await createProject(payload);
+    setProjects(res.projects || []);
+    setSelectedId(null);
+    setCurves(null);
+    await loadState();
+    await loadGpu(true);
+  };
+
+  const handleCreateNode = async (payload: {
+    id: string;
+    title: string;
+    parent?: string | null;
+    benchmark?: string;
+    model?: string;
+    bet?: string;
+    pass_criteria?: string;
+    metrics_source?: string;
+  }) => {
+    const created = await createNode(payload);
+    await loadState();
+    await loadProjects();
+    setSelectedId(created.id);
+    setNav('overview');
+  };
+
+  const handleRsync = async () => {
+    setRsyncBusy(true);
+    setRsyncMsg(null);
+    try {
+      const res = await triggerRsync();
+      setRsyncMsg(res.ok ? '已同步最新曲线与指标' : res.error || '同步失败');
+      if (res.ok) {
+        await loadState();
+        await loadCurves(selectedId);
+      }
+    } finally {
+      setRsyncBusy(false);
+    }
+  };
+
+  if (error) {
+    return <div className="flex h-screen items-center justify-center text-rose-600">{error}</div>;
+  }
+  if (!state) {
+    return <div className="flex h-screen items-center justify-center text-[#9CA3AF]">Loading...</div>;
+  }
+
+  const node = state.nodes.find((n) => n.id === selectedId) ?? null;
+  const parentNode = node?.parent ? state.nodes.find((n) => n.id === node.parent) ?? null : null;
+
+  const topTabs: { key: NavView; label: string; icon: typeof LayoutGrid }[] = [
+    { key: 'overview', label: '概览', icon: LayoutGrid },
+    { key: 'charts', label: '图表对比视图', icon: BarChart2 },
+    { key: 'paper', label: '论文', icon: BookOpen },
+    {
+      key: 'notes',
+      label: node?.debates.length ? `会话与记录 (${node.debates.length})` : '会话与记录',
+      icon: FileText,
+    },
+  ];
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-white">
+      {sidebarOpen && (
+        <Sidebar
+          projectName={state.config.name}
+          projectSubtitle={state.config.subtitle}
+          currentRepoPath={state.repo_root}
+          projects={projects}
+          onSwitchProject={handleSwitchProject}
+          onOpenNewProject={() => setNewProjectOpen(true)}
+          onOpenNewNode={() => setNewNodeOpen(true)}
+          nodes={state.nodes}
+          selectedNodeId={selectedId}
+          onSelectNode={setSelectedId}
+          seriesMode={seriesMode}
+          onSeriesModeChange={setSeriesMode}
+          series={activeSeries}
+          hiddenIds={hiddenIds}
+          onToggleSeries={(id) =>
+            setHiddenIds((prev) => {
+              const next = new Set(prev);
+              if (next.has(id)) next.delete(id);
+              else next.add(id);
+              return next;
+            })
+          }
+          hoveredId={hoveredId}
+          onHoverSeries={setHoveredId}
+          hoverReadout={hoverReadout}
+          colorMap={colorMap}
+          aliases={state.config.aliases}
+        />
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col bg-white">
+        {/* Single Clean Top Bar: Tabs on Left, Controls on Right (pure white SwanLab style) */}
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#E5E8EB] bg-white px-5">
+          <div className="flex h-full items-center gap-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              className="mr-2 rounded-md p-1.5 text-[#555555] hover:bg-[#F3F4F6] cursor-pointer"
+              title="切换侧边栏"
+            >
+              <PanelLeft className="h-[18px] w-[18px]" />
+            </button>
+
+            <nav className="flex h-full items-center gap-5">
+              {topTabs.map(({ key, label, icon: Icon }) => {
+                const active = nav === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setNav(key)}
+                    className={cn(
+                      'relative inline-flex h-full items-center gap-2 text-[14.5px] transition-colors cursor-pointer whitespace-nowrap',
+                      active
+                        ? 'font-semibold text-[#111827] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:bg-[#1C74DD]'
+                        : 'font-normal text-[#555555] hover:text-[#111827]',
+                    )}
+                  >
+                    <Icon className={cn('h-4 w-4', active ? 'text-[#1C74DD]' : 'text-[#8C939D]')} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <GpuPopover
+              gpu={gpu}
+              aliases={state.config.aliases}
+              loading={gpuLoading}
+              windowMin={prefs.sparklineWindowMin}
+              timezone={prefs.timezone}
+              onRefresh={() => loadGpu(true)}
+              onRsync={handleRsync}
+              rsyncBusy={rsyncBusy}
+              rsyncMsg={rsyncMsg}
+            />
+
+            {node && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => handleCopyBrief('agy')}>
+                  {copiedKey === 'brief-agy' ? (
+                    <Check className="h-3.5 w-3.5 text-[#4e9553]" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-[#1C74DD]" />
+                  )}
+                  {copiedKey === 'brief-agy' ? '已复制' : 'Copy AGY'}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => handleCopyBrief('codex')}>
+                  {copiedKey === 'brief-codex' ? (
+                    <Check className="h-3.5 w-3.5 text-[#4e9553]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5 text-[#555555]" />
+                  )}
+                  Codex
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => handlePreviewBrief('agy')}
+                  title="预览启动包"
+                >
+                  <Eye className="h-4 w-4 text-[#555555]" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setStatusModalOpen(true)}
+                  title="更新信号与状态"
+                >
+                  <SlidersHorizontal className="h-4 w-4 text-[#555555]" />
+                </Button>
+              </>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setSettingsOpen(true)}
+              title="项目设置"
+            >
+              <Settings className="h-4 w-4 text-[#555555]" />
+            </Button>
+          </div>
+        </header>
+
+        {/* Main Content Canvas */}
+        <main className="flex-1 overflow-y-auto bg-white">
+          {nav === 'paper' ? (
+            <PaperPanel
+              nodes={state.nodes}
+              activeNode={node}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onSelectNode={(nid) => {
+                setSelectedId(nid);
+                setNav('overview');
+              }}
+              onStateChanged={loadState}
+            />
+          ) : !node ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-20 text-center">
+              <div className="text-[15px] font-medium text-[#374151]">当前项目还没有版本节点</div>
+              <Button onClick={() => setNewNodeOpen(true)}>创建第一个版本节点</Button>
+            </div>
+          ) : nav === 'charts' ? (
+            <SwanCharts
+              metrics={curves?.available_metrics || node.effective_metrics || state.config.metrics || []}
+              series={activeSeries}
+              hiddenIds={hiddenIds}
+              hoveredId={hoveredId}
+              colorMap={colorMap}
+              aliases={state.config.aliases}
+              loading={curvesLoading}
+              defaultSmoothing={prefs.defaultSmoothing}
+              onHoverReadout={setHoverReadout}
+            />
+          ) : nav === 'overview' ? (
+            <SwanOverview
+              node={node}
+              tableMetrics={(node.effective_metrics || state.config.metrics || curves?.available_metrics || []).filter(
+                (m) => m.in_table,
+              )}
+              curves={curves}
+              gpu={gpu}
+              colorMap={colorMap}
+              aliases={state.config.aliases}
+              oursPatterns={state.config.ours_patterns}
+              defaultDiffOnly={prefs.defaultDiffOnly}
+            />
+          ) : (
+            <div className="w-full px-8 py-6 space-y-7">
+              <SessionsPanel node={node} onLinked={loadState} />
+
+              {node.debates.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="text-[15.5px] font-semibold text-[#111827]">讨论结论</h2>
+                  <div className="divide-y divide-[#F0F2F5] rounded-lg border border-[#E5E8EB]">
+                    {node.debates.map((d) => (
+                      <div key={d.id} className="p-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Badge variant="secondary">{d.by}</Badge>
+                            <span className="text-[14.5px] font-medium text-[#111827]">{d.topic}</span>
+                          </div>
+                          {d.session_id && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => copyText(`deb-${d.id}`, d.session_id!)}
+                            >
+                              {copiedKey === `deb-${d.id}` ? (
+                                <Check className="h-3.5 w-3.5 text-[#4e9553]" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                              复制 ID
+                            </Button>
+                          )}
+                        </div>
+                        <p className="mt-1.5 max-w-[88ch] text-[13.5px] leading-relaxed text-[#555555]">
+                          {d.takeaway}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {node.key_files.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="text-[15.5px] font-semibold text-[#111827]">核心文件</h2>
+                  <div className="flex flex-wrap gap-2">
+                    {node.key_files.map((fp) => (
+                      <button
+                        key={fp}
+                        type="button"
+                        onClick={() => copyText(`f-${fp}`, fp)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5E8EB] bg-[#F8F9FA] px-3 py-1.5 font-mono text-[13px] text-[#111827] hover:bg-[#F3F4F6] cursor-pointer"
+                      >
+                        <span>{fp}</span>
+                        {copiedKey === `f-${fp}` ? (
+                          <Check className="h-3.5 w-3.5 text-[#4e9553]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-[#9CA3AF]" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {node.diff_stat && (
+                <section className="space-y-2.5">
+                  <h2 className="text-[15.5px] font-semibold text-[#111827]">
+                    相对 {parentNode?.id} 代码改动
+                  </h2>
+                  <pre className="overflow-x-auto rounded-lg border border-[#E5E8EB] bg-[#F8F9FA] p-4 font-mono text-[13px] leading-relaxed text-[#374151]">
+                    {node.diff_stat}
+                  </pre>
+                </section>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {statusModalOpen && node && (
+        <StatusModal
+          node={node}
+          onClose={() => setStatusModalOpen(false)}
+          onSave={handleSaveStatus}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          prefs={prefs}
+          onChangePrefs={handleChangePrefs}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={async () => {
+            await loadState();
+            await loadProjects();
+            await loadGpu(true);
+          }}
+        />
+      )}
+
+      {newProjectOpen && (
+        <NewProjectModal
+          onClose={() => setNewProjectOpen(false)}
+          onCreate={handleCreateProject}
+        />
+      )}
+
+      {newNodeOpen && (
+        <NewNodeModal
+          nodes={state.nodes}
+          defaultParentId={selectedId}
+          onClose={() => setNewNodeOpen(false)}
+          onCreate={handleCreateNode}
+        />
+      )}
+
+      {previewBrief && (
+        <BriefModal
+          brief={previewBrief}
+          onSwitchAudience={async (aud) => {
+            setPreviewBrief(await fetchBrief(previewBrief.node_id, aud));
+          }}
+          onCopy={() => copyText('modal-brief', previewBrief.markdown)}
+          copied={copiedKey === 'modal-brief'}
+          onClose={() => setPreviewBrief(null)}
+        />
+      )}
+    </div>
+  );
+}

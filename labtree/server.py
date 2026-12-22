@@ -1,0 +1,685 @@
+"""FastAPI backend serving .labtree state, GPU radar, multi-project switching, SSE live reload, and the SPA."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+import yaml
+
+from labtree.brief import TargetAudience, compile_brief
+from labtree.metrics import (
+    compute_parent_deltas,
+    effective_node_config,
+    load_curves_from_dir,
+    resolve_node_metrics,
+)
+from labtree.models import GpuProbeConfig, NodeStatus, PaperLink, ProjectConfig, SignalKind
+from labtree.paper import inspect_paper
+from labtree.probe import GpuProbeRunner
+from labtree.registry import list_projects, register_project
+from labtree.sessions import discover_sessions, lookup_session_by_id
+from labtree.store import LABTREE_DIR, LabTreeStore, TZ_BJ, git_diff_stat, git_head_meta
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class StatusUpdateBody(BaseModel):
+    status: NodeStatus
+    signal: SignalKind | None = None
+    eta: str | None = None
+    pass_criteria: str | None = None
+    verdict: str | None = None
+
+
+class LinkSessionBody(BaseModel):
+    session_id: str
+    source: str = ""
+    role: str = "work"
+    title: str = ""
+
+
+class SwitchProjectBody(BaseModel):
+    path: str
+
+
+class CreateProjectBody(BaseModel):
+    path: str
+    name: str
+    subtitle: str = ""
+    paper_repo: str | None = None
+    with_agents_md: bool = True
+
+
+class CreateNodeBody(BaseModel):
+    id: str
+    title: str
+    parent: str | None = None
+    benchmark: str = ""
+    model: str = ""
+    bet: str = ""
+    pass_criteria: str = ""
+    metrics_source: str | None = None
+
+
+class ConfigUpdateBody(BaseModel):
+    raw_yaml: str | None = None
+    name: str | None = None
+    subtitle: str | None = None
+    paper_repo: str | None = None
+    figures_dir: str | None = None
+    ours_patterns: list[str] | None = None
+    gpu_probe: dict[str, Any] | None = None
+
+
+class PaperLinksBody(BaseModel):
+    links: list[PaperLink]
+
+
+class MarkPaperSyncedBody(BaseModel):
+    node_id: str | None = None
+
+
+class TestProbeBody(BaseModel):
+    command: str | None = None
+    timeout_seconds: int | None = None
+
+
+def _dir_latest_mtime(path_str: str | None) -> dict[str, Any]:
+    if not path_str:
+        return {"exists": False}
+    p = Path(path_str).expanduser()
+    if not p.exists():
+        return {"exists": False, "path": str(p)}
+    latest = 0.0
+    latest_name = ""
+    try:
+        for f in p.iterdir():
+            if f.name.startswith("."):
+                continue
+            st = f.stat().st_mtime
+            if st > latest:
+                latest = st
+                latest_name = f.name
+    except Exception:
+        pass
+    updated = datetime.fromtimestamp(latest, tz=TZ_BJ).strftime("%m-%d %H:%M") if latest else ""
+    return {"exists": True, "path": str(p), "updated_at": updated, "latest_file": latest_name}
+
+
+def create_app(repo_root: Path) -> FastAPI:
+    init_store = LabTreeStore(repo_root)
+    if (init_store.root / LABTREE_DIR).is_dir():
+        try:
+            init_cfg = init_store.load_config()
+            register_project(init_store.root, name=init_cfg.name, subtitle=init_cfg.subtitle)
+        except Exception:
+            register_project(init_store.root)
+
+    ctx: dict[str, Any] = {
+        "store": init_store,
+        "probe": GpuProbeRunner(init_store.root),
+        "project_version": 0,
+    }
+    session_meta_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+    def _store() -> LabTreeStore:
+        return ctx["store"]
+
+    def _probe() -> GpuProbeRunner:
+        return ctx["probe"]
+
+    def _switch_to(target_path: Path) -> LabTreeStore:
+        st = LabTreeStore(target_path)
+        cfg = st.load_config()
+        register_project(st.root, name=cfg.name, subtitle=cfg.subtitle)
+        ctx["store"] = st
+        ctx["probe"] = GpuProbeRunner(st.root)
+        ctx["project_version"] += 1
+        return st
+
+    def _cached_session_lookup(sid: str) -> dict[str, Any] | None:
+        now = time.monotonic()
+        hit = session_meta_cache.get(sid)
+        if hit and (now - hit[0]) < 60.0:
+            return hit[1]
+        meta = lookup_session_by_id(sid)
+        session_meta_cache[sid] = (now, meta)
+        return meta
+
+    def _dir_tree_sig(store: LabTreeStore, path_str: str | None) -> tuple[int, int]:
+        if not path_str:
+            return (0, 0)
+        p = Path(path_str).expanduser()
+        if not p.is_absolute():
+            p = (store.root / p).resolve()
+        if not p.exists():
+            return (0, 0)
+        if p.is_file():
+            try:
+                st = p.stat()
+                return (1, st.st_mtime_ns)
+            except Exception:
+                return (0, 0)
+        count = 0
+        latest = 0
+        try:
+            for f in p.rglob("*"):
+                if f.name in ("metrics.jsonl", "summary.json", "config.json"):
+                    count += 1
+                    mt = f.stat().st_mtime_ns
+                    if mt > latest:
+                        latest = mt
+        except Exception:
+            pass
+        return (count, latest)
+
+    def _state_file_sig() -> tuple[int, int, int]:
+        st = _store()
+        t_mt = st.tree_path.stat().st_mtime_ns if st.tree_path.exists() else 0
+        c_mt = st.config_path.stat().st_mtime_ns if st.config_path.exists() else 0
+        return (ctx["project_version"], t_mt, c_mt)
+
+    app = FastAPI(title="labtree", version="0.2.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8765",
+            "http://127.0.0.1:8765",
+        ],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/projects")
+    def get_projects() -> dict[str, Any]:
+        st = _store()
+        return {
+            "current": str(st.root),
+            "projects": list_projects(st.root),
+        }
+
+    @app.post("/api/projects/switch")
+    def switch_project(body: SwitchProjectBody) -> dict[str, Any]:
+        target = Path(body.path).expanduser().resolve()
+        if not (target / LABTREE_DIR).is_dir():
+            raise HTTPException(status_code=400, detail=f"Not a labtree project (missing .labtree/): {target}")
+        st = _switch_to(target)
+        return {"ok": True, "current": str(st.root), "projects": list_projects(st.root)}
+
+    @app.post("/api/projects/create")
+    def create_project(body: CreateProjectBody) -> dict[str, Any]:
+        raw_path = body.path.strip()
+        name = body.name.strip()
+        if not raw_path or not name:
+            raise HTTPException(status_code=400, detail="Project path and name are required.")
+        target = Path(raw_path).expanduser()
+        if not target.is_absolute():
+            target = (Path.home() / target).resolve()
+        else:
+            target = target.resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        st = LabTreeStore(target)
+        cfg = ProjectConfig(
+            name=name,
+            subtitle=body.subtitle.strip(),
+            paper_repo=body.paper_repo.strip() if body.paper_repo and body.paper_repo.strip() else None,
+        )
+        st.init(cfg)
+        if body.with_agents_md:
+            from labtree.cli import AGENTS_SNIPPET
+
+            agents_path = target / "AGENTS.md"
+            existing = agents_path.read_text(encoding="utf-8") if agents_path.exists() else ""
+            if ".labtree/tree.jsonl" not in existing:
+                sep = "\n\n" if existing and not existing.endswith("\n\n") else ""
+                agents_path.write_text(existing + sep + AGENTS_SNIPPET, encoding="utf-8")
+        _switch_to(target)
+        return {"ok": True, "current": str(target), "projects": list_projects(target)}
+
+    @app.get("/api/state")
+    def get_state() -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        nodes = store.load_nodes()
+        by_id = {n.id: n for n in nodes}
+        active = store.active_node()
+
+        code_meta = git_head_meta(store.root)
+        paper_meta = git_head_meta(cfg.paper_repo)
+        figures_meta = _dir_latest_mtime(cfg.figures_dir)
+
+        paper_sync = "untracked"
+        paper_sync_note = ""
+        if paper_meta.get("exists") and paper_meta.get("sha"):
+            if active and active.paper_sha:
+                if active.paper_sha == paper_meta["sha"]:
+                    if active.status == "bet":
+                        paper_sync = "pending"
+                        paper_sync_note = f"当前实验 {active.id} 尚未回写论文"
+                    else:
+                        paper_sync = "synced"
+                        paper_sync_note = "与当前节点对齐"
+                else:
+                    paper_sync = "updated"
+                    paper_sync_note = f"论文已推进至 {paper_meta['sha']}（节点记录 {active.paper_sha}）"
+            else:
+                paper_sync = "linked"
+
+        resolved_metrics = {n.id: resolve_node_metrics(store.root, n, cfg) for n in nodes}
+        enriched_nodes: list[dict[str, Any]] = []
+        for n in nodes:
+            parent_node = by_id.get(n.parent) if n.parent else None
+            parent_metrics = resolved_metrics.get(parent_node.id, []) if parent_node else []
+            cur_metrics = resolved_metrics[n.id]
+            diff_stat = (
+                git_diff_stat(store.root, parent_node.code_sha, n.code_sha)
+                if parent_node and parent_node.code_sha and n.code_sha
+                else ""
+            )
+            data = n.model_dump()
+            eff_cfg = effective_node_config(cfg, n)
+            data["metrics"] = compute_parent_deltas(cur_metrics, parent_metrics, eff_cfg)
+            data["effective_metrics"] = [s.model_dump() for s in eff_cfg.metrics]
+            data["metrics_live"] = bool(n.metrics_source and cur_metrics != n.metrics)
+            data["diff_stat"] = diff_stat
+            recs = []
+            for rec in n.session_records:
+                rd = rec.model_dump()
+                meta = _cached_session_lookup(rec.id)
+                sort_ts = 0.0
+                if meta:
+                    if not rd.get("title") and meta.get("title"):
+                        rd["title"] = meta["title"]
+                    if meta.get("source") and rd.get("source") in ("", "other"):
+                        rd["source"] = meta["source"]
+                    if meta.get("updated_at"):
+                        rd["created_at"] = meta["updated_at"]
+                    if meta.get("run_state"):
+                        rd["run_state"] = meta["run_state"]
+                    if meta.get("archived"):
+                        rd["archived"] = True
+                    sort_ts = float(meta.get("updated_ts") or 0.0)
+                if sort_ts <= 0.0 and rd.get("created_at"):
+                    try:
+                        raw_ts = rd["created_at"].replace(" UTC+8", "")
+                        dt = datetime.strptime(raw_ts, "%Y-%m-%d %H:%M:%S").replace(
+                            tzinfo=ZoneInfo("Asia/Shanghai")
+                        )
+                        sort_ts = dt.timestamp()
+                    except Exception:
+                        pass
+                rd["_sort_ts"] = sort_ts
+                recs.append(rd)
+            recs.sort(key=lambda r: r.get("_sort_ts") or 0.0, reverse=True)
+            for rd in recs:
+                rd.pop("_sort_ts", None)
+            data["session_records"] = recs
+            enriched_nodes.append(data)
+
+        return {
+            "config": cfg.model_dump(),
+            "repo_root": str(store.root),
+            "code": code_meta,
+            "paper": {**paper_meta, "sync": paper_sync, "sync_note": paper_sync_note},
+            "figures": figures_meta,
+            "active_node_id": active.id if active else None,
+            "nodes": enriched_nodes,
+        }
+
+    @app.post("/api/nodes")
+    def create_node(body: CreateNodeBody) -> dict[str, Any]:
+        store = _store()
+        slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", body.id.strip()).strip("-")
+        if not slug or not body.title.strip():
+            raise HTTPException(status_code=400, detail="Node ID and title are required.")
+        if store.get_node(slug):
+            raise HTTPException(status_code=400, detail=f"Node ID already exists: {slug}")
+        node = store.add_node(
+            node_id=slug,
+            title=body.title.strip(),
+            parent=body.parent if body.parent else None,
+            benchmark=body.benchmark.strip(),
+            model=body.model.strip(),
+            bet=body.bet.strip(),
+            pass_criteria=body.pass_criteria.strip(),
+            metrics_source=body.metrics_source.strip() if body.metrics_source and body.metrics_source.strip() else None,
+        )
+        return node.model_dump()
+
+    @app.get("/api/events")
+    async def sse_events(request: Request) -> StreamingResponse:
+        async def event_stream():
+            prev_state = _state_file_sig()
+            st = _store()
+            active = st.active_node()
+            prev_curves = _dir_tree_sig(st, active.metrics_source if active else None)
+            prev_sync = _probe().sync_version
+            ticks = 0
+            yield f"data: {json.dumps({'kind': 'connected'})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(1.0)
+                ticks += 1
+                st = _store()
+                cur_state = _state_file_sig()
+                if cur_state != prev_state:
+                    prev_state = cur_state
+                    active = st.active_node()
+                    prev_curves = _dir_tree_sig(st, active.metrics_source if active else None)
+                    prev_sync = _probe().sync_version
+                    yield f"data: {json.dumps({'kind': 'state'})}\n\n"
+                    continue
+                cur_sync = _probe().sync_version
+                cur_curves = _dir_tree_sig(st, active.metrics_source if active else None)
+                if cur_sync != prev_sync or cur_curves != prev_curves:
+                    prev_sync = cur_sync
+                    prev_curves = cur_curves
+                    yield f"data: {json.dumps({'kind': 'curves'})}\n\n"
+                    continue
+                if ticks % 20 == 0:
+                    yield ": ping\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        raw_yaml = store.config_path.read_text(encoding="utf-8") if store.config_path.exists() else ""
+        return {"config": cfg.model_dump(), "raw_yaml": raw_yaml, "path": str(store.config_path)}
+
+    @app.post("/api/config")
+    def save_config(body: ConfigUpdateBody) -> dict[str, Any]:
+        store = _store()
+        if body.raw_yaml is not None:
+            try:
+                raw_obj = yaml.safe_load(body.raw_yaml) or {}
+                cfg = ProjectConfig.model_validate(raw_obj)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid config.yaml: {exc}") from exc
+            store.config_path.write_text(body.raw_yaml, encoding="utf-8")
+            register_project(store.root, name=cfg.name, subtitle=cfg.subtitle)
+            return {"ok": True, "config": cfg.model_dump()}
+
+        cfg = store.load_config()
+        updates: dict[str, Any] = {}
+        if body.name is not None:
+            updates["name"] = body.name.strip() or cfg.name
+        if body.subtitle is not None:
+            updates["subtitle"] = body.subtitle.strip()
+        if body.paper_repo is not None:
+            updates["paper_repo"] = body.paper_repo.strip() or None
+        if body.figures_dir is not None:
+            updates["figures_dir"] = body.figures_dir.strip() or None
+        if body.ours_patterns is not None:
+            updates["ours_patterns"] = [p.strip() for p in body.ours_patterns if p.strip()]
+        if body.gpu_probe is not None:
+            cmd = str(body.gpu_probe.get("command") or "").strip()
+            rcmd = str(body.gpu_probe.get("rsync_command") or "").strip()
+            if cmd or rcmd:
+                mode = str(body.gpu_probe.get("auto_sync_mode") or "event_and_periodic")
+                if mode not in ("off", "event", "event_and_periodic"):
+                    mode = "event_and_periodic"
+                auto_sync_flag = mode != "off"
+                updates["gpu_probe"] = GpuProbeConfig(
+                    label=str(body.gpu_probe.get("label") or "Remote GPU").strip(),
+                    command=cmd,
+                    rsync_command=rcmd,
+                    interval_seconds=max(5, int(body.gpu_probe.get("interval_seconds") or 10)),
+                    timeout_seconds=max(3, int(body.gpu_probe.get("timeout_seconds") or 12)),
+                    auto_sync=auto_sync_flag,
+                    auto_sync_mode=mode,  # type: ignore[arg-type]
+                    auto_sync_interval_seconds=max(30, int(body.gpu_probe.get("auto_sync_interval_seconds") or 120)),
+                    auto_sync_cooldown_seconds=max(15, int(body.gpu_probe.get("auto_sync_cooldown_seconds") or 45)),
+                )
+            else:
+                updates["gpu_probe"] = None
+        new_cfg = cfg.model_copy(update=updates)
+        store.save_config(new_cfg)
+        register_project(store.root, name=new_cfg.name, subtitle=new_cfg.subtitle)
+        return {"ok": True, "config": new_cfg.model_dump()}
+
+    @app.get("/api/paper")
+    def get_paper() -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        nodes = store.load_nodes()
+        active = store.active_node()
+        return inspect_paper(cfg, nodes, active)
+
+    @app.post("/api/paper/links")
+    def save_paper_links(body: PaperLinksBody) -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        new_cfg = cfg.model_copy(update={"paper_links": body.links})
+        store.save_config(new_cfg)
+        return {"ok": True, "links": [lk.model_dump() for lk in new_cfg.paper_links]}
+
+    @app.post("/api/paper/mark-synced")
+    def mark_paper_synced(body: MarkPaperSyncedBody) -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        head = git_head_meta(cfg.paper_repo) if cfg.paper_repo else {"exists": False}
+        sha = head.get("sha")
+        if not sha:
+            raise HTTPException(status_code=400, detail="Paper repository has no git commit SHA.")
+        target = store.get_node(body.node_id) if body.node_id else store.active_node()
+        if not target:
+            raise HTTPException(status_code=404, detail="No active node found.")
+        updated = store.update_node(target.id, paper_sha=sha)
+        return {"ok": True, "node_id": updated.id, "paper_sha": sha}
+
+    @app.get("/api/gpu")
+    def get_gpu(force: bool = Query(default=False)) -> dict[str, Any]:
+        cfg = _store().load_config()
+        return _probe().poll(cfg.gpu_probe, force=force)
+
+    @app.post("/api/gpu/rsync")
+    def trigger_rsync() -> dict[str, Any]:
+        cfg = _store().load_config()
+        return _probe().run_rsync(cfg.gpu_probe)
+
+    @app.post("/api/gpu/test")
+    def test_gpu_probe(body: TestProbeBody) -> dict[str, Any]:
+        cfg = _store().load_config()
+        return _probe().test_probe(
+            cfg.gpu_probe,
+            command_override=body.command,
+            timeout_override=body.timeout_seconds,
+        )
+
+    @app.get("/api/doctor")
+    def get_doctor() -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        nodes = store.load_nodes()
+        active = store.active_node()
+        checks: list[dict[str, Any]] = []
+
+        checks.append({"label": "config.yaml", "ok": True, "detail": f"{cfg.name} · {len(nodes)} 个版本节点"})
+        if cfg.swanlab_url:
+            checks.append({"label": "残留配置", "ok": False, "detail": f"检测到旧 swanlab_url: {cfg.swanlab_url}"})
+
+        if active:
+            has_meta = bool(active.benchmark and active.model)
+            checks.append(
+                {
+                    "label": f"活跃节点 ({active.id})",
+                    "ok": has_meta,
+                    "detail": f"{active.benchmark or '缺 benchmark'} · {active.model or '缺 model'}",
+                }
+            )
+            if not active.metrics_source:
+                checks.append({"label": "实验数据源 (metrics_source)", "ok": False, "detail": "未配置，图表页将无曲线"})
+            else:
+                ms = (store.root / active.metrics_source).resolve()
+                if ms.exists():
+                    mc = len(list(ms.rglob("metrics.jsonl")))
+                    checks.append({"label": "实验数据源 (metrics_source)", "ok": True, "detail": f"{active.metrics_source} ({mc} 个 metrics.jsonl)"})
+                else:
+                    checks.append({"label": "实验数据源 (metrics_source)", "ok": False, "detail": f"本地目录不存在: {active.metrics_source}"})
+            checks.append(
+                {
+                    "label": "节点会话登记",
+                    "ok": len(active.session_records) > 0,
+                    "detail": f"已登记 {len(active.session_records)} 条会话" if active.session_records else "暂未登记，建议执行 labtree session --current",
+                }
+            )
+        else:
+            checks.append({"label": "活跃节点", "ok": False, "detail": "还没有创建版本节点"})
+
+        if cfg.paper_repo:
+            pp = Path(cfg.paper_repo).expanduser()
+            checks.append(
+                {
+                    "label": "论文仓库 (paper_repo)",
+                    "ok": pp.exists(),
+                    "detail": str(pp) if pp.exists() else f"路径不存在: {cfg.paper_repo}",
+                }
+            )
+        else:
+            checks.append({"label": "论文仓库 (paper_repo)", "ok": True, "detail": "未配置（可选）"})
+
+        if cfg.gpu_probe and cfg.gpu_probe.command:
+            mode = "关闭" if not cfg.gpu_probe.auto_sync else cfg.gpu_probe.auto_sync_mode
+            checks.append(
+                {
+                    "label": "GPU 探针与同步",
+                    "ok": True,
+                    "detail": f"{cfg.gpu_probe.label} · 轮询 {cfg.gpu_probe.interval_seconds}s · 自动同步 {mode}",
+                }
+            )
+        else:
+            checks.append({"label": "GPU 探针", "ok": True, "detail": "未配置（可选）"})
+
+        return {"ok": all(c["ok"] for c in checks), "checks": checks}
+
+    @app.get("/api/brief/{node_id}")
+    def get_brief(
+        node_id: str,
+        audience: TargetAudience = Query(default="agy"),
+    ) -> dict[str, Any]:
+        store = _store()
+        if not store.get_node(node_id):
+            raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
+        md = compile_brief(store, node_id=node_id, audience=audience)
+        return {
+            "node_id": node_id,
+            "audience": audience,
+            "markdown": md,
+            "chars": len(md),
+            "est_tokens": max(1, len(md) // 3),
+        }
+
+    @app.get("/api/nodes/{node_id}/curves")
+    def get_node_curves(node_id: str) -> dict[str, Any]:
+        store = _store()
+        node = store.get_node(node_id)
+        if not node:
+            raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
+        eff_cfg = effective_node_config(store.load_config(), node)
+        return load_curves_from_dir(store.root, node.metrics_source, eff_cfg)
+
+    @app.post("/api/nodes/{node_id}/status")
+    def set_node_status(node_id: str, body: StatusUpdateBody) -> dict[str, Any]:
+        store = _store()
+        try:
+            node = store.update_node(
+                node_id,
+                status=body.status,
+                signal=body.signal,
+                eta=body.eta,
+                pass_criteria=body.pass_criteria,
+                verdict=body.verdict if body.verdict is not None else None,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return node.model_dump()
+
+    @app.get("/api/sessions")
+    def get_sessions(scope: str = Query(default="project")) -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        nodes = store.load_nodes()
+        return discover_sessions(store.root, cfg, nodes, scope="all" if scope == "all" else "project")
+
+    @app.post("/api/nodes/{node_id}/sessions")
+    def link_node_session(node_id: str, body: LinkSessionBody) -> dict[str, Any]:
+        store = _store()
+        try:
+            title = body.title.strip()
+            source = body.source.strip()
+            created_at = ""
+            if not title:
+                meta = lookup_session_by_id(body.session_id)
+                if meta:
+                    title = meta.get("title") or ""
+                    if not source and meta.get("source"):
+                        source = meta["source"]
+                    created_at = meta.get("updated_at") or ""
+            node = store.link_session(
+                node_id,
+                body.session_id,
+                source=source,
+                role=body.role or "work",
+                title=title,
+                created_at=created_at,
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return node.model_dump()
+
+    @app.post("/api/nodes/{node_id}/sessions/remove")
+    def unlink_node_session(node_id: str, body: LinkSessionBody) -> dict[str, Any]:
+        store = _store()
+        try:
+            node = store.unlink_session(node_id, body.session_id)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return node.model_dump()
+
+    assets_dir = STATIC_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str) -> Any:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API route not found")
+        index = STATIC_DIR / "index.html"
+        if index.exists():
+            candidate = STATIC_DIR / full_path
+            if full_path and candidate.is_file() and STATIC_DIR in candidate.resolve().parents:
+                return FileResponse(str(candidate))
+            return FileResponse(str(index))
+        return HTMLResponse(
+            "<h1>labtree UI not built yet</h1><p>Run <code>cd web && pnpm build</code> inside labtree repo.</p>",
+            status_code=503,
+        )
+
+    return app
+
+
+def create_app_from_env() -> FastAPI:
+    repo = Path(os.environ.get("LABTREE_REPO") or Path.cwd()).resolve()
+    return create_app(repo)
