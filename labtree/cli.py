@@ -12,25 +12,36 @@ import time
 import webbrowser
 from pathlib import Path
 
+from typing import Any
+
 import click
 import uvicorn
 
-from labtree.brief import compile_brief
+from labtree.brief import compile_brief, compile_scoped_brief
 from labtree.metrics import effective_node_config, resolve_node_metrics
-from labtree.models import GpuProbeConfig, MetricRow, MetricSpec, ProjectConfig
+from labtree.models import (
+    GpuProbeConfig,
+    MetricRow,
+    MetricSpec,
+    PaperClaim,
+    PaperLink,
+    ProjectConfig,
+)
+from labtree.paper import inspect_paper
 from labtree.probe import GpuProbeRunner
 from labtree.registry import register_project
 from labtree.server import create_app
 from labtree.store import LABTREE_DIR, LabTreeStore, find_repo_root
 
 AGENTS_SNIPPET = """
-## Research Workflow, Naming Freeze & Traffic-Light Reporting (`.labtree`)
+## Research Workflow, Naming Freeze & Status Reporting (`.labtree`)
 
-### 1. Traffic-Light Reporting (ALWAYS FIRST LINE)
-- Every progress or result update to the user MUST begin with an explicit verdict:
-  - **`【信号：🟢 好结果】`** (meets pass criteria) / **`【信号：🔴 坏结果】`** (fails pass criteria, stop or pivot) / **`【信号：🟡 还得等】`** (key wave still running, state exactly which wave) / **`【信号：🟠 喜忧参半】`**
+### 1. Status Reporting (ALWAYS FIRST LINE)
+- Every progress or result update to the user MUST begin with an explicit status:
+  - **`【状态：🟢 已通过】`** (meets pass criteria) / **`【状态：🔴 未通过】`** (fails pass criteria, stop or pivot) / **`【状态：🟡 进行中】`** (key wave still running, state exactly which wave) / **`【状态：🟠 待定】`**
 - Follow immediately with 3 plain lines: (1) What this wave tests, (2) Win or lose vs strongest baseline, (3) Recommended next action.
 - **Pre-register Pass/Fail before burning GPU**: Before starting a new wave, agree on a 1-sentence `pass_criteria` and save it via `labtree add/update --pass-criteria "..."`.
+- **Keep Hypotheses & Paper Synced**: Use `labtree claim add/set` and `labtree paper link/status` so experiment outcomes stay coupled with paper claims and tables.
 
 ### 2. Naming Freeze & Plain Language (STRICT)
 - **Never rename existing methods/baselines arbitrarily**: Once a method/baseline is registered in `.labtree/config.yaml` (`aliases.arms`), reuse that exact name across scripts, tables, paper prose, and chat. New variants must keep the base name + short parenthetical qualifier.
@@ -556,6 +567,183 @@ def cmd_install_skill(target: str) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
         click.echo(f"Installed skill -> {dest}")
+
+
+@main.group("claim", help="Manage paper hypotheses / claims linked to experiment nodes.")
+def grp_claim() -> None:
+    pass
+
+
+@grp_claim.command("ls", help="List all recorded paper hypotheses / claims.")
+@click.pass_context
+def cmd_claim_ls(ctx: click.Context) -> None:
+    store = _store(ctx.obj["repo"])
+    cfg = store.load_config()
+    if not cfg.paper_claims:
+        click.echo("No claims recorded yet. Add one with `labtree claim add H1 --title \"...\"`.")
+        return
+    for c in cfg.paper_claims:
+        nids = ", ".join(c.node_ids) if c.node_ids else "unbound"
+        sec = f" [{c.section}]" if c.section else ""
+        click.echo(f"  {c.id:<8} [{c.status:<12}]{sec} {c.title}  <- {nids}")
+
+
+@grp_claim.command("add", help="Add a core hypothesis / claim to .labtree/config.yaml.")
+@click.argument("claim_id")
+@click.option("--title", required=True, help="Scientific hypothesis or claim statement.")
+@click.option("--section", default="", help="Target paper section (e.g. Section 4.1).")
+@click.option("--nodes", "node_csv", default="", help="Comma-separated bound experiment node IDs.")
+@click.option(
+    "--status",
+    type=click.Choice(["draft", "testing", "evidenced", "refuted", "needs_update"]),
+    default="testing",
+)
+@click.option("--note", default="")
+@click.pass_context
+def cmd_claim_add(
+    ctx: click.Context,
+    claim_id: str,
+    title: str,
+    section: str,
+    node_csv: str,
+    status: str,
+    note: str,
+) -> None:
+    store = _store(ctx.obj["repo"])
+    cfg = store.load_config()
+    node_ids = [x.strip() for x in node_csv.split(",") if x.strip()]
+    claims = [c for c in cfg.paper_claims if c.id != claim_id]
+    claims.append(
+        PaperClaim(
+            id=claim_id,
+            title=title.strip(),
+            section=section.strip(),
+            node_ids=node_ids,
+            status=status,  # type: ignore[arg-type]
+            note=note.strip(),
+        )
+    )
+    store.save_config(cfg.model_copy(update={"paper_claims": claims}))
+    click.echo(f"Saved claim {claim_id} [{status}] -> {node_ids or ['unbound']}")
+
+
+@grp_claim.command("set", help="Update an existing claim's status, bound nodes, or note.")
+@click.argument("claim_id")
+@click.option(
+    "--status",
+    type=click.Choice(["draft", "testing", "evidenced", "refuted", "needs_update"]),
+    default=None,
+)
+@click.option("--nodes", "node_csv", default=None, help="Replace bound node IDs (comma-separated).")
+@click.option("--note", default=None)
+@click.pass_context
+def cmd_claim_set(
+    ctx: click.Context,
+    claim_id: str,
+    status: str | None,
+    node_csv: str | None,
+    note: str | None,
+) -> None:
+    store = _store(ctx.obj["repo"])
+    cfg = store.load_config()
+    found = False
+    next_claims: list[PaperClaim] = []
+    for c in cfg.paper_claims:
+        if c.id == claim_id:
+            found = True
+            upd: dict[str, Any] = {}
+            if status is not None:
+                upd["status"] = status
+            if node_csv is not None:
+                upd["node_ids"] = [x.strip() for x in node_csv.split(",") if x.strip()]
+            if note is not None:
+                upd["note"] = note.strip()
+            next_claims.append(c.model_copy(update=upd))
+        else:
+            next_claims.append(c)
+    if not found:
+        raise click.ClickException(f"Claim `{claim_id}` not found.")
+    store.save_config(cfg.model_copy(update={"paper_claims": next_claims}))
+    click.echo(f"Updated claim {claim_id}")
+
+
+@main.group("paper", help="Inspect paper write-back staleness, link deliverables, and compile scoped briefs.")
+def grp_paper() -> None:
+    pass
+
+
+@grp_paper.command("status", help="Show paper sync status, stale tables/figures, and hypothesis coverage.")
+@click.pass_context
+def cmd_paper_status(ctx: click.Context) -> None:
+    store = _store(ctx.obj["repo"])
+    cfg = store.load_config()
+    nodes = store.load_nodes()
+    active = store.active_node()
+    info = inspect_paper(cfg, nodes, active, repo_root=store.root)
+    click.echo(f"{cfg.name} Paper: {info['sync']} — {info['sync_note']} (stale: {info['stale_count']})")
+    if cfg.paper_claims:
+        click.echo("\nHypotheses:")
+        for c in cfg.paper_claims:
+            click.echo(f"  {c.id:<6} [{c.status:<12}] {c.title} <- {', '.join(c.node_ids) or 'unbound'}")
+    if info["deliverables"]:
+        click.echo("\nDeliverables (Tables / Figures):")
+        for d in info["deliverables"]:
+            click.echo(
+                f"  [{d['staleness']:<7}] {d['short_name']:<10} {d['file']:<28} <- {', '.join(d['node_ids']) or 'unbound'} | {d['staleness_reason']}"
+            )
+
+
+@grp_paper.command("link", help="Bind a paper Table/Figure/Section to one or more experiment nodes.")
+@click.option("--target", required=True, help="Display name (e.g. 'Table 1 · Main Results').")
+@click.option("--kind", type=click.Choice(["table", "figure", "section", "claim"]), default="table")
+@click.option("--label", default="", help="LaTeX \\label{...} identifier (e.g. tab:main).")
+@click.option("--file", "file_path", default="", help="Relative .tex file path.")
+@click.option("--nodes", "node_csv", required=True, help="Comma-separated experiment node IDs.")
+@click.option("--claims", "claim_csv", default="", help="Optional comma-separated claim IDs.")
+@click.option("--note", default="")
+@click.pass_context
+def cmd_paper_link(
+    ctx: click.Context,
+    target: str,
+    kind: str,
+    label: str,
+    file_path: str,
+    node_csv: str,
+    claim_csv: str,
+    note: str,
+) -> None:
+    store = _store(ctx.obj["repo"])
+    cfg = store.load_config()
+    node_ids = [x.strip() for x in node_csv.split(",") if x.strip()]
+    claim_ids = [x.strip() for x in claim_csv.split(",") if x.strip()]
+    links = [
+        lk for lk in cfg.paper_links
+        if not ((label and lk.label == label) or lk.target == target)
+    ]
+    links.append(
+        PaperLink(
+            target=target.strip(),
+            kind=kind,  # type: ignore[arg-type]
+            label=label.strip(),
+            file=file_path.strip(),
+            node_id=node_ids[0] if node_ids else "",
+            node_ids=node_ids,
+            claim_ids=claim_ids,
+            note=note.strip(),
+        )
+    )
+    store.save_config(cfg.model_copy(update={"paper_links": links}))
+    click.echo(f"Linked paper deliverable '{target}' <- {node_ids}")
+
+
+@grp_paper.command("brief", help="Compile a scoped write-back brief for a specific claim or table/figure.")
+@click.option("--kind", type=click.Choice(["claim", "deliverable", "node"]), default="deliverable")
+@click.option("--id", "target_id", required=True, help="Claim ID, LaTeX label, or target name.")
+@click.pass_context
+def cmd_paper_brief(ctx: click.Context, kind: str, target_id: str) -> None:
+    store = _store(ctx.obj["repo"])
+    _, md = compile_scoped_brief(store, kind=kind, target_id=target_id)  # type: ignore[arg-type]
+    click.echo(md)
 
 
 @main.command("status", help="Show a concise overview of the evolution tree.")

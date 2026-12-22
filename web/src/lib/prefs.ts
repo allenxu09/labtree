@@ -1,5 +1,5 @@
 export type DisplayTimezone = 'Asia/Shanghai' | 'local' | 'UTC';
-export type DefaultViewTab = 'overview' | 'pathway' | 'charts' | 'paper';
+export type DefaultViewTab = 'overview' | 'charts' | 'storyline';
 
 export interface UserPrefs {
   sparklineWindowMin: 5 | 10 | 30 | 60;

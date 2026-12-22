@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import yaml
 
-from labtree.brief import TargetAudience, compile_brief
+from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
 from labtree.metrics import (
     compute_parent_deltas,
     effective_node_config,
@@ -95,6 +95,14 @@ class PaperClaimsBody(BaseModel):
 
 class MarkPaperSyncedBody(BaseModel):
     node_id: str | None = None
+
+
+class MarkDeliverableSyncedBody(BaseModel):
+    deliverable_id: str
+    label: str = ""
+    target: str = ""
+    file: str = ""
+    node_ids: list[str] = []
 
 
 class TestProbeBody(BaseModel):
@@ -466,13 +474,54 @@ def create_app(repo_root: Path) -> FastAPI:
         register_project(store.root, name=new_cfg.name, subtitle=new_cfg.subtitle)
         return {"ok": True, "config": new_cfg.model_dump()}
 
+    @app.get("/api/brief/scoped")
+    def get_scoped_brief(
+        kind: str = Query(..., pattern="^(claim|deliverable|node)$"),
+        id: str = Query(..., min_length=1),
+    ) -> dict[str, Any]:
+        title, md = compile_scoped_brief(_store(), kind=kind, target_id=id)  # type: ignore[arg-type]
+        return {
+            "kind": kind,
+            "id": id,
+            "title": title,
+            "markdown": md,
+            "chars": len(md),
+            "est_tokens": max(1, len(md) // 4),
+        }
+
     @app.get("/api/paper")
     def get_paper() -> dict[str, Any]:
         store = _store()
         cfg = store.load_config()
         nodes = store.load_nodes()
         active = store.active_node()
-        return inspect_paper(cfg, nodes, active)
+        return inspect_paper(cfg, nodes, active, repo_root=store.root)
+
+    @app.post("/api/paper/deliverable-synced")
+    def mark_deliverable_synced(body: MarkDeliverableSyncedBody) -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        now_ts = time.time()
+        links = list(cfg.paper_links)
+        matched = False
+        for i, lk in enumerate(links):
+            if (body.label and lk.label == body.label) or (body.target and lk.target == body.target):
+                links[i] = lk.model_copy(update={"synced_at": now_ts})
+                matched = True
+                break
+        if not matched and body.target:
+            links.append(
+                PaperLink(
+                    target=body.target,
+                    label=body.label,
+                    file=body.file,
+                    node_id=body.node_ids[0] if body.node_ids else "",
+                    node_ids=body.node_ids,
+                    synced_at=now_ts,
+                )
+            )
+        store.save_config(cfg.model_copy(update={"paper_links": links}))
+        return {"ok": True, "synced_at": now_ts}
 
     @app.post("/api/paper/links")
     def save_paper_links(body: PaperLinksBody) -> dict[str, Any]:

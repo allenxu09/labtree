@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart2,
-  BookOpen,
   Check,
   Copy,
   Eye,
@@ -31,12 +30,11 @@ import { BriefModal } from './components/BriefModal';
 import { GpuPopover } from './components/GpuPopover';
 import { NewNodeModal } from './components/NewNodeModal';
 import { NewProjectModal } from './components/NewProjectModal';
-import { PaperPanel } from './components/PaperPanel';
-import { PathwayView } from './components/PathwayView';
 import { SessionsPanel } from './components/SessionsPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar, type NavView, type SeriesMode } from './components/Sidebar';
 import { StatusModal } from './components/StatusModal';
+import { StorylinePaperView } from './components/StorylinePaperView';
 import { SwanCharts } from './components/SwanCharts';
 import { SwanOverview } from './components/SwanOverview';
 import { Badge } from './components/ui/badge';
@@ -76,7 +74,10 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
-  const [nav, setNav] = useState<NavView>(() => loadUserPrefs().defaultTab || 'overview');
+  const [nav, setNav] = useState<NavView>(() => {
+    const dt = loadUserPrefs().defaultTab;
+    return dt === 'charts' || dt === 'storyline' ? dt : 'overview';
+  });
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [paper, setPaper] = useState<PaperOverviewResponse | null>(null);
   const [paperLoading, setPaperLoading] = useState(false);
@@ -342,11 +343,11 @@ export default function App() {
   const node = state.nodes.find((n) => n.id === selectedId) ?? null;
   const parentNode = node?.parent ? state.nodes.find((n) => n.id === node.parent) ?? null : null;
 
-  const topTabs: { key: NavView; label: string; icon: typeof LayoutGrid }[] = [
+  const stalePaperCount = paper?.stale_count || 0;
+  const topTabs: { key: NavView; label: string; icon: typeof LayoutGrid; dot?: boolean }[] = [
     { key: 'overview', label: '概览', icon: LayoutGrid },
-    { key: 'pathway', label: '路线图', icon: GitBranch },
     { key: 'charts', label: '图表', icon: BarChart2 },
-    { key: 'paper', label: '论文', icon: BookOpen },
+    { key: 'storyline', label: '主线与论文', icon: GitBranch, dot: stalePaperCount > 0 },
     {
       key: 'notes',
       label: node?.debates.length ? `会话 (${node.debates.length})` : '会话',
@@ -405,7 +406,7 @@ export default function App() {
             </button>
 
             <nav className="flex h-full items-center gap-5">
-              {topTabs.map(({ key, label, icon: Icon }) => {
+              {topTabs.map(({ key, label, icon: Icon, dot }) => {
                 const active = nav === key;
                 return (
                   <button
@@ -421,6 +422,7 @@ export default function App() {
                   >
                     <Icon className={cn('h-4 w-4 transition-colors', active ? 'text-accent' : 'text-ink-3')} />
                     <span>{label}</span>
+                    {dot && <span className="size-1.5 rounded-full bg-orange animate-pulse" />}
                     {active && (
                       <motion.span
                         layoutId="top-nav-indicator"
@@ -496,16 +498,21 @@ export default function App() {
 
         {/* Main Content Canvas */}
         <main className="flex-1 overflow-y-auto bg-white">
-          {nav === 'pathway' ? (
-            <PathwayView
+          {nav === 'storyline' ? (
+            <StorylinePaperView
               projectName={state.config.name}
               nodes={state.nodes}
               activeNodeId={selectedId}
-              curves={curves}
               gpu={gpu}
               paper={paper}
+              paperLoading={paperLoading}
               aliases={state.config.aliases}
-              oursPatterns={state.config.ours_patterns}
+              onRefresh={() => {
+                loadPaper();
+                loadState();
+              }}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenPaperBrief={() => handlePreviewBrief('paper')}
               onSelectNode={setSelectedId}
               onOpenOverview={(nid) => {
                 setSelectedId(nid);
@@ -515,27 +522,9 @@ export default function App() {
                 setSelectedId(nid);
                 setNav('charts');
               }}
-              onOpenPaper={() => setNav('paper')}
               onNewBranch={(pid) => {
                 setNewNodeParentId(pid);
                 setNewNodeOpen(true);
-              }}
-            />
-          ) : nav === 'paper' ? (
-            <PaperPanel
-              paper={paper}
-              loading={paperLoading}
-              nodes={state.nodes}
-              activeNode={node}
-              onRefresh={() => {
-                loadPaper();
-                loadState();
-              }}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onOpenPaperBrief={() => handlePreviewBrief('paper')}
-              onSelectNode={(nid) => {
-                setSelectedId(nid);
-                setNav('overview');
               }}
             />
           ) : !node ? (

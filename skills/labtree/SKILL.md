@@ -61,9 +61,11 @@ Update `.labtree/tree.jsonl` automatically whenever state changes (`labtree ui` 
     ```bash
     labtree session <node-id> "codex:<thread-id>" --role review --title "<what Codex checked>"
     ```
-- **Paper Writing & Multi-Agent Alignment**:
-  - Pass `labtree brief --for paper` to any paper-writing Agent so it only cites verified numbers, obeys the locked `aliases` naming freeze, and avoids Graveyard items.
-  - Maintain `paper_links` (Table/Figure ↔ Node) and `paper_claims` in `.labtree/config.yaml` whenever adding or updating experimental evidence in the paper.
+- **Agent-Native Hypothesis ↔ Experiment ↔ Paper Coupling**:
+  - Maintain core paper hypotheses via `labtree claim add <H1> --title "..." --section "Sec 4.1" --nodes <node-id> --status testing` and update conclusions via `labtree claim set <H1> --status evidenced|refuted|needs_update`.
+  - Bind paper tables/figures to experiment nodes via `labtree paper link --target "Table 1 · Main Results" --label tab:main --file sections/04_experiments.tex --nodes <node-id>`.
+  - Run `labtree paper status` before paper writing to see every **STALE (`待回写`)** table/figure whose bound experiment has newer verified results than the `.tex` file.
+  - Pull laser-focused write-back packets via `labtree paper brief --kind deliverable --id <label>` (or `labtree brief --for paper`) so writing Agents only cite exact verified numbers, locked `aliases` names, and never resurrect Graveyard items.
   - Record paper-writing chats with `--role paper`: `labtree session <node-id> --current --role paper --title "<paper section edit>"`.
 - **Live GPU probe (Single-GPU & Multi-GPU) & event-driven auto-sync**:
   - When configuring `gpu_probe.command` (`--json`), emit `"node_id"`, `"eta"` / `"eta_min"`, per-worker `"eval_history"` (and optional `"gpu_ids": [0, 1]`), optional multi-GPU `"gpus": [{"index": 0, "name": "...", "util": 92, "mem_used_mib": 68000, "mem_total_mib": 81920, "temp_c": 61}, ...]`, and per-wave structured fields (`stage`, `extra`, `goal`, `model`, `benchmark`, `hparams`, `command`).

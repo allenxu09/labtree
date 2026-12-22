@@ -37,16 +37,20 @@ class PaperLink(BaseModel):
     kind: Literal["table", "figure", "section", "claim"] = "table"
     label: str = ""  # e.g. "tab:main_results" or "fig:overview"
     file: str = ""  # e.g. "sections/experiments.tex"
-    node_id: str = ""  # e.g. "v3-sparse-router"
+    node_id: str = ""  # primary bound experiment node (backward-compatible)
+    node_ids: list[str] = Field(default_factory=list)  # multi-node binding
+    claim_ids: list[str] = Field(default_factory=list)
+    synced_at: float | None = None  # Unix timestamp when manually confirmed synced
     note: str = ""
 
 
 class PaperClaim(BaseModel):
     id: str
-    title: str  # Core thesis / claim statement
+    title: str  # Core thesis / hypothesis statement
     section: str = ""  # e.g. "Section 4.1"
     node_ids: list[str] = Field(default_factory=list)
-    status: Literal["draft", "evidenced", "needs_update"] = "draft"
+    wave_refs: list[str] = Field(default_factory=list)
+    status: Literal["draft", "testing", "evidenced", "refuted", "needs_update"] = "draft"
     note: str = ""
 
 

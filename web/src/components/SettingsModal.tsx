@@ -437,11 +437,14 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
                     size="sm"
                     options={[
                       { value: 'overview', label: '概览' },
-                      { value: 'pathway', label: '路线图' },
                       { value: 'charts', label: '图表' },
-                      { value: 'paper', label: '论文' },
+                      { value: 'storyline', label: '主线与论文' },
                     ]}
-                    value={prefs.defaultTab}
+                    value={
+                      (['overview', 'charts', 'storyline'] as const).includes(prefs.defaultTab)
+                        ? prefs.defaultTab
+                        : 'overview'
+                    }
                     onChange={(v) => updatePref('defaultTab', v)}
                   />
                 </div>

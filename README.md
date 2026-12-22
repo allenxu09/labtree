@@ -64,9 +64,8 @@ Once installed, your coding agents automatically enforce four rules without you 
   <img src="assets/charts.png" alt="labtree editorial charts and click-to-expand lightbox" width="100%" />
 </p>
 
-- **Interactive Pathway DAG** — drag-and-persist React Flow dependency graph linking dead/active research branches straight to paper `Table / Figure` assets, with lineage highlighting, animated active edges, and a slide-out Inspector drawer.
-- **Editorial Charts & Draggable Panels** — drag to reorder chart cards (persisted per group), smart micro-scale Y-axis auto-scaling (including tiny KL / grad-norm values), `linear | log` toggle, EMA smoothing, and a click-to-expand Lightbox with `last / Δ / min / max / mean / points` stats and crosshair hover readout.
-- **Paper Storyline, Evidence Matrix & Live PDF Viewer** — auto-parses LaTeX `\begin{table}` / `\begin{figure}` captions (ignoring template boilerplate), binds each table/figure to an experiment node in one click, and renders figure thumbnails + an embedded `main.pdf` viewer directly in the workbench.
+- **Unified Storyline & Paper DAG (`Hypothesis → Experiment → Paper`)** — drag-to-wire React Flow canvas coupling core scientific hypotheses directly to experiment nodes and auto-parsed LaTeX `\begin{table}` / `\begin{figure}` deliverables, with automatic staleness detection (`待回写` when experiment results outpace `.tex`), 1-click scoped Agent handoff briefs, and built-in `main.pdf` + figure preview.
+- **Editorial 3×3 Draggable Charts** — high-density MiMo-style metric cards with drag-to-reorder persistence, micro-scale Y-axis auto-scaling (down to `1e-4` KL), `linear | log`, EMA smoothing, and a click-to-expand Lightbox with `last / Δ / min / max / mean / points` stats and crosshair hover readout.
 - **Multi-GPU Telemetry & 4-Tab Settings** — linear-time sliding-window sparklines (`5m–60m`), `10s` default polling, `off | event | event + periodic` auto-sync, live probe testing, Doctor health checks, and customizable default view / animations / chart columns.
 
 ---
@@ -101,6 +100,7 @@ labtree ui   # http://127.0.0.1:8765
 | :--- | :--- |
 | `labtree install-skill [--target agents\|codex\|claude\|all]` | Install bundled [`SKILL.md`](skills/labtree/SKILL.md) |
 | `labtree brief [--for agy\|codex\|paper]` | Compile deterministic Context Capsule for experiment, review, or paper writing |
+| `labtree claim add\|set\|ls` / `labtree paper status\|link\|brief` | Maintain Hypothesis ↔ Experiment ↔ Paper graph, detect stale tables, and emit scoped write-back packets |
 | `labtree add` / `signal` / `kill` / `debate` | Evolve hypothesis tree, set verdicts/ETA, log tombstones & Codex reviews |
 | `labtree session <id> --current` / `codex:<tid>` | Record conversation & Codex review IDs on a node |
 | `labtree sync` / `gpu` / `metrics` / `doctor` | Pull remote logs, check multi-GPU/ETA, print metrics, or audit setup |

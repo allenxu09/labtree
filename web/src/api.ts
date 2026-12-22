@@ -13,6 +13,7 @@ import type {
   PaperOverviewResponse,
   ProjectsResponse,
   RepoRunRow,
+  ScopedBriefResponse,
   SessionsResponse,
 } from './types';
 
@@ -236,6 +237,32 @@ export async function savePaperClaims(claims: PaperClaim[]): Promise<void> {
     body: JSON.stringify({ claims }),
   });
   if (!res.ok) throw new Error(`Failed to save paper claims (${res.status})`);
+}
+
+export async function fetchScopedBrief(
+  kind: 'claim' | 'deliverable' | 'node',
+  id: string,
+): Promise<ScopedBriefResponse> {
+  const res = await fetch(
+    `/api/brief/scoped?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`,
+  );
+  if (!res.ok) throw new Error(`Failed to compile scoped brief (${res.status})`);
+  return res.json();
+}
+
+export async function markDeliverableSynced(payload: {
+  deliverable_id: string;
+  label?: string;
+  target: string;
+  file?: string;
+  node_ids?: string[];
+}): Promise<void> {
+  const res = await fetch('/api/paper/deliverable-synced', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to mark deliverable synced (${res.status})`);
 }
 
 export async function markPaperSynced(nodeId?: string): Promise<void> {

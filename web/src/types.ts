@@ -315,15 +315,21 @@ export interface PaperLink {
   label?: string;
   file: string;
   node_id: string;
+  node_ids?: string[];
+  claim_ids?: string[];
+  synced_at?: number | null;
   note: string;
 }
+
+export type ClaimStatus = 'draft' | 'testing' | 'evidenced' | 'refuted' | 'needs_update';
 
 export interface PaperClaim {
   id: string;
   title: string;
   section: string;
   node_ids: string[];
-  status: 'draft' | 'evidenced' | 'needs_update';
+  wave_refs?: string[];
+  status: ClaimStatus;
   note: string;
 }
 
@@ -337,6 +343,35 @@ export interface PaperArtifact {
   updated_at: string;
 }
 
+export type DeliverableStaleness = 'synced' | 'stale' | 'running' | 'unbound';
+
+export interface PaperDeliverable {
+  id: string;
+  target: string;
+  short_name: string;
+  kind: 'table' | 'figure' | 'section' | 'claim';
+  label: string;
+  caption: string;
+  file: string;
+  node_ids: string[];
+  claim_ids: string[];
+  note: string;
+  staleness: DeliverableStaleness;
+  staleness_reason: string;
+  exp_updated_at: string;
+  tex_updated_at: string;
+  manual_index: number | null;
+}
+
+export interface ScopedBriefResponse {
+  kind: 'claim' | 'deliverable' | 'node';
+  id: string;
+  title: string;
+  markdown: string;
+  chars: number;
+  est_tokens: number;
+}
+
 export interface PaperOverviewResponse {
   configured: boolean;
   exists: boolean;
@@ -344,11 +379,13 @@ export interface PaperOverviewResponse {
   head: RepoMeta;
   sync: 'synced' | 'pending' | 'updated' | 'linked' | 'untracked';
   sync_note: string;
+  stale_count?: number;
   dirty_files: string[];
   commits: { sha: string; at: string; subject: string }[];
   pdfs: { name: string; path: string; url: string; size_kb: number; updated_at: string }[];
   sections: { file: string; titles: string[]; updated_at: string }[];
   artifacts: PaperArtifact[];
+  deliverables?: PaperDeliverable[];
   figures: {
     name: string;
     dir: string;

@@ -278,10 +278,59 @@ def _scan_figures(fig_dir_str: str | None, paper_dir: Path | None, ignore: list[
     return figs[:24]
 
 
+def _fmt_ts(ts: float | None) -> str:
+    if not ts:
+        return ""
+    try:
+        return datetime.fromtimestamp(ts, tz=TZ_BJ).strftime("%m-%d %H:%M")
+    except Exception:
+        return ""
+
+
+def _node_latest_mtime(repo_root: Path | None, node: ResearchNode) -> float:
+    """Return latest Unix mtime across a node's metrics_source runs (metrics.jsonl / summary.json) or updated_at."""
+    latest = 0.0
+    if repo_root and node.metrics_source:
+        src = Path(node.metrics_source)
+        if not src.is_absolute():
+            src = (repo_root / src).resolve()
+        if src.is_file():
+            try:
+                latest = max(latest, src.stat().st_mtime)
+            except Exception:
+                pass
+        elif src.is_dir():
+            for fname in ("metrics.jsonl", "summary.json"):
+                try:
+                    for fp in src.rglob(fname):
+                        latest = max(latest, fp.stat().st_mtime)
+                except Exception:
+                    pass
+    if latest == 0.0 and node.updated_at:
+        try:
+            clean = node.updated_at.replace(" UTC+8", "").strip()
+            dt = datetime.strptime(clean, "%Y-%m-%d %H:%M:%S").replace(tzinfo=TZ_BJ)
+            latest = dt.timestamp()
+        except Exception:
+            pass
+    return latest
+
+
+def _link_node_ids(lk: Any) -> list[str]:
+    ids: list[str] = []
+    if getattr(lk, "node_id", ""):
+        ids.append(lk.node_id)
+    for nid in getattr(lk, "node_ids", []) or []:
+        if nid and nid not in ids:
+            ids.append(nid)
+    return ids
+
+
 def inspect_paper(
     cfg: ProjectConfig,
     nodes: list[ResearchNode],
     active: ResearchNode | None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     paper_dir: Path | None = None
     if cfg.paper_repo:
@@ -311,6 +360,117 @@ def inspect_paper(
 
     sections, artifacts = _scan_tex_and_artifacts(paper_dir, ignore) if paper_dir else ([], [])
 
+    node_map = {n.id: n for n in nodes}
+    node_mtimes = {n.id: _node_latest_mtime(repo_root, n) for n in nodes}
+
+    # Build unified deliverables with automatic staleness detection
+    deliverables: list[dict[str, Any]] = []
+    matched_links: set[int] = set()
+
+    def _compute_staleness(
+        bound_ids: list[str],
+        rel_file: str,
+        synced_at: float | None,
+    ) -> tuple[str, str, str, str]:
+        if not bound_ids:
+            return "unbound", "未关联实验节点", "", ""
+        tex_mtime = 0.0
+        if paper_dir and rel_file:
+            tf = paper_dir / rel_file
+            if tf.is_file():
+                try:
+                    tex_mtime = tf.stat().st_mtime
+                except Exception:
+                    pass
+        if synced_at and synced_at > tex_mtime:
+            tex_mtime = synced_at
+
+        bound_nodes = [node_map[nid] for nid in bound_ids if nid in node_map]
+        if not bound_nodes:
+            return "unbound", "关联节点不存在", "", _fmt_ts(tex_mtime)
+
+        exp_mtime = max((node_mtimes.get(n.id, 0.0) for n in bound_nodes), default=0.0)
+        exp_str = _fmt_ts(exp_mtime)
+        tex_str = _fmt_ts(tex_mtime)
+
+        any_running = any(n.status == "bet" for n in bound_nodes)
+        if exp_mtime > 0 and tex_mtime > 0 and exp_mtime > tex_mtime + 60:
+            return (
+                "stale",
+                f"实验更新于 {exp_str}，晚于论文 {rel_file or '文件'}（{tex_str}），待回写",
+                exp_str,
+                tex_str,
+            )
+        if any_running:
+            running_ids = ", ".join(n.id for n in bound_nodes if n.status == "bet")
+            return "running", f"关联实验 {running_ids} 进行中", exp_str, tex_str
+        return "synced", "论文已同步最新实验结果", exp_str, tex_str
+
+    for art in artifacts:
+        match_idx = -1
+        for idx, lk in enumerate(cfg.paper_links):
+            if (
+                (art["label"] and lk.label == art["label"])
+                or art["short_name"].lower() in lk.target.lower()
+                or (art["label"] and art["label"] in lk.target)
+            ):
+                match_idx = idx
+                break
+        matched = cfg.paper_links[match_idx] if match_idx >= 0 else None
+        if match_idx >= 0:
+            matched_links.add(match_idx)
+        bound_ids = _link_node_ids(matched) if matched else []
+        target_file = (matched.file if matched and matched.file else art["file"])
+        staleness, reason, exp_str, tex_str = _compute_staleness(
+            bound_ids, target_file, matched.synced_at if matched else None
+        )
+        deliverables.append(
+            {
+                "id": art["id"],
+                "target": matched.target if matched else (f"{art['short_name']} · {art['caption']}" if art["caption"] else art["short_name"]),
+                "short_name": art["short_name"],
+                "kind": art["kind"],
+                "label": art["label"],
+                "caption": art["caption"],
+                "file": target_file,
+                "node_ids": bound_ids,
+                "claim_ids": list(matched.claim_ids) if matched else [],
+                "note": matched.note if matched else "",
+                "staleness": staleness,
+                "staleness_reason": reason,
+                "exp_updated_at": exp_str,
+                "tex_updated_at": tex_str,
+                "manual_index": match_idx if match_idx >= 0 else None,
+            }
+        )
+
+    for idx, lk in enumerate(cfg.paper_links):
+        if idx in matched_links:
+            continue
+        bound_ids = _link_node_ids(lk)
+        staleness, reason, exp_str, tex_str = _compute_staleness(bound_ids, lk.file, lk.synced_at)
+        deliverables.append(
+            {
+                "id": lk.label or f"link-{idx}",
+                "target": lk.target,
+                "short_name": lk.target.split("·")[0].strip(),
+                "kind": lk.kind,
+                "label": lk.label,
+                "caption": lk.note,
+                "file": lk.file,
+                "node_ids": bound_ids,
+                "claim_ids": list(lk.claim_ids),
+                "note": lk.note,
+                "staleness": staleness,
+                "staleness_reason": reason,
+                "exp_updated_at": exp_str,
+                "tex_updated_at": tex_str,
+                "manual_index": idx,
+            }
+        )
+
+    stale_count = sum(1 for d in deliverables if d["staleness"] == "stale")
+
     reviews: list[dict[str, Any]] = []
     for n in reversed(nodes):
         for d in reversed(n.debates):
@@ -333,11 +493,13 @@ def inspect_paper(
         "head": head,
         "sync": sync,
         "sync_note": sync_note,
+        "stale_count": stale_count,
         "dirty_files": _dirty_files(paper_dir) if paper_dir else [],
         "commits": _recent_commits(paper_dir) if paper_dir else [],
         "pdfs": _scan_pdfs(paper_dir, ignore) if paper_dir else [],
         "sections": sections,
         "artifacts": artifacts,
+        "deliverables": deliverables,
         "figures": _scan_figures(cfg.figures_dir, paper_dir, ignore),
         "links": [lk.model_dump() for lk in cfg.paper_links],
         "claims": [cl.model_dump() for cl in cfg.paper_claims],

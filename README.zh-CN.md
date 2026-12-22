@@ -64,9 +64,8 @@ labtree install-skill --target agents   # 支持: agents | codex | claude | all
   <img src="assets/charts.png" alt="labtree 曲线对比与点击放大 Lightbox" width="100%" />
 </p>
 
-- **交互式演化路线图（Pathway DAG）** — 基于 React Flow 的科研依赖画布，将已终止/主线实验节点直连到论文的 `Table / Figure` 产出；支持拖拽节点并自动记住布局、点击高亮整条因果链、运行中流动连线动效与右侧滑出详情抽屉。
-- **可拖拽图表 & 微尺度自适应缩放** — 图表卡片支持同组拖拽排序并持久化记忆，自动适配极小数值（如 KL 散度 `1e-4` 量级）与干净整数刻度；支持 `linear | log`、EMA 平滑以及点击弹出 Lightbox 查看完整统计与准星悬停读数。
-- **论文主线、证据矩阵 & 内置 PDF 预览** — 自动解析 LaTeX 章节与 `\begin{table}` / `\begin{figure}`（自动过滤模板文件），一行下拉即可把论文图表绑定到实验节点并实时拉取核心指标，内置插图画廊与 `main.pdf` 直接阅读。
+- **主线与论文耦合依赖图（`论点 → 实验 → 论文产出`）** — 基于 React Flow 的 Agent-Native 画布：支持直接在画布上拖线将核心 Hypothesis 绑定到实验节点、再连到自动解析的 LaTeX `Table / Figure`；自动对比实验与 `.tex` 修改时间高亮 **`待回写`** 过期图表，点任意节点一键复制含精确指标与超参的定向数据包给写作/实验 Agent，内置 `main.pdf` 阅读与插图画廊。
+- **高密度 3×3 可拖拽图表** — MiMo 同款高密度曲线卡片，支持同组拖拽排序并持久化记忆、极小数值（如 `1e-4` KL 散度）自适应缩放、`linear | log` 与 EMA 平滑，以及点击弹出 Lightbox 查看完整统计与准星悬停读数。
 - **多卡滑动窗口监控 & 完整设置面板** — 线性时间轴滑动窗口折线（`5m–60m`）、默认 `10s` 轮询、`关闭 / 仅事件 / 事件 + 训练期定时` 三档自动同步、实时探针测试与 Doctor 体检，支持配置默认视图、动效开关与图表列数。
 
 ---
@@ -101,6 +100,7 @@ labtree ui   # http://127.0.0.1:8765
 | :--- | :--- |
 | `labtree install-skill [--target agents\|codex\|claude\|all]` | 一键安装配套 [`SKILL.md`](skills/labtree/SKILL.md) |
 | `labtree brief [--for agy\|codex\|paper]` | 编译实验 / 审查 / 论文写作专用精简上下文启动包 |
+| `labtree claim add\|set\|ls` / `labtree paper status\|link\|brief` | 维护「论点 ↔ 实验 ↔ 论文图表」耦合图、自动检测待回写过期表、生成定向 Agent 数据包 |
 | `labtree add` / `signal` / `kill` / `debate` | 推进演化树、更新红绿灯/ETA、标记墓碑与 Codex 结论 |
 | `labtree session <id> --current` / `codex:<tid>` | 将当前对话或 Codex 审查 ID 登记到指定节点 |
 | `labtree sync` / `gpu` / `metrics` / `doctor` | 拉取远端日志、查看多卡 GPU/ETA、输出指标表或体检配置 |
