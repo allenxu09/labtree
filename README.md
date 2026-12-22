@@ -57,12 +57,17 @@ Once installed, your coding agents automatically enforce four rules without you 
 ## Workbench Highlights
 
 <p align="center">
+  <img src="assets/pathway.png" alt="labtree interactive pathway dependency DAG" width="100%" />
+</p>
+
+<p align="center">
   <img src="assets/charts.png" alt="labtree editorial charts and click-to-expand lightbox" width="100%" />
 </p>
 
-- **Editorial Charts & Lightbox** — clean metric cards with top-right `last` + `Δ`, `linear | log` toggle, and EMA smoothing; click any card to open a full-size Lightbox with `last / Δ / min / max / mean / points` stats and crosshair hover readout.
-- **Multi-GPU Telemetry & 3-Mode Auto-Sync** — linear-time sliding-window sparklines (configurable `5m–60m`), `10s` default polling, and `off | event | event + periodic` auto-sync that pulls live training curves while GPUs are busy and pauses when idle.
-- **Diff-Only Specs, Paper Sync & Settings** — expandable W&B-style diff-only hyperparameter cards, a dedicated **Paper** tab mapping LaTeX sections/tables to experiment nodes, and a 4-tab Settings modal with live probe testing and Doctor health checks.
+- **Interactive Pathway DAG** — drag-and-persist React Flow dependency graph linking dead/active research branches straight to paper `Table / Figure` assets, with lineage highlighting, animated active edges, and a slide-out Inspector drawer.
+- **Editorial Charts & Draggable Panels** — drag to reorder chart cards (persisted per group), smart micro-scale Y-axis auto-scaling (including tiny KL / grad-norm values), `linear | log` toggle, EMA smoothing, and a click-to-expand Lightbox with `last / Δ / min / max / mean / points` stats and crosshair hover readout.
+- **Paper Storyline, Evidence Matrix & Live PDF Viewer** — auto-parses LaTeX `\begin{table}` / `\begin{figure}` captions (ignoring template boilerplate), binds each table/figure to an experiment node in one click, and renders figure thumbnails + an embedded `main.pdf` viewer directly in the workbench.
+- **Multi-GPU Telemetry & 4-Tab Settings** — linear-time sliding-window sparklines (`5m–60m`), `10s` default polling, `off | event | event + periodic` auto-sync, live probe testing, Doctor health checks, and customizable default view / animations / chart columns.
 
 ---
 

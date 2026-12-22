@@ -57,12 +57,17 @@ labtree install-skill --target agents   # 支持: agents | codex | claude | all
 ## 工作台亮点
 
 <p align="center">
+  <img src="assets/pathway.png" alt="labtree 交互式演化路线图与论文依赖 DAG" width="100%" />
+</p>
+
+<p align="center">
   <img src="assets/charts.png" alt="labtree 曲线对比与点击放大 Lightbox" width="100%" />
 </p>
 
-- **极简曲线对比 & 点击放大 Lightbox** — 卡片右上直出最新值 `last` 与步间变化 `Δ`，支持 `linear | log` 刻度与 EMA 平滑；点开任意卡片即弹出居中大图，查看 `last / Δ / min / max / mean / points` 统计与准星悬停读数。
-- **多卡滑动窗口监控 & 三档自动同步** — 线性时间轴滑动窗口折线（可配 `5m–60m`）、默认 `10s` 轮询；支持 `关闭 / 仅事件 / 事件 + 训练期定时` 三档自动 `rsync`，训练中定时拉曲线、空闲自动暂停。
-- **差异超参、论文对齐 & 一键体检** — 展开实验行默认只看差异超参；内置 **论文** Tab 绑定 LaTeX 章节/表格与实验版本并支持 `Copy Paper Brief`；4 分组设置弹窗内置实时探针测试与 Doctor 配置体检。
+- **交互式演化路线图（Pathway DAG）** — 基于 React Flow 的科研依赖画布，将已终止/主线实验节点直连到论文的 `Table / Figure` 产出；支持拖拽节点并自动记住布局、点击高亮整条因果链、运行中流动连线动效与右侧滑出详情抽屉。
+- **可拖拽图表 & 微尺度自适应缩放** — 图表卡片支持同组拖拽排序并持久化记忆，自动适配极小数值（如 KL 散度 `1e-4` 量级）与干净整数刻度；支持 `linear | log`、EMA 平滑以及点击弹出 Lightbox 查看完整统计与准星悬停读数。
+- **论文主线、证据矩阵 & 内置 PDF 预览** — 自动解析 LaTeX 章节与 `\begin{table}` / `\begin{figure}`（自动过滤模板文件），一行下拉即可把论文图表绑定到实验节点并实时拉取核心指标，内置插图画廊与 `main.pdf` 直接阅读。
+- **多卡滑动窗口监控 & 完整设置面板** — 线性时间轴滑动窗口折线（`5m–60m`）、默认 `10s` 轮询、`关闭 / 仅事件 / 事件 + 训练期定时` 三档自动同步、实时探针测试与 Doctor 体检，支持配置默认视图、动效开关与图表列数。
 
 ---
 

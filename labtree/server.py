@@ -26,7 +26,7 @@ from labtree.metrics import (
     load_curves_from_dir,
     resolve_node_metrics,
 )
-from labtree.models import GpuProbeConfig, NodeStatus, PaperLink, ProjectConfig, SignalKind
+from labtree.models import GpuProbeConfig, NodeStatus, PaperClaim, PaperLink, ProjectConfig, SignalKind
 from labtree.paper import inspect_paper
 from labtree.probe import GpuProbeRunner
 from labtree.registry import list_projects, register_project
@@ -81,11 +81,16 @@ class ConfigUpdateBody(BaseModel):
     paper_repo: str | None = None
     figures_dir: str | None = None
     ours_patterns: list[str] | None = None
+    paper_ignore: list[str] | None = None
     gpu_probe: dict[str, Any] | None = None
 
 
 class PaperLinksBody(BaseModel):
     links: list[PaperLink]
+
+
+class PaperClaimsBody(BaseModel):
+    claims: list[PaperClaim]
 
 
 class MarkPaperSyncedBody(BaseModel):
@@ -433,6 +438,8 @@ def create_app(repo_root: Path) -> FastAPI:
             updates["figures_dir"] = body.figures_dir.strip() or None
         if body.ours_patterns is not None:
             updates["ours_patterns"] = [p.strip() for p in body.ours_patterns if p.strip()]
+        if body.paper_ignore is not None:
+            updates["paper_ignore"] = [p.strip() for p in body.paper_ignore if p.strip()]
         if body.gpu_probe is not None:
             cmd = str(body.gpu_probe.get("command") or "").strip()
             rcmd = str(body.gpu_probe.get("rsync_command") or "").strip()
@@ -474,6 +481,35 @@ def create_app(repo_root: Path) -> FastAPI:
         new_cfg = cfg.model_copy(update={"paper_links": body.links})
         store.save_config(new_cfg)
         return {"ok": True, "links": [lk.model_dump() for lk in new_cfg.paper_links]}
+
+    @app.post("/api/paper/claims")
+    def save_paper_claims(body: PaperClaimsBody) -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        new_cfg = cfg.model_copy(update={"paper_claims": body.claims})
+        store.save_config(new_cfg)
+        return {"ok": True, "claims": [cl.model_dump() for cl in new_cfg.paper_claims]}
+
+    @app.get("/api/paper/file")
+    def get_paper_file(path: str = Query(..., min_length=1)) -> FileResponse:
+        cfg = _store().load_config()
+        allowed_roots: list[Path] = []
+        if cfg.paper_repo:
+            p = Path(cfg.paper_repo).expanduser()
+            if p.exists():
+                allowed_roots.append(p.resolve())
+        if cfg.figures_dir:
+            p = Path(cfg.figures_dir).expanduser()
+            if p.exists():
+                allowed_roots.append(p.resolve())
+        if not allowed_roots:
+            raise HTTPException(status_code=404, detail="No paper repository configured.")
+        target = Path(path).expanduser().resolve()
+        if not any(target == root or root in target.parents for root in allowed_roots):
+            raise HTTPException(status_code=403, detail="Access outside paper directory is forbidden.")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found.")
+        return FileResponse(target)
 
     @app.post("/api/paper/mark-synced")
     def mark_paper_synced(body: MarkPaperSyncedBody) -> dict[str, Any]:

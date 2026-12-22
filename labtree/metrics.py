@@ -49,12 +49,23 @@ def _flatten_dict(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     return out
 
 
+def _smart_round(val: float) -> float:
+    a = abs(val)
+    if a == 0.0:
+        return 0.0
+    if a < 1.0:
+        return round(val, 6)
+    if a < 10.0:
+        return round(val, 4)
+    return round(val, 2)
+
+
 def _scale_val(val: float | None, scale: float) -> float | None:
     if val is None:
         return None
     if scale == 100.0 and abs(val) > 1.0:
-        return round(val, 2)
-    return round(val * scale, 3 if scale == 1.0 else 2)
+        return _smart_round(val)
+    return _smart_round(val * scale)
 
 
 def _mean_sem(vals: list[float]) -> tuple[float | None, float | None]:
@@ -484,7 +495,7 @@ def load_curves_from_dir(
                     assert scaled is not None
                     bucket.setdefault(spec.key, {}).setdefault(step, []).append(scaled)
                     per_run_metrics.setdefault(spec.key, []).append({"step": step, "value": scaled, "n": 1})
-                    last_vals[spec.key] = round(scaled, 1)
+                    last_vals[spec.key] = _smart_round(scaled)
 
         sp = run_dir / "summary.json"
         completed = False
@@ -539,7 +550,7 @@ def load_curves_from_dir(
             pts = []
             for st in sorted(step_dict.keys()):
                 vals = step_dict[st]
-                pts.append({"step": st, "value": round(statistics.mean(vals), 2), "n": len(vals)})
+                pts.append({"step": st, "value": _smart_round(statistics.mean(vals)), "n": len(vals)})
             formatted_metrics[mkey] = pts
         series.append(
             {

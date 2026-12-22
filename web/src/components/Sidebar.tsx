@@ -12,7 +12,7 @@ import type {
   ResearchNode,
 } from '../types';
 
-export type NavView = 'overview' | 'charts' | 'paper' | 'notes';
+export type NavView = 'overview' | 'pathway' | 'charts' | 'paper' | 'notes';
 export type SeriesMode = 'grouped' | 'seeds';
 
 interface SidebarProps {

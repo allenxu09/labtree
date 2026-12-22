@@ -8,6 +8,7 @@ import type {
   GpuTestResponse,
   LabTreeState,
   NodeStatus,
+  PaperClaim,
   PaperLink,
   PaperOverviewResponse,
   ProjectsResponse,
@@ -189,6 +190,7 @@ export async function saveConfig(payload: {
   paper_repo?: string;
   figures_dir?: string;
   ours_patterns?: string[];
+  paper_ignore?: string[];
   gpu_probe?: {
     label: string;
     command: string;
@@ -225,6 +227,15 @@ export async function savePaperLinks(links: PaperLink[]): Promise<void> {
     body: JSON.stringify({ links }),
   });
   if (!res.ok) throw new Error(`Failed to save paper links (${res.status})`);
+}
+
+export async function savePaperClaims(claims: PaperClaim[]): Promise<void> {
+  const res = await fetch('/api/paper/claims', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ claims }),
+  });
+  if (!res.ok) throw new Error(`Failed to save paper claims (${res.status})`);
 }
 
 export async function markPaperSynced(nodeId?: string): Promise<void> {

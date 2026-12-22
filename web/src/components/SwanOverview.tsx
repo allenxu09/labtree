@@ -34,10 +34,10 @@ interface SwanOverviewProps {
 }
 
 const SIGNAL_META: Record<SignalKind, { label: string; dot: string; bg: string; text: string }> = {
-  good: { label: '好结果', dot: 'bg-[#4e9553]', bg: 'bg-[#f1f8f2] border-[#d5e4d9]', text: 'text-[#2b6130]' },
-  bad: { label: '坏结果', dot: 'bg-[#c24d46]', bg: 'bg-[#fdf4f4] border-[#eddcdc]', text: 'text-[#8a2b26]' },
-  waiting: { label: '还得等', dot: 'bg-[#dfb142]', bg: 'bg-[#fffbf0] border-[#f2e2b8]', text: 'text-[#7c580b]' },
-  mixed: { label: '喜忧参半', dot: 'bg-[#d0703c]', bg: 'bg-[#fff7f2] border-[#f2d6c4]', text: 'text-[#87401a]' },
+  good: { label: '已通过', dot: 'bg-green', bg: 'bg-green-tint border-green/20', text: 'text-green' },
+  bad: { label: '未通过', dot: 'bg-red', bg: 'bg-red-tint border-red/20', text: 'text-red' },
+  waiting: { label: '进行中', dot: 'bg-orange', bg: 'bg-orange-tint border-orange/20', text: 'text-orange' },
+  mixed: { label: '待定', dot: 'bg-accent', bg: 'bg-accent-tint border-accent/20', text: 'text-accent-ink' },
 };
 
 type RunState = 'running' | 'done' | 'queued';

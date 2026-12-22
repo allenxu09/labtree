@@ -6,18 +6,21 @@ import {
   Copy,
   Eye,
   FileText,
+  GitBranch,
   LayoutGrid,
   PanelLeft,
   Settings,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import {
   createNode,
   createProject,
   fetchBrief,
   fetchGpu,
   fetchNodeCurves,
+  fetchPaper,
   fetchProjects,
   fetchState,
   switchProject,
@@ -29,6 +32,7 @@ import { GpuPopover } from './components/GpuPopover';
 import { NewNodeModal } from './components/NewNodeModal';
 import { NewProjectModal } from './components/NewProjectModal';
 import { PaperPanel } from './components/PaperPanel';
+import { PathwayView } from './components/PathwayView';
 import { SessionsPanel } from './components/SessionsPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar, type NavView, type SeriesMode } from './components/Sidebar';
@@ -46,6 +50,7 @@ import type {
   HoverReadout,
   LabTreeState,
   NodeStatus,
+  PaperOverviewResponse,
   ProjectEntry,
   SignalKind,
 } from './types';
@@ -70,10 +75,12 @@ export default function App() {
   const [state, setState] = useState<LabTreeState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [nav, setNav] = useState<NavView>('overview');
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
+  const [nav, setNav] = useState<NavView>(() => loadUserPrefs().defaultTab || 'overview');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [paper, setPaper] = useState<PaperOverviewResponse | null>(null);
+  const [paperLoading, setPaperLoading] = useState(false);
+  const [newNodeParentId, setNewNodeParentId] = useState<string | null>(null);
   const [curves, setCurves] = useState<CurveResponse | null>(null);
   const [curvesLoading, setCurvesLoading] = useState(false);
   const [seriesMode, setSeriesMode] = useState<SeriesMode>(() => loadUserPrefs().defaultSeriesMode);
@@ -111,10 +118,22 @@ export default function App() {
     }
   }, []);
 
+  const loadPaper = useCallback(async () => {
+    setPaperLoading(true);
+    try {
+      setPaper(await fetchPaper());
+    } catch {
+      // ignore
+    } finally {
+      setPaperLoading(false);
+    }
+  }, []);
+
   const loadState = useCallback(async () => {
     try {
       const data = await fetchState();
       setState(data);
+      loadPaper();
       setSelectedId((prev) => {
         if (prev && data.nodes.some((n) => n.id === prev)) return prev;
         return data.active_node_id || data.nodes[data.nodes.length - 1]?.id || null;
@@ -325,17 +344,18 @@ export default function App() {
 
   const topTabs: { key: NavView; label: string; icon: typeof LayoutGrid }[] = [
     { key: 'overview', label: '概览', icon: LayoutGrid },
-    { key: 'charts', label: '图表对比视图', icon: BarChart2 },
+    { key: 'pathway', label: '路线图', icon: GitBranch },
+    { key: 'charts', label: '图表', icon: BarChart2 },
     { key: 'paper', label: '论文', icon: BookOpen },
     {
       key: 'notes',
-      label: node?.debates.length ? `会话与记录 (${node.debates.length})` : '会话与记录',
+      label: node?.debates.length ? `会话 (${node.debates.length})` : '会话',
       icon: FileText,
     },
   ];
 
   return (
-    <div className="flex h-screen overflow-hidden bg-white">
+    <div className={cn('flex h-screen overflow-hidden bg-white', !prefs.animationsEnabled && 'no-motion')}>
       {sidebarOpen && (
         <Sidebar
           projectName={state.config.name}
@@ -344,7 +364,10 @@ export default function App() {
           projects={projects}
           onSwitchProject={handleSwitchProject}
           onOpenNewProject={() => setNewProjectOpen(true)}
-          onOpenNewNode={() => setNewNodeOpen(true)}
+          onOpenNewNode={() => {
+            setNewNodeParentId(selectedId);
+            setNewNodeOpen(true);
+          }}
           nodes={state.nodes}
           selectedNodeId={selectedId}
           onSelectNode={setSelectedId}
@@ -390,14 +413,21 @@ export default function App() {
                     type="button"
                     onClick={() => setNav(key)}
                     className={cn(
-                      'relative inline-flex h-full items-center gap-2 text-[14.5px] transition-colors cursor-pointer whitespace-nowrap',
+                      'relative inline-flex h-full items-center gap-2 text-[14px] transition-colors cursor-pointer whitespace-nowrap',
                       active
-                        ? 'font-semibold text-[#111827] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:bg-[#1C74DD]'
-                        : 'font-normal text-[#555555] hover:text-[#111827]',
+                        ? 'font-semibold text-ink'
+                        : 'font-normal text-ink-2 hover:text-ink',
                     )}
                   >
-                    <Icon className={cn('h-4 w-4', active ? 'text-[#1C74DD]' : 'text-[#8C939D]')} />
+                    <Icon className={cn('h-4 w-4 transition-colors', active ? 'text-accent' : 'text-ink-3')} />
                     <span>{label}</span>
+                    {active && (
+                      <motion.span
+                        layoutId="top-nav-indicator"
+                        transition={{ type: 'spring', stiffness: 480, damping: 36 }}
+                        className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-accent"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -466,24 +496,63 @@ export default function App() {
 
         {/* Main Content Canvas */}
         <main className="flex-1 overflow-y-auto bg-white">
-          {nav === 'paper' ? (
+          {nav === 'pathway' ? (
+            <PathwayView
+              projectName={state.config.name}
+              nodes={state.nodes}
+              activeNodeId={selectedId}
+              curves={curves}
+              gpu={gpu}
+              paper={paper}
+              aliases={state.config.aliases}
+              oursPatterns={state.config.ours_patterns}
+              onSelectNode={setSelectedId}
+              onOpenOverview={(nid) => {
+                setSelectedId(nid);
+                setNav('overview');
+              }}
+              onOpenCharts={(nid) => {
+                setSelectedId(nid);
+                setNav('charts');
+              }}
+              onOpenPaper={() => setNav('paper')}
+              onNewBranch={(pid) => {
+                setNewNodeParentId(pid);
+                setNewNodeOpen(true);
+              }}
+            />
+          ) : nav === 'paper' ? (
             <PaperPanel
+              paper={paper}
+              loading={paperLoading}
               nodes={state.nodes}
               activeNode={node}
+              onRefresh={() => {
+                loadPaper();
+                loadState();
+              }}
               onOpenSettings={() => setSettingsOpen(true)}
+              onOpenPaperBrief={() => handlePreviewBrief('paper')}
               onSelectNode={(nid) => {
                 setSelectedId(nid);
                 setNav('overview');
               }}
-              onStateChanged={loadState}
             />
           ) : !node ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-20 text-center">
               <div className="text-[15px] font-medium text-[#374151]">当前项目还没有版本节点</div>
-              <Button onClick={() => setNewNodeOpen(true)}>创建第一个版本节点</Button>
+              <Button
+                onClick={() => {
+                  setNewNodeParentId(null);
+                  setNewNodeOpen(true);
+                }}
+              >
+                创建第一个版本节点
+              </Button>
             </div>
           ) : nav === 'charts' ? (
             <SwanCharts
+              projectName={state.config.name}
               metrics={curves?.available_metrics || node.effective_metrics || state.config.metrics || []}
               series={activeSeries}
               hiddenIds={hiddenIds}
@@ -492,6 +561,7 @@ export default function App() {
               aliases={state.config.aliases}
               loading={curvesLoading}
               defaultSmoothing={prefs.defaultSmoothing}
+              chartColumns={prefs.chartColumns}
               onHoverReadout={setHoverReadout}
             />
           ) : nav === 'overview' ? (
@@ -615,7 +685,7 @@ export default function App() {
       {newNodeOpen && (
         <NewNodeModal
           nodes={state.nodes}
-          defaultParentId={selectedId}
+          defaultParentId={newNodeParentId ?? selectedId}
           onClose={() => setNewNodeOpen(false)}
           onCreate={handleCreateNode}
         />

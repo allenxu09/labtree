@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Play, RefreshCw, Settings, X } from 'lucide-react';
 import { fetchConfig, fetchDoctor, saveConfig, testGpuProbe } from '../api';
-import type { DisplayTimezone, UserPrefs } from '../lib/prefs';
+import type { DefaultViewTab, DisplayTimezone, UserPrefs } from '../lib/prefs';
 import { cn } from '../lib/utils';
 import type { AutoSyncMode, DoctorResponse, GpuTestResponse } from '../types';
 import { Button } from './ui/button';
+import { SegmentedControl, Switch } from './ui/primitives';
 
 interface SettingsModalProps {
   prefs: UserPrefs;
@@ -38,6 +39,7 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
   const [paperRepo, setPaperRepo] = useState('');
   const [figuresDir, setFiguresDir] = useState('');
   const [oursPatterns, setOursPatterns] = useState('');
+  const [paperIgnore, setPaperIgnore] = useState('');
 
   // GPU & Sync fields
   const [gpuLabel, setGpuLabel] = useState('GPU');
@@ -70,6 +72,7 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
       setPaperRepo(c.paper_repo || '');
       setFiguresDir(c.figures_dir || '');
       setOursPatterns((c.ours_patterns || []).join(', '));
+      setPaperIgnore((c.paper_ignore || []).join(', '));
       setGpuLabel(c.gpu_probe?.label || 'GPU');
       setGpuCmd(c.gpu_probe?.command || '');
       setRsyncCmd(c.gpu_probe?.rsync_command || '');
@@ -138,6 +141,10 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
             .split(',')
             .map((s) => s.trim())
             .filter(Boolean),
+          paper_ignore: paperIgnore
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
         });
       } else {
         await saveConfig({
@@ -174,8 +181,14 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]">
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-xl border border-[#E5E8EB] bg-white shadow-xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1.5px]"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-[14px] bg-white shadow-overlay animate-pop-in"
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-[#F0F2F5] px-5 py-3.5">
           <div className="flex items-center gap-2 min-w-0">
@@ -417,51 +430,73 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
                   视图偏好保存在浏览器本地，自动跨所有科研项目生效且即时应用。
                 </div>
 
+                {/* Default View Tab */}
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">默认打开视图</div>
+                  <SegmentedControl<DefaultViewTab>
+                    size="sm"
+                    options={[
+                      { value: 'overview', label: '概览' },
+                      { value: 'pathway', label: '路线图' },
+                      { value: 'charts', label: '图表' },
+                      { value: 'paper', label: '论文' },
+                    ]}
+                    value={prefs.defaultTab}
+                    onChange={(v) => updatePref('defaultTab', v)}
+                  />
+                </div>
+
+                {/* Animations toggle */}
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">界面过渡动效</div>
+                  <Switch
+                    checked={prefs.animationsEnabled}
+                    onChange={(v) => updatePref('animationsEnabled', v)}
+                    label="界面过渡动效"
+                  />
+                </div>
+
+                {/* Chart columns */}
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">图表网格列数</div>
+                  <SegmentedControl<'2' | '3'>
+                    size="sm"
+                    options={[
+                      { value: '2', label: '2 列宽松' },
+                      { value: '3', label: '3 列标准' },
+                    ]}
+                    value={String(prefs.chartColumns) as '2' | '3'}
+                    onChange={(v) => updatePref('chartColumns', Number(v) as 2 | 3)}
+                  />
+                </div>
+
                 {/* Sliding window */}
-                <div className="flex items-center justify-between gap-4 py-1 border-b border-[#F0F2F5]">
-                  <div>
-                    <div className="font-medium text-[#111827]">GPU 折线滑动窗口</div>
-                    <div className="text-[12px] text-[#8C939D]">控制 GPU 利用率与显存曲线的时间跨度</div>
-                  </div>
-                  <div className="inline-flex rounded-md border border-[#E5E8EB] bg-[#F8F9FA] p-0.5 text-[12px]">
-                    {WINDOW_PRESETS.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => updatePref('sparklineWindowMin', m)}
-                        className={cn(
-                          'rounded px-2.5 py-1 font-medium tabular-nums cursor-pointer',
-                          prefs.sparklineWindowMin === m
-                            ? 'bg-white text-[#111827] shadow-2xs'
-                            : 'text-[#6B7280] hover:text-[#111827]',
-                        )}
-                      >
-                        {m}m
-                      </button>
-                    ))}
-                  </div>
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">GPU 折线滑动窗口</div>
+                  <SegmentedControl<'5' | '10' | '30' | '60'>
+                    size="sm"
+                    options={WINDOW_PRESETS.map((m) => ({
+                      value: String(m) as '5' | '10' | '30' | '60',
+                      label: `${m}m`,
+                    }))}
+                    value={String(prefs.sparklineWindowMin) as '5' | '10' | '30' | '60'}
+                    onChange={(v) => updatePref('sparklineWindowMin', Number(v) as 5 | 10 | 30 | 60)}
+                  />
                 </div>
 
                 {/* Default Diff Only */}
-                <div className="flex items-center justify-between gap-4 py-1 border-b border-[#F0F2F5]">
-                  <div>
-                    <div className="font-medium text-[#111827]">超参默认「仅看差异」</div>
-                    <div className="text-[12px] text-[#8C939D]">展开实验行时默认只高亮与其他实验不同的超参</div>
-                  </div>
-                  <input
-                    type="checkbox"
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">超参默认「仅看差异」</div>
+                  <Switch
                     checked={prefs.defaultDiffOnly}
-                    onChange={(e) => updatePref('defaultDiffOnly', e.target.checked)}
-                    className="h-4 w-4 rounded accent-[#1C74DD] cursor-pointer"
+                    onChange={(v) => updatePref('defaultDiffOnly', v)}
+                    label="超参默认仅看差异"
                   />
                 </div>
 
                 {/* Default EMA Smoothing */}
-                <div className="flex items-center justify-between gap-4 py-1 border-b border-[#F0F2F5]">
-                  <div>
-                    <div className="font-medium text-[#111827]">图表默认 EMA 平滑系数</div>
-                    <div className="text-[12px] text-[#8C939D]">0 为不平滑，数值越大曲线越顺滑</div>
-                  </div>
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">图表默认 EMA 平滑</div>
                   <div className="flex items-center gap-2.5">
                     <input
                       type="range"
@@ -470,54 +505,35 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
                       step={0.1}
                       value={prefs.defaultSmoothing}
                       onChange={(e) => updatePref('defaultSmoothing', parseFloat(e.target.value))}
-                      className="h-1.5 w-28 accent-[#1C74DD] cursor-pointer"
+                      className="h-1.5 w-28 accent-ink cursor-pointer"
                     />
-                    <span className="w-7 text-right font-mono text-[12.5px] text-[#111827] tabular-nums">
-                      {prefs.defaultSmoothing.toFixed(1)}
+                    <span className="w-7 text-right font-mono text-[12.5px] text-ink tabular-nums">
+                      {prefs.defaultSmoothing <= 0.01 ? 'off' : prefs.defaultSmoothing.toFixed(1)}
                     </span>
                   </div>
                 </div>
 
                 {/* Default Curve Mode */}
-                <div className="flex items-center justify-between gap-4 py-1 border-b border-[#F0F2F5]">
-                  <div>
-                    <div className="font-medium text-[#111827]">默认曲线聚合模式</div>
-                    <div className="text-[12px] text-[#8C939D]">按方法取多 Seed 均值，或直接展开每个 Seed</div>
-                  </div>
-                  <div className="inline-flex rounded-md border border-[#E5E8EB] bg-[#F8F9FA] p-0.5 text-[12px]">
-                    {(
-                      [
-                        ['grouped', '均值'],
-                        ['seeds', '单 Seed'],
-                      ] as const
-                    ).map(([m, label]) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => updatePref('defaultSeriesMode', m)}
-                        className={cn(
-                          'rounded px-2.5 py-1 font-medium cursor-pointer',
-                          prefs.defaultSeriesMode === m
-                            ? 'bg-white text-[#111827] shadow-2xs'
-                            : 'text-[#6B7280] hover:text-[#111827]',
-                        )}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">默认曲线聚合模式</div>
+                  <SegmentedControl<'grouped' | 'seeds'>
+                    size="sm"
+                    options={[
+                      { value: 'grouped', label: '均值' },
+                      { value: 'seeds', label: '单 Seed' },
+                    ]}
+                    value={prefs.defaultSeriesMode}
+                    onChange={(v) => updatePref('defaultSeriesMode', v)}
+                  />
                 </div>
 
                 {/* Timezone */}
-                <div className="flex items-center justify-between gap-4 py-1 border-b border-[#F0F2F5]">
-                  <div>
-                    <div className="font-medium text-[#111827]">时间显示时区</div>
-                    <div className="text-[12px] text-[#8C939D]">用于 GPU 滑动时间轴刻度</div>
-                  </div>
+                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                  <div className="font-medium text-ink">时间显示时区</div>
                   <select
                     value={prefs.timezone}
                     onChange={(e) => updatePref('timezone', e.target.value as DisplayTimezone)}
-                    className="h-8 rounded-md border border-[#E5E8EB] bg-white px-2.5 text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                    className="h-8 rounded-lg bg-surface px-2.5 text-[12.5px] text-ink shadow-btn focus:outline-none"
                   >
                     <option value="Asia/Shanghai">北京时间 (UTC+8)</option>
                     <option value="local">浏览器本地时区</option>
@@ -526,16 +542,12 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
                 </div>
 
                 {/* SSE live reload toggle */}
-                <div className="flex items-center justify-between gap-4 py-1">
-                  <div>
-                    <div className="font-medium text-[#111827]">SSE 实时热加载</div>
-                    <div className="text-[12px] text-[#8C939D]">CLI 写入或后台同步后 1 秒内自动刷新页面</div>
-                  </div>
-                  <input
-                    type="checkbox"
+                <div className="flex items-center justify-between gap-4 py-2">
+                  <div className="font-medium text-ink">SSE 实时热加载</div>
+                  <Switch
                     checked={prefs.sseEnabled}
-                    onChange={(e) => updatePref('sseEnabled', e.target.checked)}
-                    className="h-4 w-4 rounded accent-[#1C74DD] cursor-pointer"
+                    onChange={(v) => updatePref('sseEnabled', v)}
+                    label="SSE 实时热加载"
                   />
                 </div>
               </div>
@@ -594,6 +606,19 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
                     value={oursPatterns}
                     onChange={(e) => setOursPatterns(e.target.value)}
                     placeholder="例如：adaptive_router, ours"
+                    className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[12.5px] font-medium text-[#555555]">
+                    论文忽略文件（逗号分隔，`paper_ignore`）
+                  </label>
+                  <input
+                    type="text"
+                    value={paperIgnore}
+                    onChange={(e) => setPaperIgnore(e.target.value)}
+                    placeholder="example_paper.tex, *_numpapers.pdf, template*.tex"
                     className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
                   />
                 </div>

@@ -34,9 +34,30 @@ class GpuProbeConfig(BaseModel):
 
 class PaperLink(BaseModel):
     target: str  # e.g. "Table 1 · Main Results" or "Figure 2"
+    kind: Literal["table", "figure", "section", "claim"] = "table"
+    label: str = ""  # e.g. "tab:main_results" or "fig:overview"
     file: str = ""  # e.g. "sections/experiments.tex"
     node_id: str = ""  # e.g. "v3-sparse-router"
     note: str = ""
+
+
+class PaperClaim(BaseModel):
+    id: str
+    title: str  # Core thesis / claim statement
+    section: str = ""  # e.g. "Section 4.1"
+    node_ids: list[str] = Field(default_factory=list)
+    status: Literal["draft", "evidenced", "needs_update"] = "draft"
+    note: str = ""
+
+
+DEFAULT_PAPER_IGNORE: list[str] = [
+    "example_paper.tex",
+    "sample*.tex",
+    "template*.tex",
+    "*_numpapers.pdf",
+    "icml*_*.pdf",
+    "neurips*_*.pdf",
+]
 
 
 class MetricSpec(BaseModel):
@@ -69,6 +90,8 @@ class ProjectConfig(BaseModel):
     metrics: list[MetricSpec] = Field(default_factory=list)
     assets: list[AssetLink] = Field(default_factory=list)
     paper_links: list[PaperLink] = Field(default_factory=list)
+    paper_claims: list[PaperClaim] = Field(default_factory=list)
+    paper_ignore: list[str] = Field(default_factory=lambda: list(DEFAULT_PAPER_IGNORE))
     gpu_probe: GpuProbeConfig | None = None
     aliases: AliasGlossary = Field(default_factory=AliasGlossary)
 

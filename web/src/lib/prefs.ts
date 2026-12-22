@@ -1,4 +1,5 @@
 export type DisplayTimezone = 'Asia/Shanghai' | 'local' | 'UTC';
+export type DefaultViewTab = 'overview' | 'pathway' | 'charts' | 'paper';
 
 export interface UserPrefs {
   sparklineWindowMin: 5 | 10 | 30 | 60;
@@ -7,6 +8,9 @@ export interface UserPrefs {
   defaultSeriesMode: 'grouped' | 'seeds';
   sseEnabled: boolean;
   timezone: DisplayTimezone;
+  defaultTab: DefaultViewTab;
+  animationsEnabled: boolean;
+  chartColumns: 2 | 3;
 }
 
 const STORAGE_KEY = 'labtree:prefs:v1';
@@ -18,6 +22,9 @@ export const DEFAULT_PREFS: UserPrefs = {
   defaultSeriesMode: 'grouped',
   sseEnabled: true,
   timezone: 'Asia/Shanghai',
+  defaultTab: 'overview',
+  animationsEnabled: true,
+  chartColumns: 3,
 };
 
 export function loadUserPrefs(): UserPrefs {

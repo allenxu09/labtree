@@ -16,17 +16,17 @@ interface StatusModalProps {
 }
 
 const SIGNALS: { value: SignalKind; label: string; dot: string }[] = [
-  { value: 'good', label: '好结果', dot: 'bg-[#4e9553]' },
-  { value: 'bad', label: '坏结果', dot: 'bg-[#c24d46]' },
-  { value: 'waiting', label: '还得等', dot: 'bg-[#dfb142]' },
-  { value: 'mixed', label: '喜忧参半', dot: 'bg-[#d0703c]' },
+  { value: 'good', label: '已通过', dot: 'bg-green' },
+  { value: 'bad', label: '未通过', dot: 'bg-red' },
+  { value: 'waiting', label: '进行中', dot: 'bg-orange' },
+  { value: 'mixed', label: '待定', dot: 'bg-accent' },
 ];
 
 const STATUSES: { value: NodeStatus; label: string }[] = [
-  { value: 'bet', label: '进行中 (BET)' },
-  { value: 'kept', label: '已保留 (KEPT)' },
-  { value: 'dead', label: '已放弃 (DEAD)' },
-  { value: 'parked', label: '暂挂 (PARKED)' },
+  { value: 'bet', label: '进行中' },
+  { value: 'kept', label: '已采纳' },
+  { value: 'dead', label: '已终止' },
+  { value: 'parked', label: '已暂停' },
 ];
 
 export function StatusModal({ node, onClose, onSave }: StatusModalProps) {
@@ -49,10 +49,10 @@ export function StatusModal({ node, onClose, onSave }: StatusModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]">
-      <div className="w-full max-w-md rounded-xl border border-[#E5E8EB] bg-white p-5 shadow-xl">
-        <div className="flex items-center justify-between pb-3 border-b border-[#F0F2F5]">
-          <h3 className="text-[15px] font-semibold text-[#111827]">更新信号与状态 · {node.id}</h3>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1.5px]">
+      <div className="w-full max-w-md rounded-[14px] bg-white p-5 shadow-overlay animate-pop-in">
+        <div className="flex items-center justify-between pb-3 border-b border-line">
+          <h3 className="text-[15px] font-semibold text-ink">更新节点状态 · {node.id}</h3>
           <button
             type="button"
             onClick={onClose}

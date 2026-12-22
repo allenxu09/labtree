@@ -110,6 +110,7 @@ export interface ProjectConfig {
   figures_dir?: string | null;
   swanlab_url?: string | null;
   ours_patterns?: string[];
+  paper_ignore?: string[];
   metrics?: MetricSpec[];
   aliases?: AliasGlossary;
   gpu_probe?: {
@@ -310,9 +311,30 @@ export interface BriefResponse {
 
 export interface PaperLink {
   target: string;
+  kind?: 'table' | 'figure' | 'section' | 'claim';
+  label?: string;
   file: string;
   node_id: string;
   note: string;
+}
+
+export interface PaperClaim {
+  id: string;
+  title: string;
+  section: string;
+  node_ids: string[];
+  status: 'draft' | 'evidenced' | 'needs_update';
+  note: string;
+}
+
+export interface PaperArtifact {
+  id: string;
+  kind: 'table' | 'figure';
+  short_name: string;
+  label: string;
+  caption: string;
+  file: string;
+  updated_at: string;
 }
 
 export interface PaperOverviewResponse {
@@ -324,10 +346,21 @@ export interface PaperOverviewResponse {
   sync_note: string;
   dirty_files: string[];
   commits: { sha: string; at: string; subject: string }[];
-  pdfs: { name: string; path: string; size_kb: number; updated_at: string }[];
+  pdfs: { name: string; path: string; url: string; size_kb: number; updated_at: string }[];
   sections: { file: string; titles: string[]; updated_at: string }[];
-  figures: { name: string; dir: string; path: string; updated_at: string }[];
+  artifacts: PaperArtifact[];
+  figures: {
+    name: string;
+    dir: string;
+    path: string;
+    url: string;
+    is_image: boolean;
+    is_pdf: boolean;
+    updated_at: string;
+  }[];
   links: PaperLink[];
+  claims: PaperClaim[];
+  ignore: string[];
   reviews: {
     node_id: string;
     node_title: string;

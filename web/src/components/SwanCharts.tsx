@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Maximize2, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   CartesianGrid,
   Line,
@@ -14,6 +15,7 @@ import { cn } from '../lib/utils';
 import type { AliasGlossary, CurvePoint, CurveSeries, HoverReadout, MetricSpec } from '../types';
 
 interface SwanChartsProps {
+  projectName?: string;
   metrics: MetricSpec[];
   series: CurveSeries[];
   hiddenIds: Set<string>;
@@ -22,6 +24,7 @@ interface SwanChartsProps {
   aliases?: AliasGlossary;
   loading: boolean;
   defaultSmoothing?: number;
+  chartColumns?: 2 | 3;
   onHoverReadout: (readout: HoverReadout | null) => void;
 }
 
@@ -43,18 +46,25 @@ function emaSmooth(points: CurvePoint[], alpha: number): CurvePoint[] {
   return points.map((p, i) => {
     if (i === 0) return p;
     prev = alpha * prev + (1 - alpha) * p.value;
-    return { ...p, value: Math.round(prev * 1000) / 1000 };
+    return { ...p, value: prev };
   });
 }
 
 function fmtNum(val: number, unit: string): string {
+  if (!Number.isFinite(val)) return '—';
   const abs = Math.abs(val);
   let s: string;
   if (unit === '%') {
     s = val.toFixed(1);
   } else if (abs >= 1000) {
     s = `${(val / 1000).toFixed(2)}k`;
-  } else if (abs < 0.01 && abs > 0) {
+  } else if (unit === 's' && abs >= 10) {
+    s = String(Math.round(val));
+  } else if (abs === 0) {
+    s = '0';
+  } else if (abs < 0.001) {
+    s = val.toExponential(2);
+  } else if (abs < 0.01) {
     s = val.toFixed(4);
   } else if (abs < 1) {
     s = val.toFixed(3);
@@ -62,6 +72,88 @@ function fmtNum(val: number, unit: string): string {
     s = val.toFixed(2);
   }
   return `${s}${unit}`;
+}
+
+function formatYAxisTick(val: number, unit: string): string {
+  if (!Number.isFinite(val)) return '';
+  const abs = Math.abs(val);
+  let s: string;
+  if (abs === 0) {
+    s = '0';
+  } else if (abs >= 10000) {
+    s = `${(val / 1000).toFixed(0)}k`;
+  } else if (abs >= 1000) {
+    s = `${Number((val / 1000).toFixed(1))}k`;
+  } else if (abs >= 20 || (unit === 's' && abs >= 10)) {
+    s = String(Math.round(val));
+  } else if (abs >= 1) {
+    s = String(Number(val.toFixed(1)));
+  } else if (abs < 0.001) {
+    s = val.toExponential(1).replace(/\.0e/, 'e');
+  } else if (abs < 0.01) {
+    s = String(Number(val.toFixed(4)));
+  } else {
+    s = String(Number(val.toFixed(3)));
+  }
+  return `${s}${unit}`;
+}
+
+function computeYDomain(
+  rows: Record<string, number>[],
+  seriesIds: string[],
+  logScale: boolean,
+  unit: string,
+): [number | 'auto', number | 'auto'] {
+  if (logScale) return ['auto', 'auto'];
+  let min = Infinity;
+  let max = -Infinity;
+  for (const r of rows) {
+    for (const id of seriesIds) {
+      const v = r[id];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      const rv = r[`raw__${id}`];
+      if (typeof rv === 'number' && Number.isFinite(rv)) {
+        if (rv < min) min = rv;
+        if (rv > max) max = rv;
+      }
+    }
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return ['auto', 'auto'];
+  if (min === max) {
+    if (max === 0) return [0, unit === '%' ? 1 : 0.01];
+    const pad = Math.abs(max) * 0.15;
+    return [min >= 0 ? Math.max(0, min - pad) : min - pad, max + pad];
+  }
+  const span = max - min;
+  const pad = span * 0.08;
+  const lo = min >= 0 ? Math.max(0, min - pad) : min - pad;
+  const hi = max + pad;
+  return [lo, hi];
+}
+
+function chartOrderKey(projectName: string) {
+  return `labtree:chart-order:v1:${projectName || 'default'}`;
+}
+
+function loadChartOrders(projectName: string): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(chartOrderKey(projectName));
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, string[]>;
+  } catch {
+    return {};
+  }
+}
+
+function saveChartOrders(projectName: string, orders: Record<string, string[]>) {
+  try {
+    window.localStorage.setItem(chartOrderKey(projectName), JSON.stringify(orders));
+  } catch {
+    // ignore
+  }
 }
 
 function computeSeriesStats(
@@ -149,6 +241,7 @@ function renderSplitTitle(ch: MetricSpec) {
 }
 
 export function SwanCharts({
+  projectName = 'default',
   metrics,
   series,
   hiddenIds,
@@ -157,6 +250,7 @@ export function SwanCharts({
   aliases,
   loading,
   defaultSmoothing = 0.5,
+  chartColumns = 3,
   onHoverReadout,
 }: SwanChartsProps) {
   const [chartSearch, setChartSearch] = useState('');
@@ -164,6 +258,15 @@ export function SwanCharts({
   const [scaleMode, setScaleMode] = useState<'linear' | 'log'>('linear');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expandedChart, setExpandedChart] = useState<MetricSpec | null>(null);
+  const [customOrders, setCustomOrders] = useState<Record<string, string[]>>(() =>
+    loadChartOrders(projectName),
+  );
+  const [dragging, setDragging] = useState<{ groupId: string; key: string } | null>(null);
+  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCustomOrders(loadChartOrders(projectName));
+  }, [projectName]);
 
   useEffect(() => {
     setSmoothing(defaultSmoothing);
@@ -206,15 +309,49 @@ export function SwanCharts({
       list.push(c);
       map.set(g, list);
     }
-    return Array.from(map.entries()).map(([id, charts]) => ({ id, charts }));
-  }, [filteredCharts]);
+    return Array.from(map.entries()).map(([id, charts]) => {
+      const order = customOrders[id];
+      if (!order || order.length === 0) return { id, charts };
+      const idxMap = new Map(order.map((k, i) => [k, i]));
+      const sorted = [...charts].sort((a, b) => {
+        const ia = idxMap.has(a.key) ? idxMap.get(a.key)! : 9999;
+        const ib = idxMap.has(b.key) ? idxMap.get(b.key)! : 9999;
+        return ia - ib;
+      });
+      return { id, charts: sorted };
+    });
+  }, [filteredCharts, customOrders]);
+
+  const handleReorder = (groupId: string, currentKeys: string[], fromKey: string, toKey: string) => {
+    if (fromKey === toKey) return;
+    const list = [...currentKeys];
+    const fromIdx = list.indexOf(fromKey);
+    const toIdx = list.indexOf(toKey);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    setCustomOrders((prev) => {
+      const next = { ...prev, [groupId]: list };
+      saveChartOrders(projectName, next);
+      return next;
+    });
+  };
+
+  const resetGroupOrder = (groupId: string) => {
+    setCustomOrders((prev) => {
+      const next = { ...prev };
+      delete next[groupId];
+      saveChartOrders(projectName, next);
+      return next;
+    });
+  };
 
   const logScale = scaleMode === 'log';
 
   return (
     <div className="flex flex-col bg-white">
-      {/* Crisp Editorial Control Bar: Search + Linear/Log + Smoothing + Active Series Pills */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#F0F2F5] px-6 py-2.5">
+      {/* Crisp Editorial Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F0F2F5] px-4 py-2">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
           <div className="inline-flex rounded border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
             {(['linear', 'log'] as const).map((m) => (
@@ -263,36 +400,53 @@ export function SwanCharts({
         </div>
       </div>
 
-      <div className="px-6 py-5 space-y-6">
+      <div className="px-4 py-3 space-y-3.5">
         {loading ? (
-          <div className="py-16 text-center text-[14px] text-[#9CA3AF]">正在载入图表…</div>
+          <div className="py-16 text-center text-[13.5px] text-[#9CA3AF]">正在载入图表…</div>
         ) : series.length === 0 || groups.length === 0 ? (
-          <div className="py-16 text-center text-[14px] text-[#9CA3AF]">
+          <div className="py-16 text-center text-[13.5px] text-[#9CA3AF]">
             当前版本尚未产出曲线数据
           </div>
         ) : (
           groups.map((grp) => {
             const isOpen = !collapsed[grp.id];
             return (
-              <section key={grp.id} className="space-y-3">
-                <button
-                  type="button"
-                  onClick={() => setCollapsed((p) => ({ ...p, [grp.id]: !p[grp.id] }))}
-                  className="inline-flex items-center gap-2 text-[13.5px] font-medium text-[#374151] cursor-pointer"
-                >
-                  {isOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5 text-[#8C939D]" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5 text-[#8C939D]" />
+              <section key={grp.id} className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setCollapsed((p) => ({ ...p, [grp.id]: !p[grp.id] }))}
+                    className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#374151] cursor-pointer"
+                  >
+                    {isOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-[#8C939D]" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-[#8C939D]" />
+                    )}
+                    <span>{grp.id}</span>
+                    <span className="rounded-full bg-[#F3F4F6] px-1.5 py-0.2 text-[11px] font-medium text-[#6B7280] tabular-nums">
+                      {grp.charts.length}
+                    </span>
+                  </button>
+                  {customOrders[grp.id] && (
+                    <button
+                      type="button"
+                      onClick={() => resetGroupOrder(grp.id)}
+                      className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[12px] text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827] transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      重置排序
+                    </button>
                   )}
-                  <span>{grp.id}</span>
-                  <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[11.5px] font-medium text-[#6B7280] tabular-nums">
-                    {grp.charts.length}
-                  </span>
-                </button>
+                </div>
 
                 {isOpen && (
-                  <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2 xl:grid-cols-3">
+                  <div
+                    className={cn(
+                      'grid grid-cols-1 gap-2.5 lg:grid-cols-2',
+                      chartColumns === 3 ? 'xl:grid-cols-3' : 'xl:grid-cols-2',
+                    )}
+                  >
                     {grp.charts.map((ch) => {
                       const isEval = ch.group.toLowerCase().includes('eval');
                       const data = buildRows(series, visibleIds, ch.key, smoothing, isEval, logScale);
@@ -309,38 +463,86 @@ export function SwanCharts({
                           if (row[s.id] !== undefined) lastStepBySeries.set(s.id, row.step);
                         }
                       }
+                      const isDragged = dragging?.groupId === grp.id && dragging?.key === ch.key;
+                      const isDropTarget =
+                        dragging?.groupId === grp.id &&
+                        dragging?.key !== ch.key &&
+                        dragOverKey === ch.key;
 
                       return (
                         <div
                           key={ch.key}
                           role="button"
                           tabIndex={0}
+                          draggable
+                          onDragStart={(e) => {
+                            setDragging({ groupId: grp.id, key: ch.key });
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', ch.key);
+                          }}
+                          onDragOver={(e) => {
+                            if (dragging?.groupId !== grp.id) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverKey !== ch.key) setDragOverKey(ch.key);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverKey === ch.key) setDragOverKey(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            if (dragging && dragging.groupId === grp.id) {
+                              handleReorder(
+                                grp.id,
+                                grp.charts.map((c) => c.key),
+                                dragging.key,
+                                ch.key,
+                              );
+                            }
+                            setDragging(null);
+                            setDragOverKey(null);
+                          }}
+                          onDragEnd={() => {
+                            setDragging(null);
+                            setDragOverKey(null);
+                          }}
                           onClick={() => setExpandedChart(ch)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') setExpandedChart(ch);
                           }}
-                          className="group relative rounded-lg border border-[#EBEEF2] bg-white px-4 pt-3.5 pb-2.5 transition-colors hover:border-[#CBD5E1] cursor-pointer"
+                          className={cn(
+                            'group relative rounded-[8px] border bg-white px-3 pt-2.5 pb-1.5 transition-colors duration-150 cursor-pointer',
+                            isDropTarget
+                              ? 'border-[#1C74DD] ring-1 ring-[#1C74DD]/30 bg-accent-tint/15'
+                              : 'border-[#EBEEF2] hover:border-[#CBD5E1]',
+                            isDragged && 'opacity-45 scale-[0.98]',
+                          )}
                         >
-                          {/* Editorial Card Header: Left metric name, Right compact last + delta */}
-                          <div className="mb-2 flex items-start justify-between gap-3">
-                            <div className="min-w-0 text-[13px] leading-snug truncate">
-                              {renderSplitTitle(ch)}
+                          {/* Editorial Card Header: Left metric name + drag handle, Right compact last + delta */}
+                          <div className="mb-1 flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-1 min-w-0 text-[12px] leading-snug">
+                              <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-[#CBD5E1] opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
+                              <span className="truncate">{renderSplitTitle(ch)}</span>
                             </div>
 
-                            <div className="shrink-0 space-y-0.5 text-right font-mono text-[11.5px] tabular-nums leading-tight">
+                            <div className="shrink-0 space-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight">
                               {stats.slice(0, 2).map((st) => (
-                                <div key={st.id} className="flex items-center justify-end gap-1.5">
-                                  <span
-                                    className="h-1.5 w-1.5 rounded-full shrink-0"
-                                    style={{ backgroundColor: st.color }}
-                                  />
-                                  <span className="font-semibold text-[#111827]">
-                                    {fmtNum(st.last, ch.unit)}
+                                <div key={st.id} className="flex items-center justify-end gap-2">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: st.color }}
+                                    />
+                                    <span className="font-semibold text-[#111827]">
+                                      {fmtNum(st.last, ch.unit)}
+                                    </span>
                                   </span>
-                                  {st.delta != null && Math.abs(st.delta) >= 0.0005 && (
-                                    <span className="text-[10.5px] text-[#8C939D]">
-                                      {st.delta > 0 ? '▲' : '▼'}
-                                      {fmtNum(Math.abs(st.delta), ch.unit)}
+                                  {st.delta != null && Math.abs(st.delta) >= 0.00001 && (
+                                    <span className="inline-flex items-center gap-0.5 text-[10px] text-[#8C939D]">
+                                      <span className="text-[8.5px] leading-none">
+                                        {st.delta > 0 ? '▲' : '▼'}
+                                      </span>
+                                      <span>{fmtNum(Math.abs(st.delta), ch.unit)}</span>
                                     </span>
                                   )}
                                 </div>
@@ -350,22 +552,22 @@ export function SwanCharts({
 
                           {/* Subtle expand hint on hover */}
                           <span
-                            className="pointer-events-none absolute right-2.5 bottom-2.5 opacity-0 group-hover:opacity-100 transition-opacity text-[#9CA3AF]"
+                            className="pointer-events-none absolute right-2 bottom-1.5 opacity-0 group-hover:opacity-100 transition-opacity text-[#9CA3AF]"
                             title="点击放大查看"
                           >
                             <Maximize2 className="h-3 w-3" />
                           </span>
 
-                          <div className="relative h-[210px] w-full">
+                          <div className="relative h-[156px] w-full">
                             {data.length === 0 ? (
-                              <div className="flex h-full items-center justify-center text-[13px] text-[#9CA3AF]">
+                              <div className="flex h-full items-center justify-center text-[12px] text-[#9CA3AF]">
                                 {logScale ? '无正值数据 (log)' : '—'}
                               </div>
                             ) : (
                               <ResponsiveContainer width="100%" height="100%">
                                 <LineChart
                                   data={data}
-                                  margin={{ top: 8, right: 10, left: -16, bottom: 0 }}
+                                  margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
                                   onMouseMove={(state) => {
                                     const payload = state?.activePayload as
                                       | { dataKey?: string; value?: number }[]
@@ -394,17 +596,20 @@ export function SwanCharts({
                                   <CartesianGrid vertical={false} stroke="#F2F4F7" />
                                   <XAxis
                                     dataKey="step"
-                                    tick={{ fontSize: 11, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' }}
+                                    height={18}
+                                    tick={{ fontSize: 10.5, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' }}
                                     tickLine={false}
                                     axisLine={false}
                                   />
                                   <YAxis
                                     scale={logScale ? 'log' : 'auto'}
-                                    domain={logScale ? ['auto', 'auto'] : ['auto', 'auto']}
-                                    tick={{ fontSize: 11, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' }}
+                                    domain={computeYDomain(data, visibleSeries.map((s) => s.id), logScale, ch.unit)}
+                                    tickCount={4}
+                                    width={44}
+                                    tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
+                                    tick={{ fontSize: 10.5, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' }}
                                     tickLine={false}
                                     axisLine={false}
-                                    unit={ch.unit}
                                   />
                                   <Tooltip
                                     content={() => null}
@@ -491,6 +696,7 @@ export function SwanCharts({
       </div>
 
       {/* Click-to-Expand Full-Size Chart Lightbox Modal (MiMo editorial style) */}
+      <AnimatePresence>
       {expandedChart && (() => {
         const ch = expandedChart;
         const isEval = ch.group.toLowerCase().includes('eval');
@@ -504,13 +710,23 @@ export function SwanCharts({
         }
 
         return (
-          <div
+          <motion.div
+            key="chart-lightbox-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
             onClick={() => setExpandedChart(null)}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-6 backdrop-blur-[1.5px]"
           >
-            <div
+            <motion.div
+              key="chart-lightbox-card"
+              initial={{ opacity: 0, scale: 0.96, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 4 }}
+              transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[900px] rounded-lg border border-[#E5E8EB] bg-white px-6 py-5 shadow-2xl"
+              className="w-full max-w-[900px] rounded-[14px] bg-white px-6 py-5 shadow-overlay"
             >
               {/* Compact Editorial Modal Header */}
               <div className="flex items-start justify-between gap-4">
@@ -568,11 +784,15 @@ export function SwanCharts({
                           <strong className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</strong>
                         </span>
                         {st.delta != null && (
-                          <span>
-                            <span className="text-[#9CA3AF] mr-1">Δ</span>
-                            <span className="text-[#374151]">
-                              {st.delta > 0 ? '▲' : st.delta < 0 ? '▼' : ''}
-                              {fmtNum(Math.abs(st.delta), ch.unit)}
+                          <span className="inline-flex items-center gap-1">
+                            <span className="text-[#9CA3AF]">Δ</span>
+                            <span className="inline-flex items-center gap-0.5 text-[#374151]">
+                              {st.delta !== 0 && (
+                                <span className="text-[8.5px] leading-none">
+                                  {st.delta > 0 ? '▲' : '▼'}
+                                </span>
+                              )}
+                              <span>{fmtNum(Math.abs(st.delta), ch.unit)}</span>
                             </span>
                           </span>
                         )}
@@ -609,7 +829,7 @@ export function SwanCharts({
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart
                         data={data}
-                        margin={{ top: 10, right: 18, left: -6, bottom: 2 }}
+                        margin={{ top: 10, right: 18, left: 2, bottom: 2 }}
                       >
                         <CartesianGrid vertical={false} stroke="#F2F4F7" />
                         <XAxis
@@ -623,12 +843,12 @@ export function SwanCharts({
                         />
                         <YAxis
                           scale={logScale ? 'log' : 'auto'}
-                          domain={['auto', 'auto']}
-                          width={46}
+                          domain={computeYDomain(data, visibleSeries.map((s) => s.id), logScale, ch.unit)}
+                          width={56}
+                          tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
                           tick={{ fontSize: 10.5, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
                           tickLine={false}
                           axisLine={false}
-                          unit={ch.unit}
                         />
                         <Tooltip
                           cursor={{ stroke: '#9CA3AF', strokeWidth: 1 }}
@@ -737,10 +957,11 @@ export function SwanCharts({
                   </>
                 )}
               </div>
-            </div>
-          </div>
+            </motion.div>
+          </motion.div>
         );
       })()}
+      </AnimatePresence>
     </div>
   );
 }
