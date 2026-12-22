@@ -110,6 +110,12 @@ class TestProbeBody(BaseModel):
     timeout_seconds: int | None = None
 
 
+class MetricSmoothBody(BaseModel):
+    metric_key: str
+    smooth: bool
+    node_id: str | None = None
+
+
 def _dir_latest_mtime(path_str: str | None) -> dict[str, Any]:
     if not path_str:
         return {"exists": False}
@@ -573,6 +579,42 @@ def create_app(repo_root: Path) -> FastAPI:
             raise HTTPException(status_code=404, detail="No active node found.")
         updated = store.update_node(target.id, paper_sha=sha)
         return {"ok": True, "node_id": updated.id, "paper_sha": sha}
+
+    @app.post("/api/metrics/smooth")
+    def set_metric_smooth(body: MetricSmoothBody) -> dict[str, Any]:
+        store = _store()
+        cfg = store.load_config()
+        updated_cfg = False
+        new_metrics = []
+        for sp in cfg.metrics:
+            if sp.key == body.metric_key:
+                new_metrics.append(sp.model_copy(update={"smooth": body.smooth}))
+                updated_cfg = True
+            else:
+                new_metrics.append(sp)
+        if updated_cfg:
+            store.save_config(cfg.model_copy(update={"metrics": new_metrics}))
+
+        updated_node = False
+        target_node = store.get_node(body.node_id) if body.node_id else store.active_node()
+        if target_node and target_node.metric_specs:
+            next_specs = []
+            for sp in target_node.metric_specs:
+                if sp.key == body.metric_key:
+                    next_specs.append(sp.model_copy(update={"smooth": body.smooth}))
+                    updated_node = True
+                else:
+                    next_specs.append(sp)
+            if updated_node:
+                store.update_node(target_node.id, metric_specs=next_specs)
+
+        return {
+            "ok": True,
+            "metric_key": body.metric_key,
+            "smooth": body.smooth,
+            "updated_config": updated_cfg,
+            "updated_node": updated_node,
+        }
 
     @app.get("/api/gpu")
     def get_gpu(force: bool = Query(default=False)) -> dict[str, Any]:

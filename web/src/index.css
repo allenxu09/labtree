@@ -157,6 +157,37 @@
   }
 }
 
+@keyframes metric-flash {
+  0% {
+    background-color: var(--accent-tint);
+    color: var(--accent-ink);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes live-dot-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+.animate-metric-flash {
+  animation: metric-flash 900ms var(--ease-out-strong) both;
+}
+
+.animate-live-ripple {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: live-dot-ripple 1s var(--ease-out-strong) forwards;
+}
+
 .animate-pop-in {
   animation: pop-in 180ms var(--ease-out-strong) both;
 }

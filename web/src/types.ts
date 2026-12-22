@@ -30,6 +30,7 @@ export interface MetricSpec {
   higher_is_better: boolean;
   in_table: boolean;
   primary: boolean;
+  smooth?: boolean | null;
 }
 
 export interface MetricRow {

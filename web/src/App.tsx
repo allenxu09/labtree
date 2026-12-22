@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart2,
   Check,
@@ -12,7 +12,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   createNode,
   createProject,
@@ -22,6 +22,7 @@ import {
   fetchPaper,
   fetchProjects,
   fetchState,
+  setMetricSmooth,
   switchProject,
   triggerRsync,
   updateNodeStatus,
@@ -109,6 +110,20 @@ export default function App() {
   const [newNodeOpen, setNewNodeOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
   const [previewBrief, setPreviewBrief] = useState<BriefResponse | null>(null);
+  const [liveSyncPulse, setLiveSyncPulse] = useState<number>(0);
+
+  // Fingerprints to skip identical re-renders during silent background hot-reload
+  const stateSigRef = useRef<string>('');
+  const curvesSigRef = useRef<string>('');
+  const paperSigRef = useRef<string>('');
+  const lastCurvesNodeRef = useRef<string | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+
+  const flashLiveSync = useCallback(() => {
+    setLiveSyncPulse((n) => n + 1);
+    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = window.setTimeout(() => setLiveSyncPulse(0), 1900);
+  }, []);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -119,68 +134,140 @@ export default function App() {
     }
   }, []);
 
-  const loadPaper = useCallback(async () => {
-    setPaperLoading(true);
+  const loadPaper = useCallback(async (silent = false) => {
+    if (!silent) setPaperLoading(true);
     try {
-      setPaper(await fetchPaper());
+      const data = await fetchPaper();
+      const sig = JSON.stringify(data);
+      if (sig !== paperSigRef.current) {
+        paperSigRef.current = sig;
+        setPaper(data);
+      }
     } catch {
       // ignore
     } finally {
-      setPaperLoading(false);
+      if (!silent) setPaperLoading(false);
     }
   }, []);
 
-  const loadState = useCallback(async () => {
-    try {
-      const data = await fetchState();
-      setState(data);
-      loadPaper();
-      setSelectedId((prev) => {
-        if (prev && data.nodes.some((n) => n.id === prev)) return prev;
-        return data.active_node_id || data.nodes[data.nodes.length - 1]?.id || null;
-      });
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
+  const loadState = useCallback(
+    async (silent = false) => {
+      try {
+        const data = await fetchState();
+        const sig = JSON.stringify(data);
+        if (sig !== stateSigRef.current) {
+          const hadPrev = stateSigRef.current !== '';
+          stateSigRef.current = sig;
+          setState(data);
+          if (silent && hadPrev) flashLiveSync();
+        }
+        loadPaper(silent);
+        setSelectedId((prev) => {
+          if (prev && data.nodes.some((n) => n.id === prev)) return prev;
+          return data.active_node_id || data.nodes[data.nodes.length - 1]?.id || null;
+        });
+        setError(null);
+      } catch (err) {
+        if (!silent) setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadPaper, flashLiveSync],
+  );
 
-  const loadGpu = useCallback(async (force = false) => {
-    setGpuLoading(true);
+  const loadGpu = useCallback(async (force = false, silent = false) => {
+    if (!silent) setGpuLoading(true);
     try {
       setGpu(await fetchGpu(force));
     } catch {
       // ignore
     } finally {
-      setGpuLoading(false);
+      if (!silent) setGpuLoading(false);
     }
   }, []);
 
-  const loadCurves = useCallback(async (nodeId: string | null) => {
-    if (!nodeId) {
-      setCurves(null);
-      return;
-    }
-    setCurvesLoading(true);
-    try {
-      setCurves(await fetchNodeCurves(nodeId));
-    } catch {
-      setCurves(null);
-    } finally {
-      setCurvesLoading(false);
-    }
-  }, []);
+  const loadCurves = useCallback(
+    async (nodeId: string | null, silent = false) => {
+      if (!nodeId) {
+        curvesSigRef.current = '';
+        lastCurvesNodeRef.current = null;
+        setCurves(null);
+        return;
+      }
+      const isNodeSwitch = lastCurvesNodeRef.current !== nodeId;
+      if (!silent && isNodeSwitch) {
+        setCurvesLoading(true);
+      }
+      try {
+        const next = await fetchNodeCurves(nodeId);
+        const sig = JSON.stringify(next);
+        if (sig !== curvesSigRef.current || isNodeSwitch) {
+          const hadSameNode = !isNodeSwitch && curvesSigRef.current !== '';
+          curvesSigRef.current = sig;
+          lastCurvesNodeRef.current = nodeId;
+          setCurves(next);
+          if (silent && hadSameNode) flashLiveSync();
+        }
+      } catch {
+        if (!silent) setCurves(null);
+      } finally {
+        if (!silent && isNodeSwitch) setCurvesLoading(false);
+      }
+    },
+    [flashLiveSync],
+  );
+
+  const handleToggleMetricSmooth = useCallback(
+    async (metricKey: string, smooth: boolean) => {
+      // Optimistically update local curves & state so toggle is 0ms instant
+      setCurves((prev) =>
+        prev
+          ? {
+              ...prev,
+              available_metrics: prev.available_metrics.map((m) =>
+                m.key === metricKey ? { ...m, smooth } : m,
+              ),
+            }
+          : prev,
+      );
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              config: {
+                ...prev.config,
+                metrics: (prev.config.metrics || []).map((m) =>
+                  m.key === metricKey ? { ...m, smooth } : m,
+                ),
+              },
+              nodes: prev.nodes.map((n) => ({
+                ...n,
+                effective_metrics: (n.effective_metrics || []).map((m) =>
+                  m.key === metricKey ? { ...m, smooth } : m,
+                ),
+              })),
+            }
+          : prev,
+      );
+      try {
+        await setMetricSmooth(metricKey, smooth, selectedId);
+      } catch {
+        // revert on next silent refresh if backend failed
+        loadCurves(selectedId, true);
+      }
+    },
+    [selectedId, loadCurves],
+  );
 
   const gpuIntervalMs = Math.max(5, state?.config?.gpu_probe?.interval_seconds || 10) * 1000;
 
   useEffect(() => {
-    loadState();
+    loadState(false);
     loadProjects();
-    loadGpu(false);
+    loadGpu(false, false);
   }, [loadState, loadProjects, loadGpu]);
 
   useEffect(() => {
-    const t = window.setInterval(() => loadGpu(false), gpuIntervalMs);
+    const t = window.setInterval(() => loadGpu(false, true), gpuIntervalMs);
     return () => window.clearInterval(t);
   }, [loadGpu, gpuIntervalMs]);
 
@@ -192,7 +279,7 @@ export default function App() {
     }
   }, [state?.config?.name]);
 
-  // Real-time SSE live reload: CLI updates & auto-sync refresh UI within 1s (zero manual F5!)
+  // Real-time SSE live reload: silent in-place diffing (zero loading flash, smooth curve morph)
   useEffect(() => {
     if (!prefs.sseEnabled || window.location.search.includes('nosse=1')) return;
     const es = new EventSource('/api/events');
@@ -200,12 +287,12 @@ export default function App() {
       try {
         const msg = JSON.parse(ev.data) as { kind?: string };
         if (msg.kind === 'state') {
-          loadState();
-          loadCurves(selectedId);
+          loadState(true);
+          loadCurves(selectedId, true);
         } else if (msg.kind === 'curves') {
-          loadState();
-          loadCurves(selectedId);
-          loadGpu(false);
+          loadState(true);
+          loadCurves(selectedId, true);
+          loadGpu(false, true);
         }
       } catch {
         // ignore
@@ -218,7 +305,7 @@ export default function App() {
     setHiddenIds(new Set());
     setHoveredId(null);
     setHoverReadout(null);
-    loadCurves(selectedId);
+    loadCurves(selectedId, false);
   }, [selectedId, loadCurves]);
 
   const activeSeries = useMemo(() => {
@@ -437,6 +524,22 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <AnimatePresence>
+              {liveSyncPulse > 0 && (
+                <motion.span
+                  key="live-sync-pill"
+                  initial={{ opacity: 0, x: 8, scale: 0.94 }}
+                  animate={{ opacity: 1, x: 0, scale: 1 }}
+                  exit={{ opacity: 0, x: -4, scale: 0.96 }}
+                  transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
+                  className="inline-flex h-6 items-center gap-1.5 rounded-full bg-green-tint px-2.5 text-[12px] font-medium text-green"
+                >
+                  <span className="size-1.5 rounded-full bg-green" />
+                  已实时同步
+                </motion.span>
+              )}
+            </AnimatePresence>
+
             <GpuPopover
               gpu={gpu}
               aliases={state.config.aliases}
@@ -551,6 +654,7 @@ export default function App() {
               loading={curvesLoading}
               defaultSmoothing={prefs.defaultSmoothing}
               chartColumns={prefs.chartColumns}
+              onToggleMetricSmooth={handleToggleMetricSmooth}
               onHoverReadout={setHoverReadout}
             />
           ) : nav === 'overview' ? (

@@ -295,3 +295,20 @@ export async function fetchDoctor(): Promise<DoctorResponse> {
   if (!res.ok) throw new Error(`Failed to run doctor (${res.status})`);
   return res.json();
 }
+
+export async function setMetricSmooth(
+  metricKey: string,
+  smooth: boolean,
+  nodeId?: string | null,
+): Promise<void> {
+  const res = await fetch('/api/metrics/smooth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      metric_key: metricKey,
+      smooth,
+      node_id: nodeId || null,
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed to update metric smooth (${res.status})`);
+}

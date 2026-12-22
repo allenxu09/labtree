@@ -76,6 +76,7 @@ class MetricSpec(BaseModel):
     higher_is_better: bool = True
     in_table: bool = True  # whether to show as a column in Overview table
     primary: bool = False  # used for vs-parent delta highlight
+    smooth: bool | None = None  # None = auto heuristic (false for eval/lr/kl/step_sec/grad_norm); bool = explicit override
 
 
 class AliasGlossary(BaseModel):

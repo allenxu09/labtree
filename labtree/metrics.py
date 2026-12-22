@@ -126,11 +126,52 @@ def discover_metric_specs(sample_rows: list[dict[str, Any]], max_specs: int = 8)
     return specs
 
 
+_NO_SMOOTH_TOKENS = (
+    "lr",
+    "learning_rate",
+    "step_sec",
+    "sec_per_step",
+    "duration",
+    "elapsed",
+    "kl",
+    "grad_norm",
+    "clip_frac",
+    "clipfrac",
+    "epoch",
+    "tokens",
+    "temp",
+    "temperature",
+    "beta",
+    "alpha",
+)
+
+
+def resolve_metric_smooth(spec: MetricSpec) -> bool:
+    """Determine whether a metric should use EMA smoothing by default."""
+    if spec.smooth is not None:
+        return bool(spec.smooth)
+    grp = (spec.group or "").lower()
+    key = (spec.key or "").lower()
+    if "eval" in grp or key.startswith(("eval/", "val/", "test/")):
+        return False
+    if spec.unit == "s":
+        return False
+    leaf = key.split("/")[-1]
+    for tok in _NO_SMOOTH_TOKENS:
+        if leaf == tok or leaf.endswith(f"_{tok}") or leaf.startswith(f"{tok}_") or f"/{tok}" in key:
+            return False
+    return True
+
+
+def _with_resolved_smooth(specs: list[MetricSpec]) -> list[MetricSpec]:
+    return [s.model_copy(update={"smooth": resolve_metric_smooth(s)}) for s in specs]
+
+
 def active_metric_specs(cfg: ProjectConfig, sample_rows: list[dict[str, Any]] | None = None) -> list[MetricSpec]:
     if cfg.metrics:
-        return cfg.metrics
+        return _with_resolved_smooth(cfg.metrics)
     if sample_rows:
-        return discover_metric_specs(sample_rows)
+        return _with_resolved_smooth(discover_metric_specs(sample_rows))
     return []
 
 
@@ -306,7 +347,9 @@ def load_metrics_from_source(
 
 def effective_node_config(cfg: ProjectConfig, node: ResearchNode) -> ProjectConfig:
     if node.metric_specs:
-        return cfg.model_copy(update={"metrics": node.metric_specs})
+        return cfg.model_copy(update={"metrics": _with_resolved_smooth(node.metric_specs)})
+    if cfg.metrics:
+        return cfg.model_copy(update={"metrics": _with_resolved_smooth(cfg.metrics)})
     return cfg
 
 
@@ -565,6 +608,7 @@ def load_curves_from_dir(
     # Keep only chart specs that actually have >=1 data point in any run (avoid empty placeholder boxes)
     non_empty_keys = {k for s in series for k, pts in s["metrics"].items() if pts}
     active_specs = [s for s in specs if s.key in non_empty_keys] if non_empty_keys else specs
+    active_specs = _with_resolved_smooth(active_specs)
 
     return {
         "source": str(base.relative_to(repo_root)) if repo_root in base.parents or base == repo_root else str(base),

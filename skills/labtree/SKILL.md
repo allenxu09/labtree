@@ -36,7 +36,7 @@ Follow with at most 3 plain sentences:
 ## 3. Pre-Registered Gate, Benchmark Purity & Naming Freeze
 - **Pre-register before burning GPU**: Agree on a 1-sentence `pass_criteria` and save it via `labtree add/update --pass-criteria "..."`.
 - **Naming Freeze**: Never rename existing methods or baselines arbitrarily. Never leak raw code slugs or relative labels (`old`/`new`); always use concrete, self-explanatory names in `.labtree/config.yaml` `aliases`.
-- **Clean Node Metadata**: When creating a node (`labtree add`), always pass `--benchmark "<Dataset>"` (pure benchmark name only — keep step counts/KL/LR in hyperparams), `--model "<Backbone>"`, and `--metrics-source <local-runs-dir>`.
+- **Clean Node Metadata & Metric Smoothness**: When creating a node (`labtree add`), always pass `--benchmark "<Dataset>"` (pure benchmark name only — keep step counts/KL/LR in hyperparams), `--model "<Backbone>"`, and `--metrics-source <local-runs-dir>`. When configuring `metrics` in `.labtree/config.yaml` or node `metric_specs`, explicitly set `smooth: false` for deterministic/step-wise/spike metrics (`lr`, `kl`, `step_sec`, `grad_norm`, `eval/*`) and `smooth: true` only for noisy training curves (`reward`, `loss`, `pass`).
 
 ## 4. Mandatory Bookkeeping via CLI (Zero Manual Board Work)
 Update `.labtree/tree.jsonl` automatically whenever state changes (`labtree ui` hot-reloads over SSE within 1 second):

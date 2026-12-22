@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -25,6 +25,7 @@ interface SwanChartsProps {
   loading: boolean;
   defaultSmoothing?: number;
   chartColumns?: 2 | 3;
+  onToggleMetricSmooth?: (metricKey: string, smooth: boolean) => void;
   onHoverReadout: (readout: HoverReadout | null) => void;
 }
 
@@ -134,26 +135,9 @@ function computeYDomain(
   return [lo, hi];
 }
 
-function noSmoothKey(projectName: string) {
-  return `labtree:chart-nosmooth:v1:${projectName || 'default'}`;
-}
-
-function loadNoSmoothSet(projectName: string): Set<string> {
-  try {
-    const raw = window.localStorage.getItem(noSmoothKey(projectName));
-    if (!raw) return new Set();
-    return new Set(JSON.parse(raw) as string[]);
-  } catch {
-    return new Set();
-  }
-}
-
-function saveNoSmoothSet(projectName: string, keys: Set<string>) {
-  try {
-    window.localStorage.setItem(noSmoothKey(projectName), JSON.stringify(Array.from(keys)));
-  } catch {
-    // ignore
-  }
+function isMetricSmoothed(ch: MetricSpec): boolean {
+  if (typeof ch.smooth === 'boolean') return ch.smooth;
+  return !ch.group.toLowerCase().includes('eval');
 }
 
 function chartOrderKey(projectName: string) {
@@ -273,35 +257,60 @@ export function SwanCharts({
   loading,
   defaultSmoothing = 0.5,
   chartColumns = 3,
+  onToggleMetricSmooth,
   onHoverReadout,
 }: SwanChartsProps) {
   const [chartSearch, setChartSearch] = useState('');
   const [smoothing, setSmoothing] = useState(defaultSmoothing);
   const [scaleMode, setScaleMode] = useState<'linear' | 'log'>('linear');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [expandedChart, setExpandedChart] = useState<MetricSpec | null>(null);
+  const [expandedChartKey, setExpandedChartKey] = useState<string | null>(null);
   const [customOrders, setCustomOrders] = useState<Record<string, string[]>>(() =>
     loadChartOrders(projectName),
-  );
-  const [noSmoothKeys, setNoSmoothKeys] = useState<Set<string>>(() =>
-    loadNoSmoothSet(projectName),
   );
   const [dragging, setDragging] = useState<{ groupId: string; key: string } | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
+  // Track live metric updates to softly highlight changed values & ripple end-dots
+  const prevLastValsRef = useRef<Map<string, number>>(new Map());
+  const [flashedMap, setFlashedMap] = useState<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const nextFlash = new Map<string, number>();
+    const now = Date.now();
+    for (const s of series) {
+      for (const [mkey, pts] of Object.entries(s.metrics)) {
+        if (!pts || pts.length === 0) continue;
+        const lastVal = pts[pts.length - 1].value;
+        const k = `${mkey}::${s.id}`;
+        const prev = prevLastValsRef.current.get(k);
+        if (prev !== undefined && prev !== lastVal) {
+          nextFlash.set(k, now);
+        }
+        prevLastValsRef.current.set(k, lastVal);
+      }
+    }
+    if (nextFlash.size > 0) {
+      setFlashedMap((prev) => {
+        const merged = new Map(prev);
+        nextFlash.forEach((ts, k) => merged.set(k, ts));
+        return merged;
+      });
+    }
+  }, [series]);
+
+  const expandedChart = useMemo(
+    () => (expandedChartKey ? metrics.find((m) => m.key === expandedChartKey) || null : null),
+    [expandedChartKey, metrics],
+  );
+
   useEffect(() => {
     setCustomOrders(loadChartOrders(projectName));
-    setNoSmoothKeys(loadNoSmoothSet(projectName));
   }, [projectName]);
 
-  const toggleChartSmooth = (metricKey: string) => {
-    setNoSmoothKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(metricKey)) next.delete(metricKey);
-      else next.add(metricKey);
-      saveNoSmoothSet(projectName, next);
-      return next;
-    });
+  const toggleChartSmooth = (ch: MetricSpec) => {
+    const currentlySmooth = isMetricSmoothed(ch);
+    onToggleMetricSmooth?.(ch.key, !currentlySmooth);
   };
 
   useEffect(() => {
@@ -309,15 +318,15 @@ export function SwanCharts({
   }, [defaultSmoothing]);
 
   useEffect(() => {
-    if (!expandedChart) return;
+    if (!expandedChartKey) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setExpandedChart(null);
+        setExpandedChartKey(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [expandedChart]);
+  }, [expandedChartKey]);
 
   const visibleSeries = useMemo(
     () => series.filter((s) => !hiddenIds.has(s.id)),
@@ -485,9 +494,10 @@ export function SwanCharts({
                   >
                     {grp.charts.map((ch) => {
                       const isEval = ch.group.toLowerCase().includes('eval');
-                      const chartRaw = noSmoothKeys.has(ch.key);
-                      const effSmooth = chartRaw ? 0 : smoothing;
-                      const data = buildRows(series, visibleIds, ch.key, effSmooth, isEval, logScale);
+                      const chartSmooth = isMetricSmoothed(ch);
+                      const chartRaw = !chartSmooth;
+                      const effSmooth = chartSmooth ? smoothing : 0;
+                      const data = buildRows(series, visibleIds, ch.key, effSmooth, false, logScale);
                       const stats = computeSeriesStats(
                         series,
                         visibleIds,
@@ -544,9 +554,9 @@ export function SwanCharts({
                             setDragging(null);
                             setDragOverKey(null);
                           }}
-                          onClick={() => setExpandedChart(ch)}
+                          onClick={() => setExpandedChartKey(ch.key)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') setExpandedChart(ch);
+                            if (e.key === 'Enter' || e.key === ' ') setExpandedChartKey(ch.key);
                           }}
                           className={cn(
                             'group relative rounded-[8px] border bg-white px-3 pt-2.5 pb-1.5 transition-colors duration-150 cursor-pointer',
@@ -561,14 +571,14 @@ export function SwanCharts({
                             <div className="flex items-center gap-1.5 min-w-0 text-[12.5px] leading-snug">
                               <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-[#CBD5E1] opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
                               <span className="truncate">{renderSplitTitle(ch)}</span>
-                              {!isEval && smoothing > 0.01 && (
+                              {smoothing > 0.01 && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    toggleChartSmooth(ch.key);
+                                    toggleChartSmooth(ch);
                                   }}
-                                  title={chartRaw ? '恢复全局平滑' : '仅该图关闭平滑'}
+                                  title={chartRaw ? '当前原始值 · 点击启用平滑并写入配置' : '当前平滑 · 点击切为原始值并写入配置'}
                                   className={cn(
                                     'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-mono transition-opacity cursor-pointer',
                                     chartRaw
@@ -582,27 +592,36 @@ export function SwanCharts({
                             </div>
 
                             <div className="shrink-0 space-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight">
-                              {stats.slice(0, 2).map((st) => (
-                                <div key={st.id} className="flex items-center justify-end gap-2">
-                                  <span className="inline-flex items-center gap-1.5">
+                              {stats.slice(0, 2).map((st) => {
+                                const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
+                                return (
+                                  <div key={st.id} className="flex items-center justify-end gap-2">
                                     <span
-                                      className="h-1.5 w-1.5 rounded-full shrink-0"
-                                      style={{ backgroundColor: st.color }}
-                                    />
-                                    <span className="font-semibold text-[#111827]">
-                                      {fmtNum(st.last, ch.unit)}
-                                    </span>
-                                  </span>
-                                  {st.delta != null && Math.abs(st.delta) >= 0.00001 && (
-                                    <span className="inline-flex items-center gap-0.5 text-[10px] text-[#8C939D]">
-                                      <span className="text-[8.5px] leading-none">
-                                        {st.delta > 0 ? '▲' : '▼'}
+                                      key={flashTs ? `f-${flashTs}` : 'static'}
+                                      className={cn(
+                                        'inline-flex items-center gap-1.5 rounded px-1 -mx-1',
+                                        flashTs && 'animate-metric-flash',
+                                      )}
+                                    >
+                                      <span
+                                        className="h-1.5 w-1.5 rounded-full shrink-0"
+                                        style={{ backgroundColor: st.color }}
+                                      />
+                                      <span className="font-semibold text-[#111827]">
+                                        {fmtNum(st.last, ch.unit)}
                                       </span>
-                                      <span>{fmtNum(Math.abs(st.delta), ch.unit)}</span>
                                     </span>
-                                  )}
-                                </div>
-                              ))}
+                                    {st.delta != null && Math.abs(st.delta) >= 0.00001 && (
+                                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#8C939D]">
+                                        <span className="text-[8.5px] leading-none">
+                                          {st.delta > 0 ? '▲' : '▼'}
+                                        </span>
+                                        <span>{fmtNum(Math.abs(st.delta), ch.unit)}</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           </div>
 
@@ -671,8 +690,7 @@ export function SwanCharts({
                                     content={() => null}
                                     cursor={{ stroke: '#CBD5E1', strokeWidth: 1, strokeDasharray: '3 3' }}
                                   />
-                                  {!isEval &&
-                                    effSmooth > 0.01 &&
+                                  {effSmooth > 0.01 &&
                                     visibleSeries.map((s) => (
                                       <Line
                                         key={`raw__${s.id}`}
@@ -684,7 +702,9 @@ export function SwanCharts({
                                         dot={false}
                                         activeDot={false}
                                         connectNulls
-                                        isAnimationActive={false}
+                                        isAnimationActive={true}
+                                        animationDuration={320}
+                                        animationEasing="ease-out"
                                       />
                                     ))}
                                   {visibleSeries.map((s) => {
@@ -692,6 +712,7 @@ export function SwanCharts({
                                     const focused = hoveredId === s.id;
                                     const endStep = lastStepBySeries.get(s.id);
                                     const col = colorMap.get(s.id) || '#528d59';
+                                    const flashTs = flashedMap.get(`${ch.key}::${s.id}`);
                                     return (
                                       <Line
                                         key={s.id}
@@ -706,15 +727,25 @@ export function SwanCharts({
                                           const isLast = dotProps.payload?.step === endStep;
                                           if (isLast) {
                                             return (
-                                              <circle
-                                                key={`end-${s.id}`}
-                                                cx={dotProps.cx}
-                                                cy={dotProps.cy}
-                                                r={3.2}
-                                                fill={col}
-                                                stroke="#ffffff"
-                                                strokeWidth={1.2}
-                                              />
+                                              <g key={`end-${s.id}-${flashTs || 0}`}>
+                                                {flashTs && (
+                                                  <circle
+                                                    cx={dotProps.cx}
+                                                    cy={dotProps.cy}
+                                                    r={4}
+                                                    fill={col}
+                                                    className="animate-live-ripple"
+                                                  />
+                                                )}
+                                                <circle
+                                                  cx={dotProps.cx}
+                                                  cy={dotProps.cy}
+                                                  r={3.2}
+                                                  fill={col}
+                                                  stroke="#ffffff"
+                                                  strokeWidth={1.2}
+                                                />
+                                              </g>
                                             );
                                           }
                                           if (isEval) {
@@ -732,7 +763,9 @@ export function SwanCharts({
                                         }}
                                         activeDot={{ r: 4 }}
                                         connectNulls
-                                        isAnimationActive={false}
+                                        isAnimationActive={true}
+                                        animationDuration={320}
+                                        animationEasing="ease-out"
                                       />
                                     );
                                   })}
@@ -756,9 +789,10 @@ export function SwanCharts({
       {expandedChart && (() => {
         const ch = expandedChart;
         const isEval = ch.group.toLowerCase().includes('eval');
-        const chartRaw = noSmoothKeys.has(ch.key);
-        const effSmooth = chartRaw ? 0 : smoothing;
-        const data = buildRows(series, visibleIds, ch.key, effSmooth, isEval, logScale);
+        const chartSmooth = isMetricSmoothed(ch);
+        const chartRaw = !chartSmooth;
+        const effSmooth = chartSmooth ? smoothing : 0;
+        const data = buildRows(series, visibleIds, ch.key, effSmooth, false, logScale);
         const stats = computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel);
         const lastStepBySeries = new Map<string, number>();
         for (const row of data) {
@@ -774,7 +808,7 @@ export function SwanCharts({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
-            onClick={() => setExpandedChart(null)}
+            onClick={() => setExpandedChartKey(null)}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-5 backdrop-blur-[1.5px]"
           >
             <motion.div
@@ -793,7 +827,7 @@ export function SwanCharts({
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
-                  {!isEval && smoothing > 0.01 && (
+                  {smoothing > 0.01 && (
                     <div className="inline-flex rounded-md border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
                       {(
                         [
@@ -805,7 +839,7 @@ export function SwanCharts({
                           key={label}
                           type="button"
                           onClick={() => {
-                            if (chartRaw !== isRawOpt) toggleChartSmooth(ch.key);
+                            if (chartRaw !== isRawOpt) toggleChartSmooth(ch);
                           }}
                           className={cn(
                             'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
@@ -834,7 +868,7 @@ export function SwanCharts({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setExpandedChart(null)}
+                    onClick={() => setExpandedChartKey(null)}
                     className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
@@ -965,8 +999,7 @@ export function SwanCharts({
                           );
                         }}
                       />
-                      {!isEval &&
-                        effSmooth > 0.01 &&
+                      {effSmooth > 0.01 &&
                         visibleSeries.map((s) => (
                             <Line
                               key={`mraw__${s.id}`}
@@ -978,7 +1011,9 @@ export function SwanCharts({
                               dot={false}
                               activeDot={false}
                               connectNulls
-                              isAnimationActive={false}
+                              isAnimationActive={true}
+                              animationDuration={320}
+                              animationEasing="ease-out"
                             />
                           ))}
                         {visibleSeries.map((s) => {
@@ -1023,7 +1058,9 @@ export function SwanCharts({
                               }}
                               activeDot={{ r: 4, stroke: '#ffffff', strokeWidth: 1.2 }}
                               connectNulls
-                              isAnimationActive={false}
+                              isAnimationActive={true}
+                              animationDuration={320}
+                              animationEasing="ease-out"
                             />
                           );
                         })}
