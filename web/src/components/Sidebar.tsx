@@ -69,6 +69,30 @@ function shortPath(p: string): string {
   return p.replace(/^\/Users\/[^/]+/, '~');
 }
 
+function fmtHoverVal(val: number, unit: string): string {
+  if (!Number.isFinite(val)) return '—';
+  const abs = Math.abs(val);
+  let s: string;
+  if (unit === '%') {
+    s = val.toFixed(1);
+  } else if (abs >= 1000) {
+    s = `${(val / 1000).toFixed(2)}k`;
+  } else if (unit === 's' && abs >= 10) {
+    s = String(Math.round(val));
+  } else if (abs === 0) {
+    s = '0';
+  } else if (abs < 0.001) {
+    s = val.toExponential(2);
+  } else if (abs < 0.01) {
+    s = val.toFixed(4);
+  } else if (abs < 1) {
+    s = val.toFixed(3);
+  } else {
+    s = val.toFixed(2);
+  }
+  return `${s}${unit}`;
+}
+
 export function Sidebar({
   projectName,
   projectSubtitle,
@@ -345,11 +369,10 @@ export function Sidebar({
                   </div>
                   {liveVal !== undefined && (
                     <span
-                      className="shrink-0 font-semibold tabular-nums text-[13px]"
+                      className="shrink-0 font-mono font-semibold tabular-nums text-[12.5px]"
                       style={{ color }}
                     >
-                      {liveVal}
-                      {hoverReadout?.unit || ''}
+                      {fmtHoverVal(liveVal, hoverReadout?.unit || '')}
                     </span>
                   )}
                 </button>
