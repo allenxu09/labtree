@@ -128,10 +128,32 @@ function computeYDomain(
     return [min >= 0 ? Math.max(0, min - pad) : min - pad, max + pad];
   }
   const span = max - min;
-  const pad = span * 0.08;
+  const pad = span * 0.12;
   const lo = min >= 0 ? Math.max(0, min - pad) : min - pad;
   const hi = max + pad;
   return [lo, hi];
+}
+
+function noSmoothKey(projectName: string) {
+  return `labtree:chart-nosmooth:v1:${projectName || 'default'}`;
+}
+
+function loadNoSmoothSet(projectName: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(noSmoothKey(projectName));
+    if (!raw) return new Set();
+    return new Set(JSON.parse(raw) as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveNoSmoothSet(projectName: string, keys: Set<string>) {
+  try {
+    window.localStorage.setItem(noSmoothKey(projectName), JSON.stringify(Array.from(keys)));
+  } catch {
+    // ignore
+  }
 }
 
 function chartOrderKey(projectName: string) {
@@ -261,12 +283,26 @@ export function SwanCharts({
   const [customOrders, setCustomOrders] = useState<Record<string, string[]>>(() =>
     loadChartOrders(projectName),
   );
+  const [noSmoothKeys, setNoSmoothKeys] = useState<Set<string>>(() =>
+    loadNoSmoothSet(projectName),
+  );
   const [dragging, setDragging] = useState<{ groupId: string; key: string } | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
   useEffect(() => {
     setCustomOrders(loadChartOrders(projectName));
+    setNoSmoothKeys(loadNoSmoothSet(projectName));
   }, [projectName]);
+
+  const toggleChartSmooth = (metricKey: string) => {
+    setNoSmoothKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(metricKey)) next.delete(metricKey);
+      else next.add(metricKey);
+      saveNoSmoothSet(projectName, next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     setSmoothing(defaultSmoothing);
@@ -449,7 +485,9 @@ export function SwanCharts({
                   >
                     {grp.charts.map((ch) => {
                       const isEval = ch.group.toLowerCase().includes('eval');
-                      const data = buildRows(series, visibleIds, ch.key, smoothing, isEval, logScale);
+                      const chartRaw = noSmoothKeys.has(ch.key);
+                      const effSmooth = chartRaw ? 0 : smoothing;
+                      const data = buildRows(series, visibleIds, ch.key, effSmooth, isEval, logScale);
                       const stats = computeSeriesStats(
                         series,
                         visibleIds,
@@ -520,9 +558,27 @@ export function SwanCharts({
                         >
                           {/* Editorial Card Header: Left metric name + drag handle, Right compact last + delta */}
                           <div className="mb-1 flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-1 min-w-0 text-[12px] leading-snug">
+                            <div className="flex items-center gap-1.5 min-w-0 text-[12.5px] leading-snug">
                               <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-[#CBD5E1] opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
                               <span className="truncate">{renderSplitTitle(ch)}</span>
+                              {!isEval && smoothing > 0.01 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleChartSmooth(ch.key);
+                                  }}
+                                  title={chartRaw ? '恢复全局平滑' : '仅该图关闭平滑'}
+                                  className={cn(
+                                    'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-mono transition-opacity cursor-pointer',
+                                    chartRaw
+                                      ? 'bg-[#F3F4F6] text-[#374151] opacity-100'
+                                      : 'text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#374151] opacity-0 group-hover:opacity-100',
+                                  )}
+                                >
+                                  {chartRaw ? 'raw' : 'smooth'}
+                                </button>
+                              )}
                             </div>
 
                             <div className="shrink-0 space-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight">
@@ -616,7 +672,7 @@ export function SwanCharts({
                                     cursor={{ stroke: '#CBD5E1', strokeWidth: 1, strokeDasharray: '3 3' }}
                                   />
                                   {!isEval &&
-                                    smoothing > 0.01 &&
+                                    effSmooth > 0.01 &&
                                     visibleSeries.map((s) => (
                                       <Line
                                         key={`raw__${s.id}`}
@@ -700,7 +756,9 @@ export function SwanCharts({
       {expandedChart && (() => {
         const ch = expandedChart;
         const isEval = ch.group.toLowerCase().includes('eval');
-        const data = buildRows(series, visibleIds, ch.key, smoothing, isEval, logScale);
+        const chartRaw = noSmoothKeys.has(ch.key);
+        const effSmooth = chartRaw ? 0 : smoothing;
+        const data = buildRows(series, visibleIds, ch.key, effSmooth, isEval, logScale);
         const stats = computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel);
         const lastStepBySeries = new Map<string, number>();
         for (const row of data) {
@@ -717,7 +775,7 @@ export function SwanCharts({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={() => setExpandedChart(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-6 backdrop-blur-[1.5px]"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-5 backdrop-blur-[1.5px]"
           >
             <motion.div
               key="chart-lightbox-card"
@@ -726,27 +784,48 @@ export function SwanCharts({
               exit={{ opacity: 0, scale: 0.97, y: 4 }}
               transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[900px] rounded-[14px] bg-white px-6 py-5 shadow-overlay"
+              className="w-[92vw] max-w-[1120px] rounded-[14px] bg-white px-7 py-6 shadow-overlay"
             >
-              {/* Compact Editorial Modal Header */}
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-[14px] leading-snug">{renderSplitTitle(ch)}</div>
-                  <div className="font-mono text-[11px] text-[#8C939D]">
-                    {ch.key} · {ch.group}
-                  </div>
+              {/* Clean Editorial Modal Header (zero redundant subtitle noise) */}
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0 text-[16px] leading-snug truncate">
+                  {renderSplitTitle(ch)}
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
-                  <div className="inline-flex rounded border border-[#E5E8EB] bg-white p-0.5 text-[11px]">
+                  {!isEval && smoothing > 0.01 && (
+                    <div className="inline-flex rounded-md border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
+                      {(
+                        [
+                          [false, 'smooth'],
+                          [true, 'raw'],
+                        ] as const
+                      ).map(([isRawOpt, label]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => {
+                            if (chartRaw !== isRawOpt) toggleChartSmooth(ch.key);
+                          }}
+                          className={cn(
+                            'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
+                            chartRaw === isRawOpt ? 'bg-[#111827] text-white' : 'text-[#6B7280] hover:text-[#111827]',
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="inline-flex rounded-md border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
                     {(['linear', 'log'] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
                         onClick={() => setScaleMode(m)}
                         className={cn(
-                          'rounded px-2 py-0.5 font-mono cursor-pointer',
-                          scaleMode === m ? 'bg-[#111827] text-white' : 'text-[#6B7280]',
+                          'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
+                          scaleMode === m ? 'bg-[#111827] text-white' : 'text-[#6B7280] hover:text-[#111827]',
                         )}
                       >
                         {m}
@@ -756,31 +835,31 @@ export function SwanCharts({
                   <button
                     type="button"
                     onClick={() => setExpandedChart(null)}
-                    className="rounded p-1 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
+                    className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
               </div>
 
-              {/* Clean Static Per-Series Stats Rows (last / Δ / min / max / mean / points) */}
+              {/* Clean Static Per-Series Stats Rows */}
               {stats.length > 0 && (
-                <div className="mt-3.5 mb-3 space-y-1.5 font-mono text-[11px] tabular-nums">
+                <div className="mt-4 mb-3.5 space-y-2 font-mono text-[12.5px] tabular-nums">
                   {stats.map((st) => (
                     <div
                       key={st.id}
-                      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1"
+                      className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1"
                     >
-                      <div className="flex items-center gap-2 min-w-[160px] max-w-[260px]">
+                      <div className="flex items-center gap-2 min-w-[180px] max-w-[340px]">
                         <span
-                          className="h-1.5 w-1.5 rounded-full shrink-0"
+                          className="h-2 w-2 rounded-full shrink-0"
                           style={{ backgroundColor: st.color }}
                         />
-                        <span className="truncate text-[#4B5563]">{st.label}</span>
+                        <span className="truncate text-[#374151]">{st.label}</span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-0.5 text-[12.5px]">
                         <span>
-                          <span className="text-[#9CA3AF] mr-1">last</span>
+                          <span className="text-[#9CA3AF] mr-1.5">last</span>
                           <strong className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</strong>
                         </span>
                         {st.delta != null && (
@@ -788,7 +867,7 @@ export function SwanCharts({
                             <span className="text-[#9CA3AF]">Δ</span>
                             <span className="inline-flex items-center gap-0.5 text-[#374151]">
                               {st.delta !== 0 && (
-                                <span className="text-[8.5px] leading-none">
+                                <span className="text-[9.5px] leading-none">
                                   {st.delta > 0 ? '▲' : '▼'}
                                 </span>
                               )}
@@ -797,19 +876,19 @@ export function SwanCharts({
                           </span>
                         )}
                         <span>
-                          <span className="text-[#9CA3AF] mr-1">min</span>
+                          <span className="text-[#9CA3AF] mr-1.5">min</span>
                           <span className="text-[#374151]">{fmtNum(st.min, ch.unit)}</span>
                         </span>
                         <span>
-                          <span className="text-[#9CA3AF] mr-1">max</span>
+                          <span className="text-[#9CA3AF] mr-1.5">max</span>
                           <span className="text-[#374151]">{fmtNum(st.max, ch.unit)}</span>
                         </span>
                         <span>
-                          <span className="text-[#9CA3AF] mr-1">mean</span>
+                          <span className="text-[#9CA3AF] mr-1.5">mean</span>
                           <span className="text-[#374151]">{fmtNum(st.mean, ch.unit)}</span>
                         </span>
                         <span>
-                          <span className="text-[#9CA3AF] mr-1">points</span>
+                          <span className="text-[#9CA3AF] mr-1.5">points</span>
                           <span className="text-[#374151]">{st.count}</span>
                         </span>
                       </div>
@@ -819,77 +898,76 @@ export function SwanCharts({
               )}
 
               {/* Large Interactive Chart with Solid Gray Crosshair + Crisp Floating Tooltip */}
-              <div className="relative h-[340px] w-full pt-1">
+              <div className="relative h-[440px] w-full pt-1">
                 {data.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-[12.5px] text-[#9CA3AF]">
+                  <div className="flex h-full items-center justify-center text-[13.5px] text-[#9CA3AF]">
                     {logScale ? '无正值数据 (log)' : '暂无数据'}
                   </div>
                 ) : (
-                  <>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart
-                        data={data}
-                        margin={{ top: 10, right: 18, left: 2, bottom: 2 }}
-                      >
-                        <CartesianGrid vertical={false} stroke="#F2F4F7" />
-                        <XAxis
-                          dataKey="step"
-                          type="number"
-                          domain={['dataMin', 'dataMax']}
-                          minTickGap={34}
-                          tick={{ fontSize: 10.5, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <YAxis
-                          scale={logScale ? 'log' : 'auto'}
-                          domain={computeYDomain(data, visibleSeries.map((s) => s.id), logScale, ch.unit)}
-                          width={56}
-                          tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
-                          tick={{ fontSize: 10.5, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <Tooltip
-                          cursor={{ stroke: '#9CA3AF', strokeWidth: 1 }}
-                          content={({ active, payload, label }) => {
-                            if (!active || !payload || payload.length === 0) return null;
-                            const items = payload.filter(
-                              (item) =>
-                                item.dataKey != null &&
-                                !String(item.dataKey).startsWith('raw__') &&
-                                typeof item.value === 'number',
-                            );
-                            if (items.length === 0) return null;
-                            return (
-                              <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-2.5 py-2 shadow-sm font-mono text-[11px] tabular-nums">
-                                <div className="mb-1 text-[#6B7280]">step {label}</div>
-                                <div className="space-y-0.5">
-                                  {items.map((item) => (
-                                    <div
-                                      key={String(item.dataKey)}
-                                      className="flex items-center justify-between gap-4 leading-4"
-                                    >
-                                      <span className="flex items-center gap-1.5 text-[#4B5563]">
-                                        <span
-                                          className="h-1.5 w-1.5 rounded-full shrink-0"
-                                          style={{ backgroundColor: item.color || '#528d59' }}
-                                        />
-                                        <span className="max-w-[180px] truncate">{item.name}</span>
-                                      </span>
-                                      <span className="font-semibold text-[#111827]">
-                                        {fmtNum(Number(item.value), ch.unit)}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={data}
+                      margin={{ top: 12, right: 20, left: 4, bottom: 4 }}
+                    >
+                      <CartesianGrid vertical={false} stroke="#F2F4F7" />
+                      <XAxis
+                        dataKey="step"
+                        type="number"
+                        domain={['dataMin', 'dataMax']}
+                        minTickGap={38}
+                        tick={{ fontSize: 12, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        scale={logScale ? 'log' : 'auto'}
+                        domain={computeYDomain(data, visibleSeries.map((s) => s.id), logScale, ch.unit)}
+                        width={60}
+                        tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
+                        tick={{ fontSize: 12, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip
+                        cursor={{ stroke: '#9CA3AF', strokeWidth: 1 }}
+                        content={({ active, payload, label }) => {
+                          if (!active || !payload || payload.length === 0) return null;
+                          const items = payload.filter(
+                            (item) =>
+                              item.dataKey != null &&
+                              !String(item.dataKey).startsWith('raw__') &&
+                              typeof item.value === 'number',
+                          );
+                          if (items.length === 0) return null;
+                          return (
+                            <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-3 py-2 shadow-sm font-mono text-[12px] tabular-nums">
+                              <div className="mb-1 text-[#6B7280]">step {label}</div>
+                              <div className="space-y-1">
+                                {items.map((item) => (
+                                  <div
+                                    key={String(item.dataKey)}
+                                    className="flex items-center justify-between gap-5 leading-4"
+                                  >
+                                    <span className="flex items-center gap-1.5 text-[#4B5563]">
+                                      <span
+                                        className="h-2 w-2 rounded-full shrink-0"
+                                        style={{ backgroundColor: item.color || '#528d59' }}
+                                      />
+                                      <span className="max-w-[220px] truncate">{item.name}</span>
+                                    </span>
+                                    <span className="font-semibold text-[#111827]">
+                                      {fmtNum(Number(item.value), ch.unit)}
+                                    </span>
+                                  </div>
+                                ))}
                               </div>
-                            );
-                          }}
-                        />
-                        {!isEval &&
-                          smoothing > 0.01 &&
-                          visibleSeries.map((s) => (
+                            </div>
+                          );
+                        }}
+                      />
+                      {!isEval &&
+                        effSmooth > 0.01 &&
+                        visibleSeries.map((s) => (
                             <Line
                               key={`mraw__${s.id}`}
                               type="linear"
@@ -949,12 +1027,8 @@ export function SwanCharts({
                             />
                           );
                         })}
-                      </LineChart>
-                    </ResponsiveContainer>
-                    <span className="pointer-events-none absolute left-1 bottom-1 font-mono text-[10px] text-[#9CA3AF]">
-                      step
-                    </span>
-                  </>
+                    </LineChart>
+                  </ResponsiveContainer>
                 )}
               </div>
             </motion.div>
