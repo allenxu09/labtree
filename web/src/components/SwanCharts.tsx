@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -36,6 +36,8 @@ interface SeriesStats {
   color: string;
   last: number;
   delta: number | null;
+  deltaWindow: number;
+  smoothed: boolean;
   min: number;
   max: number;
   mean: number;
@@ -74,6 +76,21 @@ function fmtNum(val: number, unit: string): string {
     s = val.toFixed(2);
   }
   return `${s}${unit}`;
+}
+
+function fmtDelta(delta: number, unit: string): { dir: 'up' | 'down' | 'flat'; text: string } {
+  if (!Number.isFinite(delta)) return { dir: 'flat', text: '—' };
+  const abs = Math.abs(delta);
+  if (unit === '%') {
+    if (abs < 0.05) return { dir: 'flat', text: '—' };
+    return { dir: delta > 0 ? 'up' : 'down', text: `${abs.toFixed(1)} pt` };
+  }
+  const formatted = fmtNum(abs, unit);
+  const numericPart = unit ? formatted.slice(0, formatted.length - unit.length) : formatted;
+  if (abs < 1e-6 || /^0(\.0+)?$/.test(numericPart)) {
+    return { dir: 'flat', text: '—' };
+  }
+  return { dir: delta > 0 ? 'up' : 'down', text: formatted };
 }
 
 function formatYAxisTick(val: number, unit: string): string {
@@ -222,28 +239,34 @@ function computeSeriesStats(
   metricKey: string,
   colorMap: Map<string, string>,
   labelFn: (s: CurveSeries) => string,
+  effSmooth: number,
 ): SeriesStats[] {
   const out: SeriesStats[] = [];
   for (const s of series) {
     if (!visibleIds.has(s.id)) continue;
     const pts = s.metrics[metricKey] || [];
     if (pts.length === 0) continue;
-    const vals = pts.map((p) => p.value);
-    const last = vals[vals.length - 1];
-    const prev = vals.length >= 2 ? vals[vals.length - 2] : null;
-    const min = Math.min(...vals);
-    const max = Math.max(...vals);
-    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    const rawVals = pts.map((p) => p.value);
+    const useSmooth = effSmooth > 0.01 && pts.length > 2;
+    const dispVals = useSmooth ? emaSmooth(pts, effSmooth).map((p) => p.value) : rawVals;
+    const last = dispVals[dispVals.length - 1];
+    const deltaWindow = useSmooth ? Math.min(5, dispVals.length - 1) : 1;
+    const prev = dispVals.length >= 2 ? dispVals[dispVals.length - 1 - deltaWindow] : null;
+    const min = Math.min(...rawVals);
+    const max = Math.max(...rawVals);
+    const mean = rawVals.reduce((a, b) => a + b, 0) / rawVals.length;
     out.push({
       id: s.id,
       label: labelFn(s),
       color: colorMap.get(s.id) || '#528d59',
       last,
       delta: prev != null ? last - prev : null,
+      deltaWindow,
+      smoothed: useSmooth,
       min,
       max,
       mean,
-      count: vals.length,
+      count: rawVals.length,
     });
   }
   return out;
@@ -566,6 +589,7 @@ export function SwanCharts({
                         ch.key,
                         colorMap,
                         seriesLabel,
+                        effSmooth,
                       );
                       const lastStepBySeries = new Map<string, number>();
                       for (const row of data) {
@@ -656,38 +680,62 @@ export function SwanCharts({
                               )}
                             </div>
 
-                            <div className="shrink-0 space-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight">
-                              {stats.slice(0, 4).map((st) => {
-                                const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
-                                return (
-                                  <div key={st.id} className="flex items-center justify-end gap-2">
-                                    <span
-                                      key={flashTs ? `f-${flashTs}` : 'static'}
-                                      className={cn(
-                                        'inline-flex items-center gap-1.5 rounded px-1 -mx-1',
-                                        flashTs && 'animate-metric-flash',
-                                      )}
-                                    >
-                                      <span
-                                        className="h-1.5 w-1.5 rounded-full shrink-0"
-                                        style={{ backgroundColor: st.color }}
-                                      />
-                                      <span className="font-semibold text-[#111827]">
-                                        {fmtNum(st.last, ch.unit)}
-                                      </span>
-                                    </span>
-                                    {st.delta != null && Math.abs(st.delta) >= 0.00001 && (
-                                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#8C939D]">
-                                        <span className="text-[8.5px] leading-none">
-                                          {st.delta > 0 ? '▲' : '▼'}
+                            {(() => {
+                              const shownStats = stats.slice(0, 4);
+                              const hasDeltaCol = shownStats.some((st) => st.delta != null);
+                              return (
+                                <div
+                                  className={cn(
+                                    'shrink-0 grid items-center gap-x-2 gap-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight',
+                                    hasDeltaCol ? 'grid-cols-[auto_auto]' : 'grid-cols-1',
+                                  )}
+                                >
+                                  {shownStats.map((st) => {
+                                    const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
+                                    const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
+                                    const deltaTitle = st.smoothed
+                                      ? `近 ${st.deltaWindow} 步平滑变化`
+                                      : '较上一步变化';
+                                    return (
+                                      <Fragment key={st.id}>
+                                        <span
+                                          key={flashTs ? `f-${flashTs}` : 'static'}
+                                          className={cn(
+                                            'inline-flex items-center justify-end gap-1.5 rounded px-1 -mx-1',
+                                            flashTs && 'animate-metric-flash',
+                                          )}
+                                        >
+                                          <span
+                                            className="h-1.5 w-1.5 rounded-full shrink-0"
+                                            style={{ backgroundColor: st.color }}
+                                          />
+                                          <span className="font-semibold text-[#111827]">
+                                            {fmtNum(st.last, ch.unit)}
+                                          </span>
                                         </span>
-                                        <span>{fmtNum(Math.abs(st.delta), ch.unit)}</span>
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
+                                        {hasDeltaCol && (
+                                          <span
+                                            title={d ? deltaTitle : undefined}
+                                            className="inline-flex items-center justify-end gap-0.5 text-[10px] text-[#8C939D]"
+                                          >
+                                            {d && d.dir !== 'flat' ? (
+                                              <>
+                                                <span className="text-[8.5px] leading-none">
+                                                  {d.dir === 'up' ? '▲' : '▼'}
+                                                </span>
+                                                <span>{d.text}</span>
+                                              </>
+                                            ) : (
+                                              <span className="text-[#CBD5E1]">—</span>
+                                            )}
+                                          </span>
+                                        )}
+                                      </Fragment>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           {/* Subtle expand hint on hover */}
@@ -939,7 +987,7 @@ export function SwanCharts({
         );
         const plottedSeries = visibleSeries.filter((s) => curveIds.has(s.id));
         const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
-        const stats = computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel);
+        const stats = computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel, effSmooth);
         const baselineIdSet = new Set(baselines.map((b) => b.id));
         const baselineVals = baselines
           .map((b) => b.value)
@@ -1058,19 +1106,25 @@ export function SwanCharts({
                           <span className="text-[#9CA3AF] mr-1.5">last</span>
                           <strong className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</strong>
                         </span>
-                        {st.delta != null && (
-                          <span className="inline-flex items-center gap-1">
-                            <span className="text-[#9CA3AF]">Δ</span>
-                            <span className="inline-flex items-center gap-0.5 text-[#374151]">
-                              {st.delta !== 0 && (
-                                <span className="text-[9.5px] leading-none">
-                                  {st.delta > 0 ? '▲' : '▼'}
-                                </span>
-                              )}
-                              <span>{fmtNum(Math.abs(st.delta), ch.unit)}</span>
+                        {st.delta != null && (() => {
+                          const d = fmtDelta(st.delta, ch.unit);
+                          return (
+                            <span
+                              className="inline-flex items-center gap-1"
+                              title={st.smoothed ? `近 ${st.deltaWindow} 步平滑变化` : '较上一步变化'}
+                            >
+                              <span className="text-[#9CA3AF]">Δ</span>
+                              <span className="inline-flex items-center gap-0.5 text-[#374151]">
+                                {d.dir !== 'flat' && (
+                                  <span className="text-[9.5px] leading-none">
+                                    {d.dir === 'up' ? '▲' : '▼'}
+                                  </span>
+                                )}
+                                <span>{d.text}</span>
+                              </span>
                             </span>
-                          </span>
-                        )}
+                          );
+                        })()}
                         <span>
                           <span className="text-[#9CA3AF] mr-1.5">min</span>
                           <span className="text-[#374151]">{fmtNum(st.min, ch.unit)}</span>
