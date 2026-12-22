@@ -5,6 +5,7 @@ import {
   CartesianGrid,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -104,10 +105,17 @@ function computeYDomain(
   seriesIds: string[],
   logScale: boolean,
   unit: string,
+  extraVals: number[] = [],
 ): [number | 'auto', number | 'auto'] {
   if (logScale) return ['auto', 'auto'];
   let min = Infinity;
   let max = -Infinity;
+  for (const ev of extraVals) {
+    if (typeof ev === 'number' && Number.isFinite(ev)) {
+      if (ev < min) min = ev;
+      if (ev > max) max = ev;
+    }
+  }
   for (const r of rows) {
     for (const id of seriesIds) {
       const v = r[id];
@@ -133,6 +141,52 @@ function computeYDomain(
   const lo = min >= 0 ? Math.max(0, min - pad) : min - pad;
   const hi = max + pad;
   return [lo, hi];
+}
+
+interface BaselineRef {
+  id: string;
+  label: string;
+  shortLabel: string;
+  color: string;
+  value: number;
+}
+
+/** Promote step-0 single-point baseline runs into horizontal dashed reference lines when trajectories exist. */
+function splitBaselineRefs(
+  series: CurveSeries[],
+  visibleIds: Set<string>,
+  metricKey: string,
+  colorMap: Map<string, string>,
+  labelFn: (s: CurveSeries) => string,
+): { baselines: BaselineRef[]; curveIds: Set<string> } {
+  const step0Candidates: CurveSeries[] = [];
+  const multiOrLater: CurveSeries[] = [];
+  for (const s of series) {
+    if (!visibleIds.has(s.id)) continue;
+    const pts = s.metrics[metricKey] || [];
+    if (pts.length === 0) continue;
+    if (pts.length === 1 && pts[0].step === 0) {
+      step0Candidates.push(s);
+    } else {
+      multiOrLater.push(s);
+    }
+  }
+  if (step0Candidates.length === 0 || multiOrLater.length === 0) {
+    return { baselines: [], curveIds: visibleIds };
+  }
+  const curveIds = new Set(multiOrLater.map((s) => s.id));
+  const baselines: BaselineRef[] = step0Candidates.map((s) => {
+    const lbl = labelFn(s);
+    const shortLabel = lbl.split(/\s+/)[0] || 'Base';
+    return {
+      id: s.id,
+      label: lbl,
+      shortLabel,
+      color: colorMap.get(s.id) || '#528d59',
+      value: s.metrics[metricKey][0].value,
+    };
+  });
+  return { baselines, curveIds };
 }
 
 function isMetricSmoothed(ch: MetricSpec): boolean {
@@ -497,20 +551,31 @@ export function SwanCharts({
                       const chartSmooth = isMetricSmoothed(ch);
                       const chartRaw = !chartSmooth;
                       const effSmooth = chartSmooth ? smoothing : 0;
-                      const data = buildRows(series, visibleIds, ch.key, effSmooth, false, logScale);
-                      const stats = computeSeriesStats(
+                      const { baselines, curveIds } = splitBaselineRefs(
                         series,
                         visibleIds,
                         ch.key,
                         colorMap,
                         seriesLabel,
                       );
+                      const plottedSeries = visibleSeries.filter((s) => curveIds.has(s.id));
+                      const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
+                      const stats = computeSeriesStats(
+                        series,
+                        curveIds,
+                        ch.key,
+                        colorMap,
+                        seriesLabel,
+                      );
                       const lastStepBySeries = new Map<string, number>();
                       for (const row of data) {
-                        for (const s of visibleSeries) {
+                        for (const s of plottedSeries) {
                           if (row[s.id] !== undefined) lastStepBySeries.set(s.id, row.step);
                         }
                       }
+                      const baselineVals = baselines
+                        .map((b) => b.value)
+                        .filter((v) => !logScale || v > 0);
                       const isDragged = dragging?.groupId === grp.id && dragging?.key === ch.key;
                       const isDropTarget =
                         dragging?.groupId === grp.id &&
@@ -592,7 +657,7 @@ export function SwanCharts({
                             </div>
 
                             <div className="shrink-0 space-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight">
-                              {stats.slice(0, 2).map((st) => {
+                              {stats.slice(0, 4).map((st) => {
                                 const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
                                 return (
                                   <div key={st.id} className="flex items-center justify-end gap-2">
@@ -678,7 +743,13 @@ export function SwanCharts({
                                   />
                                   <YAxis
                                     scale={logScale ? 'log' : 'auto'}
-                                    domain={computeYDomain(data, visibleSeries.map((s) => s.id), logScale, ch.unit)}
+                                    domain={computeYDomain(
+                                      data,
+                                      plottedSeries.map((s) => s.id),
+                                      logScale,
+                                      ch.unit,
+                                      baselineVals,
+                                    )}
                                     tickCount={4}
                                     width={44}
                                     tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
@@ -687,11 +758,78 @@ export function SwanCharts({
                                     axisLine={false}
                                   />
                                   <Tooltip
-                                    content={() => null}
-                                    cursor={{ stroke: '#CBD5E1', strokeWidth: 1, strokeDasharray: '3 3' }}
+                                    cursor={{ stroke: '#9CA3AF', strokeWidth: 1, strokeDasharray: '3 3' }}
+                                    content={({ active, payload, label }) => {
+                                      if (!active || !payload || payload.length === 0) return null;
+                                      const items = payload.filter(
+                                        (item) =>
+                                          item.dataKey != null &&
+                                          !String(item.dataKey).startsWith('raw__') &&
+                                          typeof item.value === 'number',
+                                      );
+                                      if (items.length === 0) return null;
+                                      return (
+                                        <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-2.5 py-1.5 shadow-sm font-mono text-[11px] tabular-nums">
+                                          <div className="mb-1 text-[#6B7280]">step {label}</div>
+                                          <div className="space-y-0.5">
+                                            {items.map((item) => (
+                                              <div
+                                                key={String(item.dataKey)}
+                                                className="flex items-center justify-between gap-3 leading-4"
+                                              >
+                                                <span className="flex items-center gap-1.5 text-[#4B5563]">
+                                                  <span
+                                                    className="h-1.5 w-1.5 rounded-full shrink-0"
+                                                    style={{ backgroundColor: item.color || '#528d59' }}
+                                                  />
+                                                  <span className="max-w-[140px] truncate">{item.name}</span>
+                                                </span>
+                                                <span className="font-semibold text-[#111827]">
+                                                  {fmtNum(Number(item.value), ch.unit)}
+                                                </span>
+                                              </div>
+                                            ))}
+                                            {baselines.map((b) => (
+                                              <div
+                                                key={`tip-b-${b.id}`}
+                                                className="flex items-center justify-between gap-3 border-t border-[#F0F2F5] pt-0.5 leading-4 text-[#6B7280]"
+                                              >
+                                                <span className="flex items-center gap-1.5">
+                                                  <span
+                                                    className="inline-block w-2 border-t border-dashed shrink-0"
+                                                    style={{ borderColor: b.color }}
+                                                  />
+                                                  <span className="max-w-[140px] truncate">{b.shortLabel}</span>
+                                                </span>
+                                                <span>{fmtNum(b.value, ch.unit)}</span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      );
+                                    }}
                                   />
+                                  {baselines
+                                    .filter((b) => !logScale || b.value > 0)
+                                    .map((b) => (
+                                      <ReferenceLine
+                                        key={`ref-${b.id}`}
+                                        y={b.value}
+                                        stroke={b.color}
+                                        strokeDasharray="4 4"
+                                        strokeWidth={1.35}
+                                        strokeOpacity={0.8}
+                                        label={{
+                                          value: `${b.shortLabel} ${fmtNum(b.value, ch.unit)}`,
+                                          position: 'insideTopRight',
+                                          fill: b.color,
+                                          fontSize: 10,
+                                          fontFamily: 'ui-monospace, monospace',
+                                        }}
+                                      />
+                                    ))}
                                   {effSmooth > 0.01 &&
-                                    visibleSeries.map((s) => (
+                                    plottedSeries.map((s) => (
                                       <Line
                                         key={`raw__${s.id}`}
                                         type="monotone"
@@ -707,7 +845,7 @@ export function SwanCharts({
                                         animationEasing="ease-out"
                                       />
                                     ))}
-                                  {visibleSeries.map((s) => {
+                                  {plottedSeries.map((s) => {
                                     const dimmed = hoveredId !== null && hoveredId !== s.id;
                                     const focused = hoveredId === s.id;
                                     const endStep = lastStepBySeries.get(s.id);
@@ -792,11 +930,23 @@ export function SwanCharts({
         const chartSmooth = isMetricSmoothed(ch);
         const chartRaw = !chartSmooth;
         const effSmooth = chartSmooth ? smoothing : 0;
-        const data = buildRows(series, visibleIds, ch.key, effSmooth, false, logScale);
+        const { baselines, curveIds } = splitBaselineRefs(
+          series,
+          visibleIds,
+          ch.key,
+          colorMap,
+          seriesLabel,
+        );
+        const plottedSeries = visibleSeries.filter((s) => curveIds.has(s.id));
+        const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
         const stats = computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel);
+        const baselineIdSet = new Set(baselines.map((b) => b.id));
+        const baselineVals = baselines
+          .map((b) => b.value)
+          .filter((v) => !logScale || v > 0);
         const lastStepBySeries = new Map<string, number>();
         for (const row of data) {
-          for (const s of visibleSeries) {
+          for (const s of plottedSeries) {
             if (row[s.id] !== undefined) lastStepBySeries.set(s.id, row.step);
           }
         }
@@ -885,11 +1035,23 @@ export function SwanCharts({
                       className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1"
                     >
                       <div className="flex items-center gap-2 min-w-[180px] max-w-[340px]">
-                        <span
-                          className="h-2 w-2 rounded-full shrink-0"
-                          style={{ backgroundColor: st.color }}
-                        />
+                        {baselineIdSet.has(st.id) ? (
+                          <span
+                            className="inline-block w-3 border-t-2 border-dashed shrink-0"
+                            style={{ borderColor: st.color }}
+                          />
+                        ) : (
+                          <span
+                            className="h-2 w-2 rounded-full shrink-0"
+                            style={{ backgroundColor: st.color }}
+                          />
+                        )}
                         <span className="truncate text-[#374151]">{st.label}</span>
+                        {baselineIdSet.has(st.id) && (
+                          <span className="rounded bg-[#F3F4F6] px-1.5 py-0.5 text-[10.5px] text-[#6B7280]">
+                            base @0
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-5 gap-y-0.5 text-[12.5px]">
                         <span>
@@ -955,7 +1117,13 @@ export function SwanCharts({
                       />
                       <YAxis
                         scale={logScale ? 'log' : 'auto'}
-                        domain={computeYDomain(data, visibleSeries.map((s) => s.id), logScale, ch.unit)}
+                        domain={computeYDomain(
+                          data,
+                          plottedSeries.map((s) => s.id),
+                          logScale,
+                          ch.unit,
+                          baselineVals,
+                        )}
                         width={60}
                         tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
                         tick={{ fontSize: 12, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
@@ -999,8 +1167,27 @@ export function SwanCharts({
                           );
                         }}
                       />
+                      {baselines
+                        .filter((b) => !logScale || b.value > 0)
+                        .map((b) => (
+                          <ReferenceLine
+                            key={`mref-${b.id}`}
+                            y={b.value}
+                            stroke={b.color}
+                            strokeDasharray="5 4"
+                            strokeWidth={1.5}
+                            strokeOpacity={0.85}
+                            label={{
+                              value: `${b.label}  ${fmtNum(b.value, ch.unit)}`,
+                              position: 'insideTopRight',
+                              fill: b.color,
+                              fontSize: 11.5,
+                              fontFamily: 'ui-monospace, monospace',
+                            }}
+                          />
+                        ))}
                       {effSmooth > 0.01 &&
-                        visibleSeries.map((s) => (
+                        plottedSeries.map((s) => (
                             <Line
                               key={`mraw__${s.id}`}
                               type="linear"
@@ -1016,7 +1203,7 @@ export function SwanCharts({
                               animationEasing="ease-out"
                             />
                           ))}
-                        {visibleSeries.map((s) => {
+                        {plottedSeries.map((s) => {
                           const col = colorMap.get(s.id) || '#528d59';
                           const endStep = lastStepBySeries.get(s.id);
                           return (
