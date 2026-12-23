@@ -36,7 +36,6 @@ interface SeriesStats {
   color: string;
   last: number;
   delta: number | null;
-  deltaWindow: number;
   smoothed: boolean;
   min: number;
   max: number;
@@ -250,8 +249,7 @@ function computeSeriesStats(
     const useSmooth = effSmooth > 0.01 && pts.length > 2;
     const dispVals = useSmooth ? emaSmooth(pts, effSmooth).map((p) => p.value) : rawVals;
     const last = dispVals[dispVals.length - 1];
-    const deltaWindow = useSmooth ? Math.min(5, dispVals.length - 1) : 1;
-    const prev = dispVals.length >= 2 ? dispVals[dispVals.length - 1 - deltaWindow] : null;
+    const prev = dispVals.length >= 2 ? dispVals[dispVals.length - 2] : null;
     const min = Math.min(...rawVals);
     const max = Math.max(...rawVals);
     const mean = rawVals.reduce((a, b) => a + b, 0) / rawVals.length;
@@ -261,7 +259,6 @@ function computeSeriesStats(
       color: colorMap.get(s.id) || '#528d59',
       last,
       delta: prev != null ? last - prev : null,
-      deltaWindow,
       smoothed: useSmooth,
       min,
       max,
@@ -694,7 +691,7 @@ export function SwanCharts({
                                     const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
                                     const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
                                     const deltaTitle = st.smoothed
-                                      ? `近 ${st.deltaWindow} 步平滑变化`
+                                      ? '平滑后较上一步变化'
                                       : '较上一步变化';
                                     return (
                                       <Fragment key={st.id}>
@@ -1074,76 +1071,71 @@ export function SwanCharts({
                 </div>
               </div>
 
-              {/* Clean Static Per-Series Stats Rows */}
+              {/* Clean Static Per-Series Stats Rows (aligned CSS grid) */}
               {stats.length > 0 && (
-                <div className="mt-4 mb-3.5 space-y-2 font-mono text-[12.5px] tabular-nums">
-                  {stats.map((st) => (
-                    <div
-                      key={st.id}
-                      className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1"
-                    >
-                      <div className="flex items-center gap-2 min-w-[180px] max-w-[340px]">
-                        {baselineIdSet.has(st.id) ? (
-                          <span
-                            className="inline-block w-3 border-t-2 border-dashed shrink-0"
-                            style={{ borderColor: st.color }}
-                          />
-                        ) : (
-                          <span
-                            className="h-2 w-2 rounded-full shrink-0"
-                            style={{ backgroundColor: st.color }}
-                          />
-                        )}
-                        <span className="truncate text-[#374151]">{st.label}</span>
-                        {baselineIdSet.has(st.id) && (
-                          <span className="rounded bg-[#F3F4F6] px-1.5 py-0.5 text-[10.5px] text-[#6B7280]">
-                            base @0
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-5 gap-y-0.5 text-[12.5px]">
-                        <span>
-                          <span className="text-[#9CA3AF] mr-1.5">last</span>
-                          <strong className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</strong>
-                        </span>
-                        {st.delta != null && (() => {
-                          const d = fmtDelta(st.delta, ch.unit);
-                          return (
+                <div className="mt-4 mb-3.5 grid grid-cols-[minmax(180px,1fr)_auto_auto_auto_auto_auto_auto] items-center gap-x-5 gap-y-2 font-mono text-[12.5px] tabular-nums">
+                  {stats.map((st) => {
+                    const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
+                    return (
+                      <Fragment key={st.id}>
+                        <div className="flex items-center gap-2 min-w-0 pr-2">
+                          {baselineIdSet.has(st.id) ? (
                             <span
-                              className="inline-flex items-center gap-1"
-                              title={st.smoothed ? `近 ${st.deltaWindow} 步平滑变化` : '较上一步变化'}
-                            >
-                              <span className="text-[#9CA3AF]">Δ</span>
-                              <span className="inline-flex items-center gap-0.5 text-[#374151]">
-                                {d.dir !== 'flat' && (
-                                  <span className="text-[9.5px] leading-none">
-                                    {d.dir === 'up' ? '▲' : '▼'}
-                                  </span>
-                                )}
-                                <span>{d.text}</span>
-                              </span>
+                              className="inline-block w-3 border-t-2 border-dashed shrink-0"
+                              style={{ borderColor: st.color }}
+                            />
+                          ) : (
+                            <span
+                              className="h-2 w-2 rounded-full shrink-0"
+                              style={{ backgroundColor: st.color }}
+                            />
+                          )}
+                          <span className="truncate text-[#374151]">{st.label}</span>
+                          {baselineIdSet.has(st.id) && (
+                            <span className="rounded bg-[#F3F4F6] px-1.5 py-0.5 text-[10.5px] text-[#6B7280] shrink-0">
+                              base @0
                             </span>
-                          );
-                        })()}
-                        <span>
-                          <span className="text-[#9CA3AF] mr-1.5">min</span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                          <span className="text-[#9CA3AF]">last</span>
+                          <strong className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</strong>
+                        </div>
+                        <div
+                          className="flex items-center justify-between gap-2 whitespace-nowrap"
+                          title={d ? (st.smoothed ? '平滑后较上一步变化' : '较上一步变化') : undefined}
+                        >
+                          <span className="text-[#9CA3AF]">Δ</span>
+                          {d && d.dir !== 'flat' ? (
+                            <span className="inline-flex items-center gap-0.5 text-[#374151]">
+                              <span className="text-[9.5px] leading-none">
+                                {d.dir === 'up' ? '▲' : '▼'}
+                              </span>
+                              <span>{d.text}</span>
+                            </span>
+                          ) : (
+                            <span className="text-[#CBD5E1]">—</span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                          <span className="text-[#9CA3AF]">min</span>
                           <span className="text-[#374151]">{fmtNum(st.min, ch.unit)}</span>
-                        </span>
-                        <span>
-                          <span className="text-[#9CA3AF] mr-1.5">max</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                          <span className="text-[#9CA3AF]">max</span>
                           <span className="text-[#374151]">{fmtNum(st.max, ch.unit)}</span>
-                        </span>
-                        <span>
-                          <span className="text-[#9CA3AF] mr-1.5">mean</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                          <span className="text-[#9CA3AF]">mean</span>
                           <span className="text-[#374151]">{fmtNum(st.mean, ch.unit)}</span>
-                        </span>
-                        <span>
-                          <span className="text-[#9CA3AF] mr-1.5">points</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                          <span className="text-[#9CA3AF]">points</span>
                           <span className="text-[#374151]">{st.count}</span>
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                        </div>
+                      </Fragment>
+                    );
+                  })}
                 </div>
               )}
 
