@@ -24,6 +24,31 @@ function hiddenKey(projectId: string, nodeId: string, mode: SeriesMode): string 
   return `labtree:ui:v1:hidden:${toProjectSlug(projectId)}:${nodeId}:${mode}`;
 }
 
+function colorsKey(projectId: string): string {
+  return `labtree:ui:v1:colors:${toProjectSlug(projectId)}`;
+}
+
+export function loadSeriesColors(projectId: string): Record<string, string> {
+  if (!projectId) return {};
+  try {
+    const raw = window.localStorage.getItem(colorsKey(projectId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveSeriesColors(projectId: string, colors: Record<string, string>): void {
+  if (!projectId) return;
+  try {
+    window.localStorage.setItem(colorsKey(projectId), JSON.stringify(colors));
+  } catch {
+    // ignore
+  }
+}
+
 export function loadSidebarOpen(): boolean {
   try {
     const raw = window.localStorage.getItem(GLOBAL_SIDEBAR_KEY);

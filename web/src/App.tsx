@@ -46,9 +46,11 @@ import { buildRouteUrl, parseLocation, toProjectSlug } from './lib/router';
 import {
   loadHiddenSeries,
   loadProjectUiState,
+  loadSeriesColors,
   loadSidebarOpen,
   patchProjectUiState,
   saveHiddenSeries,
+  saveSeriesColors,
   saveSidebarOpen,
 } from './lib/uiState';
 import { cn } from './lib/utils';
@@ -513,11 +515,40 @@ export default function App() {
     }
   }, [state?.config?.name, selectedId, seriesMode, curves?.source, activeSeriesKey]);
 
+  // Sticky per-series color assignment: existing curves NEVER shift color when new runs arrive
   const colorMap = useMemo(() => {
+    const projName = state?.config?.name || '';
+    const saved = projName ? loadSeriesColors(projName) : {};
     const m = new Map<string, string>();
-    activeSeries.forEach((s, i) => m.set(s.id, seriesColorAt(i)));
+    const used = new Set<string>();
+    const missing: string[] = [];
+
+    for (const s of activeSeries) {
+      const existing = saved[s.id];
+      if (existing) {
+        m.set(s.id, existing);
+        used.add(existing);
+      } else {
+        missing.push(s.id);
+      }
+    }
+
+    if (missing.length > 0) {
+      const nextSaved = { ...saved };
+      let cursor = 0;
+      for (const id of missing) {
+        let pick = seriesColorAt(cursor++);
+        while (used.has(pick)) {
+          pick = seriesColorAt(cursor++);
+        }
+        m.set(id, pick);
+        used.add(pick);
+        nextSaved[id] = pick;
+      }
+      if (projName) saveSeriesColors(projName, nextSaved);
+    }
     return m;
-  }, [activeSeries]);
+  }, [state?.config?.name, activeSeries]);
 
   const copyText = useCallback(async (key: string, text: string) => {
     try {
