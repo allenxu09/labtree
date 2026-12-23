@@ -39,13 +39,14 @@ AGENTS_SNIPPET = """
 ### 1. Status Reporting (ALWAYS FIRST LINE)
 - Every progress or result update to the user MUST begin with an explicit status:
   - **`【状态：🟢 已通过】`** (meets pass criteria) / **`【状态：🔴 未通过】`** (fails pass criteria, stop or pivot) / **`【状态：🟡 进行中】`** (key wave still running, state exactly which wave) / **`【状态：🟠 待定】`**
-- Follow immediately with 3 plain lines: (1) What this wave tests, (2) Win or lose vs strongest baseline, (3) Recommended next action.
+- Follow immediately with at most 3 plain lines: (1) What this wave tests, (2) Win or lose vs strongest baseline, (3) Recommended next action. Stop there on routine waiting/progress updates — no walls of text.
 - **Pre-register Pass/Fail before burning GPU**: Before starting a new wave, agree on a 1-sentence `pass_criteria` and save it via `labtree add/update --pass-criteria "..."`.
 - **Keep Hypotheses & Paper Synced**: Use `labtree claim add/set` and `labtree paper link/status` so experiment outcomes stay coupled with paper claims and tables.
 
-### 2. Naming Freeze & Plain Language (STRICT)
-- **Never rename existing methods/baselines arbitrarily**: Once a method/baseline is registered in `.labtree/config.yaml` (`aliases.arms`), reuse that exact name across scripts, tables, paper prose, and chat. New variants must keep the base name + short parenthetical qualifier.
-- **No cryptic jargon or code slugs in chat/paper**: Write `Original GRAFT` (never `canonical_graft`), `Reward Penalty (λ=2.0)` (never `raw_penalty_2.0`), `Deterministic False Positives` (never `detfp20_subood`).
+### 2. Naming Freeze, Short Front-Loaded Aliases & Plain Language (STRICT)
+- **Never rename existing methods/baselines arbitrarily**: Once a method/baseline is registered in `.labtree/config.yaml` (`aliases.arms`), reuse that exact name across scripts, tables, paper prose, and chat.
+- **Compact, front-loaded aliases (`<= 20` narrow chars, no sidebar truncation)**: Put distinguishing regime, setting, or ablation tags at the start of each alias rather than in long trailing parentheticals so narrow `labtree ui` sidebars and chart legends never truncate distinct runs into identical prefixes.
+- **No cryptic jargon or raw code slugs in chat/paper**: Always use clear human-readable method and regime names from `.labtree/config.yaml` (`aliases`) instead of internal variable or directory slugs.
 - **Register every new wave in `.labtree/config.yaml` (`aliases.waves`)** with a 1-sentence plain description of what that wave tests.
 
 ### 3. `.labtree` Auto-Maintenance (Zero Manual Work for User)

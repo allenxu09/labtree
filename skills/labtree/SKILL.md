@@ -28,14 +28,14 @@ Every progress or result report to the user MUST open with an explicit verdict:
 - **`【状态：🟡 进行中】`** — decisive run/wave still in progress; state which run and measured ETA (`labtree update <node-id> --eta "..."`).
 - **`【状态：🟠 待定】`** — mixed results; state clearly which metric passed and which regressed.
 
-Follow with at most 3 plain sentences:
+Follow with at most 3 plain sentences (and **STOP there** on routine progress/waiting updates — never pad replies with multi-screen recaps or repetitive prose; add a compact table only when reporting newly completed results or a concrete user decision):
 1. What this experiment/wave actually tests.
 2. Win or lose vs the strongest baseline (using human names from `.labtree/config.yaml` `aliases`).
 3. Recommended next action.
 
 ## 3. Pre-Registered Gate, Benchmark Purity & Naming Freeze
 - **Pre-register before burning GPU**: Agree on a 1-sentence `pass_criteria` and save it via `labtree add/update --pass-criteria "..."`.
-- **Naming Freeze**: Never rename existing methods or baselines arbitrarily. Never leak raw code slugs or relative labels (`old`/`new`); always use concrete, self-explanatory names in `.labtree/config.yaml` `aliases`.
+- **Naming Freeze & Front-Loaded Short Aliases (Zero UI Truncation)**: Never rename existing methods or baselines arbitrarily, and never leak raw code slugs or relative labels (`old`/`new`). Keep `aliases.arms` and `aliases.waves` in `.labtree/config.yaml` **compact (`<= 20` narrow chars)** and **front-load distinguishing tags** (regime, setting, or ablation key at the start of the alias rather than a long trailing parenthetical) so narrow `labtree ui` sidebars and chart legends never truncate distinct runs into identical prefixes.
 - **Clean Node Metadata & Metric Smoothness**: When creating a node (`labtree add`), always pass `--benchmark "<Dataset>"` (pure benchmark name only — keep step counts/KL/LR in hyperparams), `--model "<Backbone>"`, and `--metrics-source <local-runs-dir>`. When configuring `metrics` in `.labtree/config.yaml` or node `metric_specs`, explicitly set `smooth: false` for deterministic/step-wise/spike metrics (`lr`, `kl`, `step_sec`, `grad_norm`, `eval/*`) and `smooth: true` only for noisy training curves (`reward`, `loss`, `pass`).
 
 ## 4. Mandatory Bookkeeping via CLI (Zero Manual Board Work)
