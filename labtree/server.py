@@ -592,8 +592,16 @@ def create_app(repo_root: Path) -> FastAPI:
                 updated_cfg = True
             else:
                 new_metrics.append(sp)
-        if updated_cfg:
-            store.save_config(cfg.model_copy(update={"metrics": new_metrics}))
+        overrides = dict(cfg.metric_smooth_overrides)
+        overrides[body.metric_key] = bool(body.smooth)
+        store.save_config(
+            cfg.model_copy(
+                update={
+                    "metrics": new_metrics if updated_cfg else cfg.metrics,
+                    "metric_smooth_overrides": overrides,
+                }
+            )
+        )
 
         updated_node = False
         target_node = store.get_node(body.node_id) if body.node_id else store.active_node()
@@ -612,7 +620,7 @@ def create_app(repo_root: Path) -> FastAPI:
             "ok": True,
             "metric_key": body.metric_key,
             "smooth": body.smooth,
-            "updated_config": updated_cfg,
+            "updated_config": True,
             "updated_node": updated_node,
         }
 

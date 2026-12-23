@@ -9,6 +9,7 @@ export interface ProjectUiState {
   smoothing?: number;
   collapsedGroups?: string[];
   expandedChartKey?: string | null;
+  smoothOverrides?: Record<string, boolean>;
   storylineSubView?: 'dag' | 'matrix' | 'preview';
   storylineDagMode?: 'storyline' | 'evolution';
 }

@@ -93,6 +93,7 @@ class ProjectConfig(BaseModel):
     swanlab_url: str | None = None
     ours_patterns: list[str] = Field(default_factory=list)
     metrics: list[MetricSpec] = Field(default_factory=list)
+    metric_smooth_overrides: dict[str, bool] = Field(default_factory=dict)
     assets: list[AssetLink] = Field(default_factory=list)
     paper_links: list[PaperLink] = Field(default_factory=list)
     paper_claims: list[PaperClaim] = Field(default_factory=list)

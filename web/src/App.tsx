@@ -283,8 +283,18 @@ export default function App() {
     [flashLiveSync],
   );
 
+  const [smoothOverrides, setSmoothOverrides] = useState<Record<string, boolean>>({});
+
   const handleToggleMetricSmooth = useCallback(
     async (metricKey: string, smooth: boolean) => {
+      // Persist locally per project so user override survives even if agent rewrites specs
+      setSmoothOverrides((prev) => {
+        const next = { ...prev, [metricKey]: smooth };
+        if (state?.config?.name) {
+          patchProjectUiState(state.config.name, { smoothOverrides: next });
+        }
+        return next;
+      });
       // Optimistically update local curves & state so toggle is 0ms instant
       setCurves((prev) =>
         prev
@@ -318,11 +328,10 @@ export default function App() {
       try {
         await setMetricSmooth(metricKey, smooth, selectedId);
       } catch {
-        // revert on next silent refresh if backend failed
-        loadCurves(selectedId, true);
+        // local override still preserved even if backend call fails
       }
     },
-    [selectedId, loadCurves],
+    [selectedId, state?.config?.name],
   );
 
   const gpuIntervalMs = Math.max(5, state?.config?.gpu_probe?.interval_seconds || 10) * 1000;
@@ -711,10 +720,21 @@ export default function App() {
     () => (node?.parent ? state?.nodes.find((n) => n.id === node.parent) ?? null : null),
     [state?.nodes, node?.parent],
   );
-  const chartMetrics = useMemo(
-    () => curves?.available_metrics || node?.effective_metrics || state?.config.metrics || [],
-    [curves?.available_metrics, node?.effective_metrics, state?.config.metrics],
-  );
+  useEffect(() => {
+    if (!state?.config?.name) return;
+    const saved = loadProjectUiState(state.config.name).smoothOverrides;
+    setSmoothOverrides(saved ? { ...saved } : {});
+  }, [state?.config?.name]);
+
+  const chartMetrics = useMemo(() => {
+    const base = curves?.available_metrics || node?.effective_metrics || state?.config.metrics || [];
+    if (Object.keys(smoothOverrides).length === 0) return base;
+    return base.map((m) =>
+      Object.prototype.hasOwnProperty.call(smoothOverrides, m.key)
+        ? { ...m, smooth: smoothOverrides[m.key] }
+        : m,
+    );
+  }, [curves?.available_metrics, node?.effective_metrics, state?.config.metrics, smoothOverrides]);
 
   if (error) {
     return <div className="flex h-screen items-center justify-center text-rose-600">{error}</div>;

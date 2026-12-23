@@ -138,6 +138,9 @@ _NO_SMOOTH_TOKENS = (
     "clip_frac",
     "clipfrac",
     "epoch",
+    "sub_step",
+    "rollout",
+    "global_step",
     "tokens",
     "temp",
     "temperature",
@@ -163,15 +166,24 @@ def resolve_metric_smooth(spec: MetricSpec) -> bool:
     return True
 
 
-def _with_resolved_smooth(specs: list[MetricSpec]) -> list[MetricSpec]:
-    return [s.model_copy(update={"smooth": resolve_metric_smooth(s)}) for s in specs]
+def _with_resolved_smooth(
+    specs: list[MetricSpec],
+    overrides: dict[str, bool] | None = None,
+) -> list[MetricSpec]:
+    ov = overrides or {}
+    return [
+        s.model_copy(
+            update={"smooth": bool(ov[s.key]) if s.key in ov else resolve_metric_smooth(s)}
+        )
+        for s in specs
+    ]
 
 
 def active_metric_specs(cfg: ProjectConfig, sample_rows: list[dict[str, Any]] | None = None) -> list[MetricSpec]:
     if cfg.metrics:
-        return _with_resolved_smooth(cfg.metrics)
+        return _with_resolved_smooth(cfg.metrics, cfg.metric_smooth_overrides)
     if sample_rows:
-        return _with_resolved_smooth(discover_metric_specs(sample_rows))
+        return _with_resolved_smooth(discover_metric_specs(sample_rows), cfg.metric_smooth_overrides)
     return []
 
 
@@ -347,9 +359,13 @@ def load_metrics_from_source(
 
 def effective_node_config(cfg: ProjectConfig, node: ResearchNode) -> ProjectConfig:
     if node.metric_specs:
-        return cfg.model_copy(update={"metrics": _with_resolved_smooth(node.metric_specs)})
+        return cfg.model_copy(
+            update={"metrics": _with_resolved_smooth(node.metric_specs, cfg.metric_smooth_overrides)}
+        )
     if cfg.metrics:
-        return cfg.model_copy(update={"metrics": _with_resolved_smooth(cfg.metrics)})
+        return cfg.model_copy(
+            update={"metrics": _with_resolved_smooth(cfg.metrics, cfg.metric_smooth_overrides)}
+        )
     return cfg
 
 
@@ -608,7 +624,7 @@ def load_curves_from_dir(
     # Keep only chart specs that actually have >=1 data point in any run (avoid empty placeholder boxes)
     non_empty_keys = {k for s in series for k, pts in s["metrics"].items() if pts}
     active_specs = [s for s in specs if s.key in non_empty_keys] if non_empty_keys else specs
-    active_specs = _with_resolved_smooth(active_specs)
+    active_specs = _with_resolved_smooth(active_specs, cfg.metric_smooth_overrides)
 
     return {
         "source": str(base.relative_to(repo_root)) if repo_root in base.parents or base == repo_root else str(base),
