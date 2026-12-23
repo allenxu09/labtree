@@ -63,21 +63,34 @@ import type {
   SignalKind,
 } from './types';
 
-/* Official SwanLab-Dashboard palette (swanboard/utils/font.py) */
-const SWANLAB_PALETTE = [
-  '#528d59',
-  '#587ad2',
-  '#c24d46',
-  '#9cbe5d',
-  '#6ebad3',
-  '#dfb142',
-  '#6d4ba4',
-  '#40877c',
-  '#d47694',
-  '#905f4a',
-  '#b15fbb',
-  '#989fa3',
+/* High-contrast categorical palette: distinct hue families across the first 16 runs (zero near-duplicate greens) */
+const CHART_PALETTE = [
+  '#16A34A', // emerald green
+  '#2563EB', // royal blue
+  '#DC2626', // crimson red
+  '#EA580C', // vivid orange
+  '#7C3AED', // violet
+  '#0891B2', // cyan
+  '#DB2777', // magenta rose
+  '#CA8A04', // warm gold
+  '#4F46E5', // indigo
+  '#92400E', // terracotta brown
+  '#0284C7', // sky blue
+  '#E11D48', // ruby
+  '#65A30D', // lime
+  '#9333EA', // orchid
+  '#475569', // slate
+  '#0F766E', // deep teal
 ];
+
+function seriesColorAt(index: number): string {
+  if (index < CHART_PALETTE.length) return CHART_PALETTE[index];
+  // Golden-angle fallback so >16 runs never wrap onto an identical color
+  const hue = Math.round(((index - CHART_PALETTE.length) * 137.508 + 23) % 360);
+  const sat = index % 2 === 0 ? 68 : 56;
+  const light = index % 3 === 0 ? 42 : index % 3 === 1 ? 50 : 36;
+  return `hsl(${hue}, ${sat}%, ${light}%)`;
+}
 
 export default function App() {
   const initialRouteRef = useRef(parseLocation());
@@ -502,7 +515,7 @@ export default function App() {
 
   const colorMap = useMemo(() => {
     const m = new Map<string, string>();
-    activeSeries.forEach((s, i) => m.set(s.id, SWANLAB_PALETTE[i % SWANLAB_PALETTE.length]));
+    activeSeries.forEach((s, i) => m.set(s.id, seriesColorAt(i)));
     return m;
   }, [activeSeries]);
 
