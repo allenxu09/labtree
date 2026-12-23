@@ -1,0 +1,95 @@
+import type { NavView, SeriesMode } from '../components/Sidebar';
+import { toProjectSlug } from './router';
+
+export interface ProjectUiState {
+  lastTab?: NavView;
+  lastNodeId?: string;
+  seriesMode?: SeriesMode;
+  scaleMode?: 'linear' | 'log';
+  smoothing?: number;
+  collapsedGroups?: string[];
+  expandedChartKey?: string | null;
+  storylineSubView?: 'dag' | 'matrix' | 'preview';
+  storylineDagMode?: 'storyline' | 'evolution';
+}
+
+const GLOBAL_SIDEBAR_KEY = 'labtree:ui:v1:sidebar-open';
+
+function projectKey(projectId: string): string {
+  return `labtree:ui:v1:proj:${toProjectSlug(projectId)}`;
+}
+
+function hiddenKey(projectId: string, nodeId: string, mode: SeriesMode): string {
+  return `labtree:ui:v1:hidden:${toProjectSlug(projectId)}:${nodeId}:${mode}`;
+}
+
+export function loadSidebarOpen(): boolean {
+  try {
+    const raw = window.localStorage.getItem(GLOBAL_SIDEBAR_KEY);
+    if (raw === null) return true;
+    return raw !== '0';
+  } catch {
+    return true;
+  }
+}
+
+export function saveSidebarOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(GLOBAL_SIDEBAR_KEY, open ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
+export function loadProjectUiState(projectId: string): ProjectUiState {
+  if (!projectId) return {};
+  try {
+    const raw = window.localStorage.getItem(projectKey(projectId));
+    if (!raw) return {};
+    return JSON.parse(raw) as ProjectUiState;
+  } catch {
+    return {};
+  }
+}
+
+export function patchProjectUiState(projectId: string, patch: Partial<ProjectUiState>): void {
+  if (!projectId) return;
+  try {
+    const prev = loadProjectUiState(projectId);
+    window.localStorage.setItem(projectKey(projectId), JSON.stringify({ ...prev, ...patch }));
+  } catch {
+    // ignore
+  }
+}
+
+/** Returns null if the user has never customized curve visibility for this (project, node, mode). */
+export function loadHiddenSeries(
+  projectId: string,
+  nodeId: string,
+  mode: SeriesMode,
+): Set<string> | null {
+  if (!projectId || !nodeId) return null;
+  try {
+    const raw = window.localStorage.getItem(hiddenKey(projectId, nodeId, mode));
+    if (raw === null) return null;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return null;
+    return new Set(arr.filter((x): x is string => typeof x === 'string'));
+  } catch {
+    return null;
+  }
+}
+
+export function saveHiddenSeries(
+  projectId: string,
+  nodeId: string,
+  mode: SeriesMode,
+  hidden: Set<string>,
+): void {
+  if (!projectId || !nodeId) return;
+  try {
+    window.localStorage.setItem(hiddenKey(projectId, nodeId, mode), JSON.stringify(Array.from(hidden)));
+  } catch {
+    // ignore
+  }
+}

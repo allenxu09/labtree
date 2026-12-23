@@ -50,6 +50,7 @@ import {
 } from '../api';
 import { armLabel } from '../lib/aliases';
 import { NODE_STATUS_META, SIGNAL_META, type PillTone } from '../lib/status';
+import { loadProjectUiState, patchProjectUiState } from '../lib/uiState';
 import { cn } from '../lib/utils';
 import type {
   AliasGlossary,
@@ -395,11 +396,29 @@ export function StorylinePaperView({
   onOpenCharts,
   onNewBranch,
 }: StorylinePaperViewProps) {
-  const [subView, setSubView] = useState<'dag' | 'matrix' | 'preview'>('dag');
-  const [dagMode, setDagMode] = useState<'storyline' | 'evolution'>('storyline');
+  const [subView, setSubViewState] = useState<'dag' | 'matrix' | 'preview'>(
+    () => loadProjectUiState(projectName).storylineSubView || 'dag',
+  );
+  const [dagMode, setDagModeState] = useState<'storyline' | 'evolution'>(
+    () => loadProjectUiState(projectName).storylineDagMode || 'storyline',
+  );
+  const setSubView = useCallback(
+    (v: 'dag' | 'matrix' | 'preview') => {
+      setSubViewState(v);
+      patchProjectUiState(projectName, { storylineSubView: v });
+    },
+    [projectName],
+  );
+  const setDagMode = useCallback(
+    (m: 'storyline' | 'evolution') => {
+      setDagModeState(m);
+      patchProjectUiState(projectName, { storylineDagMode: m });
+    },
+    [projectName],
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [savedPos, setSavedPos] = useState<Record<string, { x: number; y: number }>>(() =>
-    loadSavedPos(projectName, 'storyline'),
+    loadSavedPos(projectName, loadProjectUiState(projectName).storylineDagMode || 'storyline'),
   );
 
   // Add Claim modal/bar

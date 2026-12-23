@@ -40,13 +40,22 @@ import { SwanCharts } from './components/SwanCharts';
 import { SwanOverview } from './components/SwanOverview';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { publishHoverReadout } from './lib/hoverStore';
 import { loadUserPrefs, saveUserPrefs, type UserPrefs } from './lib/prefs';
+import { buildRouteUrl, parseLocation, toProjectSlug } from './lib/router';
+import {
+  loadHiddenSeries,
+  loadProjectUiState,
+  loadSidebarOpen,
+  patchProjectUiState,
+  saveHiddenSeries,
+  saveSidebarOpen,
+} from './lib/uiState';
 import { cn } from './lib/utils';
 import type {
   BriefResponse,
   CurveResponse,
   GpuProbeResponse,
-  HoverReadout,
   LabTreeState,
   NodeStatus,
   PaperOverviewResponse,
@@ -71,15 +80,23 @@ const SWANLAB_PALETTE = [
 ];
 
 export default function App() {
+  const initialRouteRef = useRef(parseLocation());
+  const routeHydratedRef = useRef(false);
+  const projectSlugSwitchedRef = useRef(false);
+
   const [state, setState] = useState<LabTreeState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialRouteRef.current.nodeId);
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
   const [nav, setNav] = useState<NavView>(() => {
+    if (initialRouteRef.current.tab) return initialRouteRef.current.tab;
     const dt = loadUserPrefs().defaultTab;
     return dt === 'charts' || dt === 'storyline' ? dt : 'overview';
   });
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [expandedChartKey, setExpandedChartKey] = useState<string | null>(
+    initialRouteRef.current.chartKey,
+  );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => loadSidebarOpen());
   const [paper, setPaper] = useState<PaperOverviewResponse | null>(null);
   const [paperLoading, setPaperLoading] = useState(false);
   const [newNodeParentId, setNewNodeParentId] = useState<string | null>(null);
@@ -96,7 +113,6 @@ export default function App() {
   };
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [hoverReadout, setHoverReadout] = useState<HoverReadout | null>(null);
 
   const [gpu, setGpu] = useState<GpuProbeResponse | null>(null);
   const [gpuLoading, setGpuLoading] = useState(false);
@@ -116,8 +132,37 @@ export default function App() {
   const stateSigRef = useRef<string>('');
   const curvesSigRef = useRef<string>('');
   const paperSigRef = useRef<string>('');
+  const gpuSigRef = useRef<string>('');
   const lastCurvesNodeRef = useRef<string | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
+
+  const pushOrReplaceUrl = useCallback(
+    (
+      opts: {
+        projectName: string;
+        tab: NavView;
+        nodeId?: string | null;
+        chartKey?: string | null;
+      },
+      mode: 'push' | 'replace' = 'replace',
+    ) => {
+      const target = buildRouteUrl({
+        projectName: opts.projectName,
+        tab: opts.tab,
+        nodeId: opts.nodeId,
+        chartKey: opts.chartKey,
+        nosse: initialRouteRef.current.nosse,
+      });
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current === target) return;
+      if (mode === 'push') {
+        window.history.pushState(null, '', target);
+      } else {
+        window.history.replaceState(null, '', target);
+      }
+    },
+    [],
+  );
 
   const flashLiveSync = useCallback(() => {
     setLiveSyncPulse((n) => n + 1);
@@ -128,9 +173,11 @@ export default function App() {
   const loadProjects = useCallback(async () => {
     try {
       const res = await fetchProjects();
-      setProjects(res.projects || []);
+      const list = res.projects || [];
+      setProjects(list);
+      return list;
     } catch {
-      // ignore
+      return [] as ProjectEntry[];
     }
   }, []);
 
@@ -162,13 +209,28 @@ export default function App() {
           if (silent && hadPrev) flashLiveSync();
         }
         loadPaper(silent);
+        const savedUi = loadProjectUiState(data.config.name);
+        if (!routeHydratedRef.current) {
+          routeHydratedRef.current = true;
+          if (!initialRouteRef.current.tab && savedUi.lastTab) {
+            setNav(savedUi.lastTab);
+          }
+          if (savedUi.seriesMode) {
+            setSeriesMode(savedUi.seriesMode);
+          }
+        }
         setSelectedId((prev) => {
           if (prev && data.nodes.some((n) => n.id === prev)) return prev;
+          if (savedUi.lastNodeId && data.nodes.some((n) => n.id === savedUi.lastNodeId)) {
+            return savedUi.lastNodeId;
+          }
           return data.active_node_id || data.nodes[data.nodes.length - 1]?.id || null;
         });
         setError(null);
+        return data;
       } catch (err) {
         if (!silent) setError(err instanceof Error ? err.message : String(err));
+        return null;
       }
     },
     [loadPaper, flashLiveSync],
@@ -177,7 +239,12 @@ export default function App() {
   const loadGpu = useCallback(async (force = false, silent = false) => {
     if (!silent) setGpuLoading(true);
     try {
-      setGpu(await fetchGpu(force));
+      const next = await fetchGpu(force);
+      const sig = JSON.stringify(next);
+      if (sig !== gpuSigRef.current) {
+        gpuSigRef.current = sig;
+        setGpu(next);
+      }
     } catch {
       // ignore
     } finally {
@@ -261,10 +328,94 @@ export default function App() {
   const gpuIntervalMs = Math.max(5, state?.config?.gpu_probe?.interval_seconds || 10) * 1000;
 
   useEffect(() => {
-    loadState(false);
-    loadProjects();
-    loadGpu(false, false);
+    let active = true;
+    (async () => {
+      const [projList, st] = await Promise.all([loadProjects(), loadState(false)]);
+      if (!active) return;
+      const wantedSlug = initialRouteRef.current.projectSlug;
+      if (wantedSlug && !projectSlugSwitchedRef.current && st && projList.length > 0) {
+        projectSlugSwitchedRef.current = true;
+        const curSlug = toProjectSlug(st.config.name);
+        if (curSlug !== wantedSlug) {
+          const match = projList.find(
+            (p) =>
+              toProjectSlug(p.name) === wantedSlug ||
+              toProjectSlug(p.path.split('/').pop() || '') === wantedSlug,
+          );
+          if (match && match.path !== st.repo_root) {
+            const res = await switchProject(match.path);
+            if (!active) return;
+            setProjects(res.projects || []);
+            stateSigRef.current = '';
+            curvesSigRef.current = '';
+            paperSigRef.current = '';
+            gpuSigRef.current = '';
+            routeHydratedRef.current = false;
+            await loadState(false);
+          }
+        }
+      }
+      loadGpu(false, false);
+    })();
+    return () => {
+      active = false;
+    };
   }, [loadState, loadProjects, loadGpu]);
+
+  // Keep browser URL normalized to /<projectSlug>/<tab>?node=...&chart=...
+  useEffect(() => {
+    if (!state?.config?.name) return;
+    pushOrReplaceUrl(
+      {
+        projectName: state.config.name,
+        tab: nav,
+        nodeId: selectedId,
+        chartKey: nav === 'charts' ? expandedChartKey : null,
+      },
+      'replace',
+    );
+  }, [state?.config?.name, nav, selectedId, expandedChartKey, pushOrReplaceUrl]);
+
+  // Persist tab & node selection per project
+  useEffect(() => {
+    if (!state?.config?.name) return;
+    patchProjectUiState(state.config.name, {
+      lastTab: nav,
+      ...(selectedId ? { lastNodeId: selectedId } : {}),
+    });
+  }, [state?.config?.name, nav, selectedId]);
+
+  // Support browser Back / Forward across tabs, nodes, lightboxes, and projects
+  useEffect(() => {
+    const onPopState = async () => {
+      const parsed = parseLocation();
+      if (parsed.tab) setNav(parsed.tab);
+      if (parsed.nodeId) setSelectedId(parsed.nodeId);
+      setExpandedChartKey(parsed.chartKey);
+      if (parsed.projectSlug && state?.config?.name) {
+        const curSlug = toProjectSlug(state.config.name);
+        if (curSlug !== parsed.projectSlug && projects.length > 0) {
+          const match = projects.find(
+            (p) =>
+              toProjectSlug(p.name) === parsed.projectSlug ||
+              toProjectSlug(p.path.split('/').pop() || '') === parsed.projectSlug,
+          );
+          if (match && match.path !== state.repo_root) {
+            const res = await switchProject(match.path);
+            setProjects(res.projects || []);
+            stateSigRef.current = '';
+            curvesSigRef.current = '';
+            paperSigRef.current = '';
+            gpuSigRef.current = '';
+            await loadState(false);
+            await loadGpu(true, true);
+          }
+        }
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [state?.config?.name, state?.repo_root, projects, loadState, loadGpu]);
 
   useEffect(() => {
     const t = window.setInterval(() => loadGpu(false, true), gpuIntervalMs);
@@ -302,9 +453,8 @@ export default function App() {
   }, [loadState, loadCurves, loadGpu, selectedId, prefs.sseEnabled]);
 
   useEffect(() => {
-    setHiddenIds(new Set());
     setHoveredId(null);
-    setHoverReadout(null);
+    publishHoverReadout(null);
     loadCurves(selectedId, false);
   }, [selectedId, loadCurves]);
 
@@ -316,14 +466,30 @@ export default function App() {
     return curves.series || [];
   }, [curves, seriesMode]);
 
+  const activeSeriesKey = useMemo(
+    () => activeSeries.map((s) => s.id).join('|'),
+    [activeSeries],
+  );
+
+  // Restore user's persisted per-(project, node, seriesMode) curve visibility
   useEffect(() => {
-    if (activeSeries.length > 8) {
+    const projName = state?.config?.name;
+    if (!projName || !selectedId || activeSeries.length === 0) return;
+    const saved = loadHiddenSeries(projName, selectedId, seriesMode);
+    if (saved !== null) {
+      const validIds = new Set(activeSeries.map((s) => s.id));
+      const pruned = new Set<string>();
+      saved.forEach((id) => {
+        if (validIds.has(id)) pruned.add(id);
+      });
+      setHiddenIds(pruned);
+    } else if (activeSeries.length > 8) {
       const keep = new Set(activeSeries.slice(0, 6).map((s) => s.id));
       setHiddenIds(new Set(activeSeries.filter((s) => !keep.has(s.id)).map((s) => s.id)));
     } else {
       setHiddenIds(new Set());
     }
-  }, [seriesMode, curves?.source, activeSeries.length]);
+  }, [state?.config?.name, selectedId, seriesMode, curves?.source, activeSeriesKey]);
 
   const colorMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -364,14 +530,131 @@ export default function App() {
     await loadState();
   };
 
-  const handleSwitchProject = async (path: string) => {
-    const res = await switchProject(path);
-    setProjects(res.projects || []);
-    setSelectedId(null);
-    setCurves(null);
-    await loadState();
-    await loadGpu(true);
-  };
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarOpen((v) => {
+      saveSidebarOpen(!v);
+      return !v;
+    });
+  }, []);
+
+  const handleSelectTab = useCallback(
+    (nextTab: NavView) => {
+      setNav(nextTab);
+      if (nextTab !== 'charts') setExpandedChartKey(null);
+      if (state?.config?.name) {
+        pushOrReplaceUrl(
+          {
+            projectName: state.config.name,
+            tab: nextTab,
+            nodeId: selectedId,
+            chartKey: nextTab === 'charts' ? expandedChartKey : null,
+          },
+          'push',
+        );
+      }
+    },
+    [state?.config?.name, selectedId, expandedChartKey, pushOrReplaceUrl],
+  );
+
+  const handleSelectNode = useCallback(
+    (nextNodeId: string) => {
+      setSelectedId(nextNodeId);
+      if (state?.config?.name) {
+        pushOrReplaceUrl(
+          {
+            projectName: state.config.name,
+            tab: nav,
+            nodeId: nextNodeId,
+            chartKey: nav === 'charts' ? expandedChartKey : null,
+          },
+          'push',
+        );
+      }
+    },
+    [state?.config?.name, nav, expandedChartKey, pushOrReplaceUrl],
+  );
+
+  const handleExpandedChartChange = useCallback(
+    (nextKey: string | null) => {
+      setExpandedChartKey(nextKey);
+      if (state?.config?.name) {
+        pushOrReplaceUrl(
+          {
+            projectName: state.config.name,
+            tab: nav,
+            nodeId: selectedId,
+            chartKey: nextKey,
+          },
+          'push',
+        );
+      }
+    },
+    [state?.config?.name, nav, selectedId, pushOrReplaceUrl],
+  );
+
+  const handleSeriesModeChange = useCallback(
+    (nextMode: SeriesMode) => {
+      setSeriesMode(nextMode);
+      if (state?.config?.name) {
+        patchProjectUiState(state.config.name, { seriesMode: nextMode });
+      }
+    },
+    [state?.config?.name],
+  );
+
+  const handleToggleSeries = useCallback(
+    (id: string) => {
+      setHiddenIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        if (state?.config?.name && selectedId) {
+          saveHiddenSeries(state.config.name, selectedId, seriesMode, next);
+        }
+        return next;
+      });
+    },
+    [state?.config?.name, selectedId, seriesMode],
+  );
+
+  const handleSwitchProject = useCallback(
+    async (path: string) => {
+      const res = await switchProject(path);
+      setProjects(res.projects || []);
+      stateSigRef.current = '';
+      curvesSigRef.current = '';
+      paperSigRef.current = '';
+      gpuSigRef.current = '';
+      lastCurvesNodeRef.current = null;
+      setSelectedId(null);
+      setCurves(null);
+      setExpandedChartKey(null);
+      const nextState = await loadState();
+      if (nextState) {
+        const savedUi = loadProjectUiState(nextState.config.name);
+        const nextTab = savedUi.lastTab || nav;
+        const nextNode =
+          (savedUi.lastNodeId && nextState.nodes.some((n) => n.id === savedUi.lastNodeId)
+            ? savedUi.lastNodeId
+            : nextState.active_node_id || nextState.nodes[nextState.nodes.length - 1]?.id) || null;
+        setNav(nextTab);
+        setSelectedId(nextNode);
+        if (savedUi.seriesMode) setSeriesMode(savedUi.seriesMode);
+        pushOrReplaceUrl(
+          { projectName: nextState.config.name, tab: nextTab, nodeId: nextNode, chartKey: null },
+          'push',
+        );
+      }
+      await loadGpu(true);
+    },
+    [loadState, loadGpu, nav, pushOrReplaceUrl],
+  );
+
+  const handleOpenNewProject = useCallback(() => setNewProjectOpen(true), []);
+  const handleOpenNewNode = useCallback(() => {
+    setNewNodeParentId(selectedId);
+    setNewNodeOpen(true);
+  }, [selectedId]);
 
   const handleCreateProject = async (payload: {
     path: string;
@@ -420,15 +703,25 @@ export default function App() {
     }
   };
 
+  const node = useMemo(
+    () => state?.nodes.find((n) => n.id === selectedId) ?? null,
+    [state?.nodes, selectedId],
+  );
+  const parentNode = useMemo(
+    () => (node?.parent ? state?.nodes.find((n) => n.id === node.parent) ?? null : null),
+    [state?.nodes, node?.parent],
+  );
+  const chartMetrics = useMemo(
+    () => curves?.available_metrics || node?.effective_metrics || state?.config.metrics || [],
+    [curves?.available_metrics, node?.effective_metrics, state?.config.metrics],
+  );
+
   if (error) {
     return <div className="flex h-screen items-center justify-center text-rose-600">{error}</div>;
   }
   if (!state) {
     return <div className="flex h-screen items-center justify-center text-[#9CA3AF]">Loading...</div>;
   }
-
-  const node = state.nodes.find((n) => n.id === selectedId) ?? null;
-  const parentNode = node?.parent ? state.nodes.find((n) => n.id === node.parent) ?? null : null;
 
   const stalePaperCount = paper?.stale_count || 0;
   const topTabs: { key: NavView; label: string; icon: typeof LayoutGrid; dot?: boolean }[] = [
@@ -451,29 +744,18 @@ export default function App() {
           currentRepoPath={state.repo_root}
           projects={projects}
           onSwitchProject={handleSwitchProject}
-          onOpenNewProject={() => setNewProjectOpen(true)}
-          onOpenNewNode={() => {
-            setNewNodeParentId(selectedId);
-            setNewNodeOpen(true);
-          }}
+          onOpenNewProject={handleOpenNewProject}
+          onOpenNewNode={handleOpenNewNode}
           nodes={state.nodes}
           selectedNodeId={selectedId}
-          onSelectNode={setSelectedId}
+          onSelectNode={handleSelectNode}
           seriesMode={seriesMode}
-          onSeriesModeChange={setSeriesMode}
+          onSeriesModeChange={handleSeriesModeChange}
           series={activeSeries}
           hiddenIds={hiddenIds}
-          onToggleSeries={(id) =>
-            setHiddenIds((prev) => {
-              const next = new Set(prev);
-              if (next.has(id)) next.delete(id);
-              else next.add(id);
-              return next;
-            })
-          }
+          onToggleSeries={handleToggleSeries}
           hoveredId={hoveredId}
           onHoverSeries={setHoveredId}
-          hoverReadout={hoverReadout}
           colorMap={colorMap}
           aliases={state.config.aliases}
         />
@@ -485,7 +767,7 @@ export default function App() {
           <div className="flex h-full items-center gap-1 min-w-0">
             <button
               type="button"
-              onClick={() => setSidebarOpen((v) => !v)}
+              onClick={handleToggleSidebar}
               className="mr-2 rounded-md p-1.5 text-[#555555] hover:bg-[#F3F4F6] cursor-pointer"
               title="切换侧边栏"
             >
@@ -499,7 +781,7 @@ export default function App() {
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setNav(key)}
+                    onClick={() => handleSelectTab(key)}
                     className={cn(
                       'relative inline-flex h-full items-center gap-2 text-[14px] transition-colors cursor-pointer whitespace-nowrap',
                       active
@@ -616,14 +898,22 @@ export default function App() {
               }}
               onOpenSettings={() => setSettingsOpen(true)}
               onOpenPaperBrief={() => handlePreviewBrief('paper')}
-              onSelectNode={setSelectedId}
+              onSelectNode={handleSelectNode}
               onOpenOverview={(nid) => {
                 setSelectedId(nid);
                 setNav('overview');
+                pushOrReplaceUrl(
+                  { projectName: state.config.name, tab: 'overview', nodeId: nid, chartKey: null },
+                  'push',
+                );
               }}
               onOpenCharts={(nid) => {
                 setSelectedId(nid);
                 setNav('charts');
+                pushOrReplaceUrl(
+                  { projectName: state.config.name, tab: 'charts', nodeId: nid, chartKey: null },
+                  'push',
+                );
               }}
               onNewBranch={(pid) => {
                 setNewNodeParentId(pid);
@@ -645,7 +935,7 @@ export default function App() {
           ) : nav === 'charts' ? (
             <SwanCharts
               projectName={state.config.name}
-              metrics={curves?.available_metrics || node.effective_metrics || state.config.metrics || []}
+              metrics={chartMetrics}
               series={activeSeries}
               hiddenIds={hiddenIds}
               hoveredId={hoveredId}
@@ -654,8 +944,9 @@ export default function App() {
               loading={curvesLoading}
               defaultSmoothing={prefs.defaultSmoothing}
               chartColumns={prefs.chartColumns}
+              expandedChartKey={expandedChartKey}
+              onExpandedChartChange={handleExpandedChartChange}
               onToggleMetricSmooth={handleToggleMetricSmooth}
-              onHoverReadout={setHoverReadout}
             />
           ) : nav === 'overview' ? (
             <SwanOverview
@@ -672,7 +963,7 @@ export default function App() {
             />
           ) : (
             <div className="w-full px-8 py-6 space-y-7">
-              <SessionsPanel node={node} onLinked={loadState} />
+              <SessionsPanel node={node} onLinked={async () => { await loadState(); }} />
 
               {node.debates.length > 0 && (
                 <section className="space-y-3">

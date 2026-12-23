@@ -1,12 +1,12 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Check, ChevronsUpDown, Eye, EyeOff, FolderPlus, Plus, Search } from 'lucide-react';
 import { armLabel, regimeLabel } from '../lib/aliases';
+import { useHoverReadout } from '../lib/hoverStore';
 import { cn } from '../lib/utils';
 import { LabTreeLogo } from './LabTreeLogo';
 import type {
   AliasGlossary,
   CurveSeries,
-  HoverReadout,
   NodeStatus,
   ProjectEntry,
   ResearchNode,
@@ -33,7 +33,6 @@ interface SidebarProps {
   onToggleSeries: (id: string) => void;
   hoveredId: string | null;
   onHoverSeries: (id: string | null) => void;
-  hoverReadout: HoverReadout | null;
   colorMap: Map<string, string>;
   aliases?: AliasGlossary;
 }
@@ -93,7 +92,148 @@ function fmtHoverVal(val: number, unit: string): string {
   return `${s}${unit}`;
 }
 
-export function Sidebar({
+interface SeriesListProps {
+  seriesMode: SeriesMode;
+  onSeriesModeChange: (m: SeriesMode) => void;
+  series: CurveSeries[];
+  hiddenIds: Set<string>;
+  onToggleSeries: (id: string) => void;
+  hoveredId: string | null;
+  onHoverSeries: (id: string | null) => void;
+  colorMap: Map<string, string>;
+  aliases?: AliasGlossary;
+}
+
+const SidebarSeriesSection = memo(function SidebarSeriesSection({
+  seriesMode,
+  onSeriesModeChange,
+  series,
+  hiddenIds,
+  onToggleSeries,
+  hoveredId,
+  onHoverSeries,
+  colorMap,
+  aliases,
+}: SeriesListProps) {
+  const [search, setSearch] = useState('');
+  const hoverReadout = useHoverReadout();
+  const multiRegime = useMemo(() => new Set(series.map((s) => s.regime)).size > 1, [series]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return series;
+    return series.filter((s) => {
+      const text = `${armLabel(s.arm, aliases)} ${s.display_suffix || ''} ${regimeLabel(s.regime, aliases)} ${s.arm}`.toLowerCase();
+      return text.includes(q);
+    });
+  }, [series, search, aliases]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-3 pt-4">
+      <div className="mb-2.5 flex items-center justify-between px-2">
+        <span className="text-[12.5px] font-medium text-[#8C939D]">实验曲线</span>
+        <div className="inline-flex rounded-md bg-[#F3F4F6] p-0.5 text-[12px]">
+          <button
+            type="button"
+            onClick={() => onSeriesModeChange('grouped')}
+            className={cn(
+              'rounded px-2 py-0.5 font-medium transition cursor-pointer',
+              seriesMode === 'grouped' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#6B7280]',
+            )}
+          >
+            均值
+          </button>
+          <button
+            type="button"
+            onClick={() => onSeriesModeChange('seeds')}
+            className={cn(
+              'rounded px-2 py-0.5 font-medium transition cursor-pointer',
+              seriesMode === 'seeds' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#6B7280]',
+            )}
+          >
+            单 Seed
+          </button>
+        </div>
+      </div>
+
+      {/* Live Crosshair Readout Bar when hovering any chart */}
+      {hoverReadout ? (
+        <div className="mb-2.5 mx-1 flex items-center justify-between rounded-lg border border-[#D6E8FF] bg-[#F0F7FF] px-3 py-1.5 text-[13px] text-[#1C74DD] tabular-nums">
+          <span className="truncate font-medium">{hoverReadout.metricLabel}</span>
+          <span className="shrink-0 font-semibold">Step {hoverReadout.step}</span>
+        </div>
+      ) : (
+        <div className="relative mb-3 px-1">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜索实验名"
+            className="h-9 w-full rounded-lg border border-[#E5E8EB] bg-white pl-9 pr-3 text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1C74DD] focus:outline-none"
+          />
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-y-auto space-y-0.5 pb-4">
+        {filtered.length === 0 ? (
+          <div className="py-8 text-center text-[13px] text-[#9CA3AF]">当前版本暂无实验曲线</div>
+        ) : (
+          filtered.map((s) => {
+            const visible = !hiddenIds.has(s.id);
+            const hovered = hoveredId === s.id;
+            const color = colorMap.get(s.id) || '#528d59';
+            const regText = multiRegime && s.regime ? regimeLabel(s.regime, aliases) : '';
+            const label = `${armLabel(s.arm, aliases)}${s.display_suffix || ''}`;
+            const liveVal = hoverReadout?.values[s.id];
+
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onToggleSeries(s.id)}
+                onMouseEnter={() => onHoverSeries(s.id)}
+                onMouseLeave={() => onHoverSeries(null)}
+                title={`${label}${regText ? ` · ${regText}` : ''}`}
+                className={cn(
+                  'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
+                  hovered ? 'bg-[#F3F4F6]' : 'hover:bg-[#F9FAFB]',
+                  !visible && 'opacity-45',
+                )}
+              >
+                {visible ? (
+                  <Eye className="h-4 w-4 shrink-0 text-[#4B8BF5]" />
+                ) : (
+                  <EyeOff className="h-4 w-4 shrink-0 text-[#C0C4CC]" />
+                )}
+                <span
+                  className="h-3 w-3 shrink-0 rounded-full"
+                  style={{ backgroundColor: visible ? color : '#D1D5DB' }}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13.5px] text-[#1F2937]">{label}</div>
+                  {regText && (
+                    <div className="truncate text-[12px] text-[#8C939D]">{regText}</div>
+                  )}
+                </div>
+                {liveVal !== undefined && (
+                  <span
+                    className="shrink-0 font-mono font-semibold tabular-nums text-[12.5px]"
+                    style={{ color }}
+                  >
+                    {fmtHoverVal(liveVal, hoverReadout?.unit || '')}
+                  </span>
+                )}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+});
+
+export const Sidebar = memo(function Sidebar({
   projectName,
   projectSubtitle,
   currentRepoPath,
@@ -111,22 +251,12 @@ export function Sidebar({
   onToggleSeries,
   hoveredId,
   onHoverSeries,
-  hoverReadout,
   colorMap,
   aliases,
 }: SidebarProps) {
-  const [search, setSearch] = useState('');
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [switchingPath, setSwitchingPath] = useState<string | null>(null);
-  const ordered = orderNodes(nodes);
-  const multiRegime = new Set(series.map((s) => s.regime)).size > 1;
-
-  const filtered = series.filter((s) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    const text = `${armLabel(s.arm, aliases)} ${s.display_suffix || ''} ${regimeLabel(s.regime, aliases)} ${s.arm}`.toLowerCase();
-    return text.includes(q);
-  });
+  const ordered = useMemo(() => orderNodes(nodes), [nodes]);
 
   const handleSelectProject = async (path: string) => {
     if (path === currentRepoPath) {
@@ -279,108 +409,18 @@ export function Sidebar({
 
       <div className="mx-4 border-t border-[#F0F2F5]" />
 
-      {/* Bottom Section: Experiments List + Live Hover Readout */}
-      <div className="flex min-h-0 flex-1 flex-col px-3 pt-4">
-        <div className="mb-2.5 flex items-center justify-between px-2">
-          <span className="text-[12.5px] font-medium text-[#8C939D]">实验曲线</span>
-          <div className="inline-flex rounded-md bg-[#F3F4F6] p-0.5 text-[12px]">
-            <button
-              type="button"
-              onClick={() => onSeriesModeChange('grouped')}
-              className={cn(
-                'rounded px-2 py-0.5 font-medium transition cursor-pointer',
-                seriesMode === 'grouped' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#6B7280]',
-              )}
-            >
-              均值
-            </button>
-            <button
-              type="button"
-              onClick={() => onSeriesModeChange('seeds')}
-              className={cn(
-                'rounded px-2 py-0.5 font-medium transition cursor-pointer',
-                seriesMode === 'seeds' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#6B7280]',
-              )}
-            >
-              单 Seed
-            </button>
-          </div>
-        </div>
-
-        {/* Live Crosshair Readout Bar when hovering any chart */}
-        {hoverReadout ? (
-          <div className="mb-2.5 mx-1 flex items-center justify-between rounded-lg border border-[#D6E8FF] bg-[#F0F7FF] px-3 py-1.5 text-[13px] text-[#1C74DD] tabular-nums">
-            <span className="truncate font-medium">{hoverReadout.metricLabel}</span>
-            <span className="shrink-0 font-semibold">Step {hoverReadout.step}</span>
-          </div>
-        ) : (
-          <div className="relative mb-3 px-1">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索实验名"
-              className="h-9 w-full rounded-lg border border-[#E5E8EB] bg-white pl-9 pr-3 text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1C74DD] focus:outline-none"
-            />
-          </div>
-        )}
-
-        <div className="min-h-0 flex-1 overflow-y-auto space-y-0.5 pb-4">
-          {filtered.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-[#9CA3AF]">当前版本暂无实验曲线</div>
-          ) : (
-            filtered.map((s) => {
-              const visible = !hiddenIds.has(s.id);
-              const hovered = hoveredId === s.id;
-              const color = colorMap.get(s.id) || '#528d59';
-              const regText = multiRegime && s.regime ? regimeLabel(s.regime, aliases) : '';
-              const label = `${armLabel(s.arm, aliases)}${s.display_suffix || ''}`;
-              const liveVal = hoverReadout?.values[s.id];
-
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => onToggleSeries(s.id)}
-                  onMouseEnter={() => onHoverSeries(s.id)}
-                  onMouseLeave={() => onHoverSeries(null)}
-                  title={`${label}${regText ? ` · ${regText}` : ''}`}
-                  className={cn(
-                    'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
-                    hovered ? 'bg-[#F3F4F6]' : 'hover:bg-[#F9FAFB]',
-                    !visible && 'opacity-45',
-                  )}
-                >
-                  {visible ? (
-                    <Eye className="h-4 w-4 shrink-0 text-[#4B8BF5]" />
-                  ) : (
-                    <EyeOff className="h-4 w-4 shrink-0 text-[#C0C4CC]" />
-                  )}
-                  <span
-                    className="h-3 w-3 shrink-0 rounded-full"
-                    style={{ backgroundColor: visible ? color : '#D1D5DB' }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13.5px] text-[#1F2937]">{label}</div>
-                    {regText && (
-                      <div className="truncate text-[12px] text-[#8C939D]">{regText}</div>
-                    )}
-                  </div>
-                  {liveVal !== undefined && (
-                    <span
-                      className="shrink-0 font-mono font-semibold tabular-nums text-[12.5px]"
-                      style={{ color }}
-                    >
-                      {fmtHoverVal(liveVal, hoverReadout?.unit || '')}
-                    </span>
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
-      </div>
+      {/* Bottom Section: Experiments List + Live Hover Readout (isolated subscription) */}
+      <SidebarSeriesSection
+        seriesMode={seriesMode}
+        onSeriesModeChange={onSeriesModeChange}
+        series={series}
+        hiddenIds={hiddenIds}
+        onToggleSeries={onToggleSeries}
+        hoveredId={hoveredId}
+        onHoverSeries={onHoverSeries}
+        colorMap={colorMap}
+        aliases={aliases}
+      />
     </aside>
   );
-}
+});

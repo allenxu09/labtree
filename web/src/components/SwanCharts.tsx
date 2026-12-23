@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -12,8 +12,10 @@ import {
   YAxis,
 } from 'recharts';
 import { armLabel, regimeLabel } from '../lib/aliases';
+import { publishHoverReadout } from '../lib/hoverStore';
+import { loadProjectUiState, patchProjectUiState } from '../lib/uiState';
 import { cn } from '../lib/utils';
-import type { AliasGlossary, CurvePoint, CurveSeries, HoverReadout, MetricSpec } from '../types';
+import type { AliasGlossary, CurvePoint, CurveSeries, MetricSpec } from '../types';
 
 interface SwanChartsProps {
   projectName?: string;
@@ -26,8 +28,9 @@ interface SwanChartsProps {
   loading: boolean;
   defaultSmoothing?: number;
   chartColumns?: 2 | 3;
+  expandedChartKey?: string | null;
+  onExpandedChartChange?: (key: string | null) => void;
   onToggleMetricSmooth?: (metricKey: string, smooth: boolean) => void;
-  onHoverReadout: (readout: HoverReadout | null) => void;
 }
 
 interface SeriesStats {
@@ -320,7 +323,422 @@ function renderSplitTitle(ch: MetricSpec) {
   return <span className="font-semibold text-[#111827]">{ch.label}</span>;
 }
 
-export function SwanCharts({
+const CHART_MARGIN = { top: 6, right: 8, left: 0, bottom: 0 };
+const AXIS_TICK_STYLE = { fontSize: 10.5, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' };
+const TOOLTIP_CURSOR = { stroke: '#9CA3AF', strokeWidth: 1, strokeDasharray: '3 3' };
+const ACTIVE_DOT_STYLE = { r: 4 };
+
+interface ChartCardProps {
+  ch: MetricSpec;
+  groupId: string;
+  series: CurveSeries[];
+  visibleSeries: CurveSeries[];
+  visibleIds: Set<string>;
+  hoveredId: string | null;
+  colorMap: Map<string, string>;
+  seriesLabel: (s: CurveSeries) => string;
+  smoothing: number;
+  logScale: boolean;
+  flashedMap: Map<string, number>;
+  isDragged: boolean;
+  isDropTarget: boolean;
+  onToggleSmooth: (ch: MetricSpec) => void;
+  onExpand: (key: string) => void;
+  onDragStart: (groupId: string, key: string, dt: DataTransfer) => void;
+  onDragOver: (groupId: string, key: string, e: React.DragEvent) => void;
+  onDragLeave: (key: string) => void;
+  onDrop: (groupId: string, key: string, e: React.DragEvent) => void;
+  onDragEnd: () => void;
+}
+
+const ChartCard = memo(function ChartCard({
+  ch,
+  groupId,
+  series,
+  visibleSeries,
+  visibleIds,
+  hoveredId,
+  colorMap,
+  seriesLabel,
+  smoothing,
+  logScale,
+  flashedMap,
+  isDragged,
+  isDropTarget,
+  onToggleSmooth,
+  onExpand,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+}: ChartCardProps) {
+  const isEval = ch.group.toLowerCase().includes('eval');
+  const chartSmooth = isMetricSmoothed(ch);
+  const chartRaw = !chartSmooth;
+  const effSmooth = chartSmooth ? smoothing : 0;
+
+  const { baselines, curveIds } = useMemo(
+    () => splitBaselineRefs(series, visibleIds, ch.key, colorMap, seriesLabel),
+    [series, visibleIds, ch.key, colorMap, seriesLabel],
+  );
+
+  const plottedSeries = useMemo(
+    () => visibleSeries.filter((s) => curveIds.has(s.id)),
+    [visibleSeries, curveIds],
+  );
+
+  const data = useMemo(
+    () => buildRows(series, curveIds, ch.key, effSmooth, false, logScale),
+    [series, curveIds, ch.key, effSmooth, logScale],
+  );
+
+  const stats = useMemo(
+    () => computeSeriesStats(series, curveIds, ch.key, colorMap, seriesLabel, effSmooth),
+    [series, curveIds, ch.key, colorMap, seriesLabel, effSmooth],
+  );
+
+  const lastStepBySeries = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const row of data) {
+      for (const s of plottedSeries) {
+        if (row[s.id] !== undefined) m.set(s.id, row.step);
+      }
+    }
+    return m;
+  }, [data, plottedSeries]);
+
+  const baselineVals = useMemo(
+    () => baselines.map((b) => b.value).filter((v) => !logScale || v > 0),
+    [baselines, logScale],
+  );
+
+  const yDomain = useMemo(
+    () =>
+      computeYDomain(
+        data,
+        plottedSeries.map((s) => s.id),
+        logScale,
+        ch.unit,
+        baselineVals,
+      ),
+    [data, plottedSeries, logScale, ch.unit, baselineVals],
+  );
+
+  const shownStats = stats.slice(0, 4);
+  const hasDeltaCol = shownStats.some((st) => st.delta != null);
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      draggable
+      onDragStart={(e) => onDragStart(groupId, ch.key, e.dataTransfer)}
+      onDragOver={(e) => onDragOver(groupId, ch.key, e)}
+      onDragLeave={() => onDragLeave(ch.key)}
+      onDrop={(e) => onDrop(groupId, ch.key, e)}
+      onDragEnd={onDragEnd}
+      onClick={() => onExpand(ch.key)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') onExpand(ch.key);
+      }}
+      className={cn(
+        'group relative rounded-[8px] border bg-white px-3 pt-2.5 pb-1.5 transition-colors duration-150 cursor-pointer',
+        isDropTarget
+          ? 'border-[#1C74DD] ring-1 ring-[#1C74DD]/30 bg-accent-tint/15'
+          : 'border-[#EBEEF2] hover:border-[#CBD5E1]',
+        isDragged && 'opacity-45 scale-[0.98]',
+      )}
+    >
+      {/* Editorial Card Header */}
+      <div className="mb-1 flex items-start justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px] leading-snug">
+          <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-[#CBD5E1] opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
+          <span className="truncate">{renderSplitTitle(ch)}</span>
+          {smoothing > 0.01 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSmooth(ch);
+              }}
+              title={chartRaw ? '当前原始值 · 点击启用平滑并写入配置' : '当前平滑 · 点击切为原始值并写入配置'}
+              className={cn(
+                'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-mono transition-opacity cursor-pointer',
+                chartRaw
+                  ? 'bg-[#F3F4F6] text-[#374151] opacity-100'
+                  : 'text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#374151] opacity-0 group-hover:opacity-100',
+              )}
+            >
+              {chartRaw ? 'raw' : 'smooth'}
+            </button>
+          )}
+        </div>
+
+        <div
+          className={cn(
+            'shrink-0 grid items-center gap-x-2 gap-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight',
+            hasDeltaCol ? 'grid-cols-[auto_auto]' : 'grid-cols-1',
+          )}
+        >
+          {shownStats.map((st) => {
+            const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
+            const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
+            const deltaTitle = st.smoothed ? '平滑后较上一步变化' : '较上一步变化';
+            return (
+              <Fragment key={st.id}>
+                <span
+                  key={flashTs ? `f-${flashTs}` : 'static'}
+                  className={cn(
+                    'inline-flex items-center justify-end gap-1.5 rounded px-1 -mx-1',
+                    flashTs && 'animate-metric-flash',
+                  )}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: st.color }}
+                  />
+                  <span className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</span>
+                </span>
+                {hasDeltaCol && (
+                  <span
+                    title={d ? deltaTitle : undefined}
+                    className="inline-flex items-center justify-end gap-0.5 text-[10px] text-[#8C939D]"
+                  >
+                    {d && d.dir !== 'flat' ? (
+                      <>
+                        <span className="text-[8.5px] leading-none">
+                          {d.dir === 'up' ? '▲' : '▼'}
+                        </span>
+                        <span>{d.text}</span>
+                      </>
+                    ) : (
+                      <span className="text-[#CBD5E1]">—</span>
+                    )}
+                  </span>
+                )}
+              </Fragment>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Subtle expand hint on hover */}
+      <span
+        className="pointer-events-none absolute right-2 bottom-1.5 opacity-0 group-hover:opacity-100 transition-opacity text-[#9CA3AF]"
+        title="点击放大查看"
+      >
+        <Maximize2 className="h-3 w-3" />
+      </span>
+
+      <div className="relative h-[156px] w-full">
+        {data.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-[12px] text-[#9CA3AF]">
+            {logScale ? '无正值数据 (log)' : '—'}
+          </div>
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart
+              data={data}
+              margin={CHART_MARGIN}
+              onMouseMove={(state) => {
+                const payload = state?.activePayload as
+                  | { dataKey?: string; value?: number }[]
+                  | undefined;
+                const step = state?.activeLabel;
+                if (!payload || payload.length === 0 || step == null) return;
+                const values: Record<string, number> = {};
+                for (const item of payload) {
+                  if (
+                    item.dataKey != null &&
+                    !String(item.dataKey).startsWith('raw__') &&
+                    typeof item.value === 'number'
+                  ) {
+                    values[String(item.dataKey)] = item.value;
+                  }
+                }
+                publishHoverReadout({
+                  step: Number(step),
+                  metricLabel: ch.label,
+                  unit: ch.unit,
+                  values,
+                });
+              }}
+              onMouseLeave={() => publishHoverReadout(null)}
+            >
+              <CartesianGrid vertical={false} stroke="#F2F4F7" />
+              <XAxis
+                dataKey="step"
+                height={18}
+                tick={AXIS_TICK_STYLE}
+                tickLine={false}
+                axisLine={false}
+              />
+              <YAxis
+                scale={logScale ? 'log' : 'auto'}
+                domain={yDomain}
+                tickCount={4}
+                width={44}
+                tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
+                tick={AXIS_TICK_STYLE}
+                tickLine={false}
+                axisLine={false}
+              />
+              <Tooltip
+                cursor={TOOLTIP_CURSOR}
+                content={({ active, payload, label }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const items = payload.filter(
+                    (item) =>
+                      item.dataKey != null &&
+                      !String(item.dataKey).startsWith('raw__') &&
+                      typeof item.value === 'number',
+                  );
+                  if (items.length === 0) return null;
+                  return (
+                    <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-2.5 py-1.5 shadow-sm font-mono text-[11px] tabular-nums">
+                      <div className="mb-1 text-[#6B7280]">step {label}</div>
+                      <div className="space-y-0.5">
+                        {items.map((item) => (
+                          <div
+                            key={String(item.dataKey)}
+                            className="flex items-center justify-between gap-3 leading-4"
+                          >
+                            <span className="flex items-center gap-1.5 text-[#4B5563]">
+                              <span
+                                className="h-1.5 w-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: item.color || '#528d59' }}
+                              />
+                              <span className="max-w-[140px] truncate">{item.name}</span>
+                            </span>
+                            <span className="font-semibold text-[#111827]">
+                              {fmtNum(Number(item.value), ch.unit)}
+                            </span>
+                          </div>
+                        ))}
+                        {baselines.map((b) => (
+                          <div
+                            key={`tip-b-${b.id}`}
+                            className="flex items-center justify-between gap-3 border-t border-[#F0F2F5] pt-0.5 leading-4 text-[#6B7280]"
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <span
+                                className="inline-block w-2 border-t border-dashed shrink-0"
+                                style={{ borderColor: b.color }}
+                              />
+                              <span className="max-w-[140px] truncate">{b.shortLabel}</span>
+                            </span>
+                            <span>{fmtNum(b.value, ch.unit)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              {baselines
+                .filter((b) => !logScale || b.value > 0)
+                .map((b) => (
+                  <ReferenceLine
+                    key={`ref-${b.id}`}
+                    y={b.value}
+                    stroke={b.color}
+                    strokeDasharray="4 4"
+                    strokeWidth={1.35}
+                    strokeOpacity={0.8}
+                    label={{
+                      value: `${b.shortLabel} ${fmtNum(b.value, ch.unit)}`,
+                      position: 'insideTopRight',
+                      fill: b.color,
+                      fontSize: 10,
+                      fontFamily: 'ui-monospace, monospace',
+                    }}
+                  />
+                ))}
+              {effSmooth > 0.01 &&
+                plottedSeries.map((s) => (
+                  <Line
+                    key={`raw__${s.id}`}
+                    type="linear"
+                    dataKey={`raw__${s.id}`}
+                    stroke={colorMap.get(s.id)}
+                    strokeWidth={1}
+                    strokeOpacity={hoveredId && hoveredId !== s.id ? 0.05 : 0.16}
+                    dot={false}
+                    activeDot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                ))}
+              {plottedSeries.map((s) => {
+                const dimmed = hoveredId !== null && hoveredId !== s.id;
+                const focused = hoveredId === s.id;
+                const endStep = lastStepBySeries.get(s.id);
+                const col = colorMap.get(s.id) || '#528d59';
+                const flashTs = flashedMap.get(`${ch.key}::${s.id}`);
+                return (
+                  <Line
+                    key={s.id}
+                    type="monotone"
+                    dataKey={s.id}
+                    name={seriesLabel(s)}
+                    stroke={col}
+                    strokeWidth={focused ? 2.6 : 1.65}
+                    strokeOpacity={dimmed ? 0.16 : 1}
+                    dot={(dotProps: { cx?: number; cy?: number; payload?: { step?: number } }) => {
+                      if (dotProps.cx == null || dotProps.cy == null) return <g key="empty" />;
+                      const isLast = dotProps.payload?.step === endStep;
+                      if (isLast) {
+                        return (
+                          <g key={`end-${s.id}-${flashTs || 0}`}>
+                            {flashTs && (
+                              <circle
+                                cx={dotProps.cx}
+                                cy={dotProps.cy}
+                                r={4}
+                                fill={col}
+                                className="animate-live-ripple"
+                              />
+                            )}
+                            <circle
+                              cx={dotProps.cx}
+                              cy={dotProps.cy}
+                              r={3.2}
+                              fill={col}
+                              stroke="#ffffff"
+                              strokeWidth={1.2}
+                            />
+                          </g>
+                        );
+                      }
+                      if (isEval) {
+                        return (
+                          <circle
+                            key={`ev-${s.id}-${dotProps.payload?.step}`}
+                            cx={dotProps.cx}
+                            cy={dotProps.cy}
+                            r={2.5}
+                            fill={col}
+                          />
+                        );
+                      }
+                      return <g key={`none-${dotProps.payload?.step}`} />;
+                    }}
+                    activeDot={ACTIVE_DOT_STYLE}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                );
+              })}
+            </LineChart>
+          </ResponsiveContainer>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export const SwanCharts = memo(function SwanCharts({
   projectName = 'default',
   metrics,
   series,
@@ -331,14 +749,35 @@ export function SwanCharts({
   loading,
   defaultSmoothing = 0.5,
   chartColumns = 3,
+  expandedChartKey: controlledExpandedKey,
+  onExpandedChartChange,
   onToggleMetricSmooth,
-  onHoverReadout,
 }: SwanChartsProps) {
   const [chartSearch, setChartSearch] = useState('');
-  const [smoothing, setSmoothing] = useState(defaultSmoothing);
-  const [scaleMode, setScaleMode] = useState<'linear' | 'log'>('linear');
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [expandedChartKey, setExpandedChartKey] = useState<string | null>(null);
+  const [smoothing, setSmoothing] = useState<number>(() => {
+    const saved = loadProjectUiState(projectName).smoothing;
+    return typeof saved === 'number' ? saved : defaultSmoothing;
+  });
+  const [scaleMode, setScaleMode] = useState<'linear' | 'log'>(() => {
+    const saved = loadProjectUiState(projectName).scaleMode;
+    return saved === 'log' ? 'log' : 'linear';
+  });
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
+    const list = loadProjectUiState(projectName).collapsedGroups || [];
+    const map: Record<string, boolean> = {};
+    for (const g of list) map[g] = true;
+    return map;
+  });
+  const [internalExpandedKey, setInternalExpandedKey] = useState<string | null>(null);
+  const expandedChartKey =
+    controlledExpandedKey !== undefined ? controlledExpandedKey : internalExpandedKey;
+  const setExpandedChartKey = useCallback(
+    (next: string | null) => {
+      if (onExpandedChartChange) onExpandedChartChange(next);
+      else setInternalExpandedKey(next);
+    },
+    [onExpandedChartChange],
+  );
   const [customOrders, setCustomOrders] = useState<Record<string, string[]>>(() =>
     loadChartOrders(projectName),
   );
@@ -378,18 +817,52 @@ export function SwanCharts({
     [expandedChartKey, metrics],
   );
 
+  // Reload per-project persisted chart controls on project switch
   useEffect(() => {
     setCustomOrders(loadChartOrders(projectName));
-  }, [projectName]);
+    const saved = loadProjectUiState(projectName);
+    setSmoothing(typeof saved.smoothing === 'number' ? saved.smoothing : defaultSmoothing);
+    setScaleMode(saved.scaleMode === 'log' ? 'log' : 'linear');
+    const colMap: Record<string, boolean> = {};
+    for (const g of saved.collapsedGroups || []) colMap[g] = true;
+    setCollapsed(colMap);
+  }, [projectName, defaultSmoothing]);
 
-  const toggleChartSmooth = (ch: MetricSpec) => {
-    const currentlySmooth = isMetricSmoothed(ch);
-    onToggleMetricSmooth?.(ch.key, !currentlySmooth);
-  };
+  const handleScaleChange = useCallback(
+    (m: 'linear' | 'log') => {
+      setScaleMode(m);
+      patchProjectUiState(projectName, { scaleMode: m });
+    },
+    [projectName],
+  );
 
-  useEffect(() => {
-    setSmoothing(defaultSmoothing);
-  }, [defaultSmoothing]);
+  const handleSmoothingChange = useCallback(
+    (val: number) => {
+      setSmoothing(val);
+      patchProjectUiState(projectName, { smoothing: val });
+    },
+    [projectName],
+  );
+
+  const toggleGroupCollapsed = useCallback(
+    (groupId: string) => {
+      setCollapsed((prev) => {
+        const next = { ...prev, [groupId]: !prev[groupId] };
+        const collapsedGroups = Object.keys(next).filter((k) => next[k]);
+        patchProjectUiState(projectName, { collapsedGroups });
+        return next;
+      });
+    },
+    [projectName],
+  );
+
+  const toggleChartSmooth = useCallback(
+    (ch: MetricSpec) => {
+      const currentlySmooth = isMetricSmoothed(ch);
+      onToggleMetricSmooth?.(ch.key, !currentlySmooth);
+    },
+    [onToggleMetricSmooth],
+  );
 
   useEffect(() => {
     if (!expandedChartKey) return;
@@ -400,7 +873,7 @@ export function SwanCharts({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [expandedChartKey]);
+  }, [expandedChartKey, setExpandedChartKey]);
 
   const visibleSeries = useMemo(
     () => series.filter((s) => !hiddenIds.has(s.id)),
@@ -409,16 +882,19 @@ export function SwanCharts({
   const visibleIds = useMemo(() => new Set(visibleSeries.map((s) => s.id)), [visibleSeries]);
   const multiRegime = useMemo(() => new Set(series.map((s) => s.regime)).size > 1, [series]);
 
-  const seriesLabel = (s: CurveSeries) => {
-    const regPrefix = multiRegime && s.regime ? `[${regimeLabel(s.regime, aliases)}] ` : '';
-    return `${regPrefix}${armLabel(s.arm, aliases)}${s.display_suffix || ''}`;
-  };
+  const seriesLabel = useCallback(
+    (s: CurveSeries) => {
+      const regPrefix = multiRegime && s.regime ? `[${regimeLabel(s.regime, aliases)}] ` : '';
+      return `${regPrefix}${armLabel(s.arm, aliases)}${s.display_suffix || ''}`;
+    },
+    [multiRegime, aliases],
+  );
 
-  const filteredCharts = metrics.filter((m) => {
+  const filteredCharts = useMemo(() => {
     const q = chartSearch.trim().toLowerCase();
-    if (!q) return true;
-    return `${m.label} ${m.key} ${m.group}`.toLowerCase().includes(q);
-  });
+    if (!q) return metrics;
+    return metrics.filter((m) => `${m.label} ${m.key} ${m.group}`.toLowerCase().includes(q));
+  }, [metrics, chartSearch]);
 
   const groups = useMemo(() => {
     const map = new Map<string, MetricSpec[]>();
@@ -441,20 +917,71 @@ export function SwanCharts({
     });
   }, [filteredCharts, customOrders]);
 
-  const handleReorder = (groupId: string, currentKeys: string[], fromKey: string, toKey: string) => {
-    if (fromKey === toKey) return;
-    const list = [...currentKeys];
-    const fromIdx = list.indexOf(fromKey);
-    const toIdx = list.indexOf(toKey);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const [moved] = list.splice(fromIdx, 1);
-    list.splice(toIdx, 0, moved);
-    setCustomOrders((prev) => {
-      const next = { ...prev, [groupId]: list };
-      saveChartOrders(projectName, next);
-      return next;
-    });
-  };
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+  const draggingRef = useRef(dragging);
+  draggingRef.current = dragging;
+
+  const handleReorder = useCallback(
+    (groupId: string, currentKeys: string[], fromKey: string, toKey: string) => {
+      if (fromKey === toKey) return;
+      const list = [...currentKeys];
+      const fromIdx = list.indexOf(fromKey);
+      const toIdx = list.indexOf(toKey);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const [moved] = list.splice(fromIdx, 1);
+      list.splice(toIdx, 0, moved);
+      setCustomOrders((prev) => {
+        const next = { ...prev, [groupId]: list };
+        saveChartOrders(projectName, next);
+        return next;
+      });
+    },
+    [projectName],
+  );
+
+  const handleDragStart = useCallback((groupId: string, key: string, dt: DataTransfer) => {
+    setDragging({ groupId, key });
+    dt.effectAllowed = 'move';
+    dt.setData('text/plain', key);
+  }, []);
+
+  const handleDragOver = useCallback((groupId: string, key: string, e: React.DragEvent) => {
+    if (draggingRef.current?.groupId !== groupId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverKey((prev) => (prev === key ? prev : key));
+  }, []);
+
+  const handleDragLeave = useCallback((key: string) => {
+    setDragOverKey((prev) => (prev === key ? null : prev));
+  }, []);
+
+  const handleDrop = useCallback(
+    (groupId: string, key: string, e: React.DragEvent) => {
+      e.preventDefault();
+      const drag = draggingRef.current;
+      if (drag && drag.groupId === groupId) {
+        const grp = groupsRef.current.find((g) => g.id === groupId);
+        if (grp) {
+          handleReorder(
+            groupId,
+            grp.charts.map((c) => c.key),
+            drag.key,
+            key,
+          );
+        }
+      }
+      setDragging(null);
+      setDragOverKey(null);
+    },
+    [handleReorder],
+  );
+
+  const handleDragEnd = useCallback(() => {
+    setDragging(null);
+    setDragOverKey(null);
+  }, []);
 
   const resetGroupOrder = (groupId: string) => {
     setCustomOrders((prev) => {
@@ -477,7 +1004,7 @@ export function SwanCharts({
               <button
                 key={m}
                 type="button"
-                onClick={() => setScaleMode(m)}
+                onClick={() => handleScaleChange(m)}
                 className={cn(
                   'rounded px-2.5 py-0.5 font-mono transition cursor-pointer',
                   scaleMode === m
@@ -498,7 +1025,7 @@ export function SwanCharts({
               max={0.9}
               step={0.1}
               value={smoothing}
-              onChange={(e) => setSmoothing(parseFloat(e.target.value))}
+              onChange={(e) => handleSmoothingChange(parseFloat(e.target.value))}
               className="h-1.5 w-24 accent-[#111827] cursor-pointer"
             />
             <span className="w-7 text-right font-mono tabular-nums text-[#8C939D]">
@@ -534,7 +1061,7 @@ export function SwanCharts({
                 <div className="flex items-center justify-between">
                   <button
                     type="button"
-                    onClick={() => setCollapsed((p) => ({ ...p, [grp.id]: !p[grp.id] }))}
+                    onClick={() => toggleGroupCollapsed(grp.id)}
                     className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#374151] cursor-pointer"
                   >
                     {isOpen ? (
@@ -566,399 +1093,35 @@ export function SwanCharts({
                       chartColumns === 3 ? 'xl:grid-cols-3' : 'xl:grid-cols-2',
                     )}
                   >
-                    {grp.charts.map((ch) => {
-                      const isEval = ch.group.toLowerCase().includes('eval');
-                      const chartSmooth = isMetricSmoothed(ch);
-                      const chartRaw = !chartSmooth;
-                      const effSmooth = chartSmooth ? smoothing : 0;
-                      const { baselines, curveIds } = splitBaselineRefs(
-                        series,
-                        visibleIds,
-                        ch.key,
-                        colorMap,
-                        seriesLabel,
-                      );
-                      const plottedSeries = visibleSeries.filter((s) => curveIds.has(s.id));
-                      const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
-                      const stats = computeSeriesStats(
-                        series,
-                        curveIds,
-                        ch.key,
-                        colorMap,
-                        seriesLabel,
-                        effSmooth,
-                      );
-                      const lastStepBySeries = new Map<string, number>();
-                      for (const row of data) {
-                        for (const s of plottedSeries) {
-                          if (row[s.id] !== undefined) lastStepBySeries.set(s.id, row.step);
+                    {grp.charts.map((ch) => (
+                      <ChartCard
+                        key={ch.key}
+                        ch={ch}
+                        groupId={grp.id}
+                        series={series}
+                        visibleSeries={visibleSeries}
+                        visibleIds={visibleIds}
+                        hoveredId={hoveredId}
+                        colorMap={colorMap}
+                        seriesLabel={seriesLabel}
+                        smoothing={smoothing}
+                        logScale={logScale}
+                        flashedMap={flashedMap}
+                        isDragged={dragging?.groupId === grp.id && dragging?.key === ch.key}
+                        isDropTarget={
+                          dragging?.groupId === grp.id &&
+                          dragging?.key !== ch.key &&
+                          dragOverKey === ch.key
                         }
-                      }
-                      const baselineVals = baselines
-                        .map((b) => b.value)
-                        .filter((v) => !logScale || v > 0);
-                      const isDragged = dragging?.groupId === grp.id && dragging?.key === ch.key;
-                      const isDropTarget =
-                        dragging?.groupId === grp.id &&
-                        dragging?.key !== ch.key &&
-                        dragOverKey === ch.key;
-
-                      return (
-                        <div
-                          key={ch.key}
-                          role="button"
-                          tabIndex={0}
-                          draggable
-                          onDragStart={(e) => {
-                            setDragging({ groupId: grp.id, key: ch.key });
-                            e.dataTransfer.effectAllowed = 'move';
-                            e.dataTransfer.setData('text/plain', ch.key);
-                          }}
-                          onDragOver={(e) => {
-                            if (dragging?.groupId !== grp.id) return;
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = 'move';
-                            if (dragOverKey !== ch.key) setDragOverKey(ch.key);
-                          }}
-                          onDragLeave={() => {
-                            if (dragOverKey === ch.key) setDragOverKey(null);
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            if (dragging && dragging.groupId === grp.id) {
-                              handleReorder(
-                                grp.id,
-                                grp.charts.map((c) => c.key),
-                                dragging.key,
-                                ch.key,
-                              );
-                            }
-                            setDragging(null);
-                            setDragOverKey(null);
-                          }}
-                          onDragEnd={() => {
-                            setDragging(null);
-                            setDragOverKey(null);
-                          }}
-                          onClick={() => setExpandedChartKey(ch.key)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') setExpandedChartKey(ch.key);
-                          }}
-                          className={cn(
-                            'group relative rounded-[8px] border bg-white px-3 pt-2.5 pb-1.5 transition-colors duration-150 cursor-pointer',
-                            isDropTarget
-                              ? 'border-[#1C74DD] ring-1 ring-[#1C74DD]/30 bg-accent-tint/15'
-                              : 'border-[#EBEEF2] hover:border-[#CBD5E1]',
-                            isDragged && 'opacity-45 scale-[0.98]',
-                          )}
-                        >
-                          {/* Editorial Card Header: Left metric name + drag handle, Right compact last + delta */}
-                          <div className="mb-1 flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0 text-[12.5px] leading-snug">
-                              <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-[#CBD5E1] opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
-                              <span className="truncate">{renderSplitTitle(ch)}</span>
-                              {smoothing > 0.01 && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleChartSmooth(ch);
-                                  }}
-                                  title={chartRaw ? '当前原始值 · 点击启用平滑并写入配置' : '当前平滑 · 点击切为原始值并写入配置'}
-                                  className={cn(
-                                    'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-mono transition-opacity cursor-pointer',
-                                    chartRaw
-                                      ? 'bg-[#F3F4F6] text-[#374151] opacity-100'
-                                      : 'text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#374151] opacity-0 group-hover:opacity-100',
-                                  )}
-                                >
-                                  {chartRaw ? 'raw' : 'smooth'}
-                                </button>
-                              )}
-                            </div>
-
-                            {(() => {
-                              const shownStats = stats.slice(0, 4);
-                              const hasDeltaCol = shownStats.some((st) => st.delta != null);
-                              return (
-                                <div
-                                  className={cn(
-                                    'shrink-0 grid items-center gap-x-2 gap-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight',
-                                    hasDeltaCol ? 'grid-cols-[auto_auto]' : 'grid-cols-1',
-                                  )}
-                                >
-                                  {shownStats.map((st) => {
-                                    const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
-                                    const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
-                                    const deltaTitle = st.smoothed
-                                      ? '平滑后较上一步变化'
-                                      : '较上一步变化';
-                                    return (
-                                      <Fragment key={st.id}>
-                                        <span
-                                          key={flashTs ? `f-${flashTs}` : 'static'}
-                                          className={cn(
-                                            'inline-flex items-center justify-end gap-1.5 rounded px-1 -mx-1',
-                                            flashTs && 'animate-metric-flash',
-                                          )}
-                                        >
-                                          <span
-                                            className="h-1.5 w-1.5 rounded-full shrink-0"
-                                            style={{ backgroundColor: st.color }}
-                                          />
-                                          <span className="font-semibold text-[#111827]">
-                                            {fmtNum(st.last, ch.unit)}
-                                          </span>
-                                        </span>
-                                        {hasDeltaCol && (
-                                          <span
-                                            title={d ? deltaTitle : undefined}
-                                            className="inline-flex items-center justify-end gap-0.5 text-[10px] text-[#8C939D]"
-                                          >
-                                            {d && d.dir !== 'flat' ? (
-                                              <>
-                                                <span className="text-[8.5px] leading-none">
-                                                  {d.dir === 'up' ? '▲' : '▼'}
-                                                </span>
-                                                <span>{d.text}</span>
-                                              </>
-                                            ) : (
-                                              <span className="text-[#CBD5E1]">—</span>
-                                            )}
-                                          </span>
-                                        )}
-                                      </Fragment>
-                                    );
-                                  })}
-                                </div>
-                              );
-                            })()}
-                          </div>
-
-                          {/* Subtle expand hint on hover */}
-                          <span
-                            className="pointer-events-none absolute right-2 bottom-1.5 opacity-0 group-hover:opacity-100 transition-opacity text-[#9CA3AF]"
-                            title="点击放大查看"
-                          >
-                            <Maximize2 className="h-3 w-3" />
-                          </span>
-
-                          <div className="relative h-[156px] w-full">
-                            {data.length === 0 ? (
-                              <div className="flex h-full items-center justify-center text-[12px] text-[#9CA3AF]">
-                                {logScale ? '无正值数据 (log)' : '—'}
-                              </div>
-                            ) : (
-                              <ResponsiveContainer width="100%" height="100%">
-                                <LineChart
-                                  data={data}
-                                  margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
-                                  onMouseMove={(state) => {
-                                    const payload = state?.activePayload as
-                                      | { dataKey?: string; value?: number }[]
-                                      | undefined;
-                                    const step = state?.activeLabel;
-                                    if (!payload || payload.length === 0 || step == null) return;
-                                    const values: Record<string, number> = {};
-                                    for (const item of payload) {
-                                      if (
-                                        item.dataKey != null &&
-                                        !String(item.dataKey).startsWith('raw__') &&
-                                        typeof item.value === 'number'
-                                      ) {
-                                        values[String(item.dataKey)] = item.value;
-                                      }
-                                    }
-                                    onHoverReadout({
-                                      step: Number(step),
-                                      metricLabel: ch.label,
-                                      unit: ch.unit,
-                                      values,
-                                    });
-                                  }}
-                                  onMouseLeave={() => onHoverReadout(null)}
-                                >
-                                  <CartesianGrid vertical={false} stroke="#F2F4F7" />
-                                  <XAxis
-                                    dataKey="step"
-                                    height={18}
-                                    tick={{ fontSize: 10.5, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' }}
-                                    tickLine={false}
-                                    axisLine={false}
-                                  />
-                                  <YAxis
-                                    scale={logScale ? 'log' : 'auto'}
-                                    domain={computeYDomain(
-                                      data,
-                                      plottedSeries.map((s) => s.id),
-                                      logScale,
-                                      ch.unit,
-                                      baselineVals,
-                                    )}
-                                    tickCount={4}
-                                    width={44}
-                                    tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
-                                    tick={{ fontSize: 10.5, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' }}
-                                    tickLine={false}
-                                    axisLine={false}
-                                  />
-                                  <Tooltip
-                                    cursor={{ stroke: '#9CA3AF', strokeWidth: 1, strokeDasharray: '3 3' }}
-                                    content={({ active, payload, label }) => {
-                                      if (!active || !payload || payload.length === 0) return null;
-                                      const items = payload.filter(
-                                        (item) =>
-                                          item.dataKey != null &&
-                                          !String(item.dataKey).startsWith('raw__') &&
-                                          typeof item.value === 'number',
-                                      );
-                                      if (items.length === 0) return null;
-                                      return (
-                                        <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-2.5 py-1.5 shadow-sm font-mono text-[11px] tabular-nums">
-                                          <div className="mb-1 text-[#6B7280]">step {label}</div>
-                                          <div className="space-y-0.5">
-                                            {items.map((item) => (
-                                              <div
-                                                key={String(item.dataKey)}
-                                                className="flex items-center justify-between gap-3 leading-4"
-                                              >
-                                                <span className="flex items-center gap-1.5 text-[#4B5563]">
-                                                  <span
-                                                    className="h-1.5 w-1.5 rounded-full shrink-0"
-                                                    style={{ backgroundColor: item.color || '#528d59' }}
-                                                  />
-                                                  <span className="max-w-[140px] truncate">{item.name}</span>
-                                                </span>
-                                                <span className="font-semibold text-[#111827]">
-                                                  {fmtNum(Number(item.value), ch.unit)}
-                                                </span>
-                                              </div>
-                                            ))}
-                                            {baselines.map((b) => (
-                                              <div
-                                                key={`tip-b-${b.id}`}
-                                                className="flex items-center justify-between gap-3 border-t border-[#F0F2F5] pt-0.5 leading-4 text-[#6B7280]"
-                                              >
-                                                <span className="flex items-center gap-1.5">
-                                                  <span
-                                                    className="inline-block w-2 border-t border-dashed shrink-0"
-                                                    style={{ borderColor: b.color }}
-                                                  />
-                                                  <span className="max-w-[140px] truncate">{b.shortLabel}</span>
-                                                </span>
-                                                <span>{fmtNum(b.value, ch.unit)}</span>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        </div>
-                                      );
-                                    }}
-                                  />
-                                  {baselines
-                                    .filter((b) => !logScale || b.value > 0)
-                                    .map((b) => (
-                                      <ReferenceLine
-                                        key={`ref-${b.id}`}
-                                        y={b.value}
-                                        stroke={b.color}
-                                        strokeDasharray="4 4"
-                                        strokeWidth={1.35}
-                                        strokeOpacity={0.8}
-                                        label={{
-                                          value: `${b.shortLabel} ${fmtNum(b.value, ch.unit)}`,
-                                          position: 'insideTopRight',
-                                          fill: b.color,
-                                          fontSize: 10,
-                                          fontFamily: 'ui-monospace, monospace',
-                                        }}
-                                      />
-                                    ))}
-                                  {effSmooth > 0.01 &&
-                                    plottedSeries.map((s) => (
-                                      <Line
-                                        key={`raw__${s.id}`}
-                                        type="monotone"
-                                        dataKey={`raw__${s.id}`}
-                                        stroke={colorMap.get(s.id)}
-                                        strokeWidth={1}
-                                        strokeOpacity={hoveredId && hoveredId !== s.id ? 0.05 : 0.16}
-                                        dot={false}
-                                        activeDot={false}
-                                        connectNulls
-                                        isAnimationActive={true}
-                                        animationDuration={320}
-                                        animationEasing="ease-out"
-                                      />
-                                    ))}
-                                  {plottedSeries.map((s) => {
-                                    const dimmed = hoveredId !== null && hoveredId !== s.id;
-                                    const focused = hoveredId === s.id;
-                                    const endStep = lastStepBySeries.get(s.id);
-                                    const col = colorMap.get(s.id) || '#528d59';
-                                    const flashTs = flashedMap.get(`${ch.key}::${s.id}`);
-                                    return (
-                                      <Line
-                                        key={s.id}
-                                        type="monotone"
-                                        dataKey={s.id}
-                                        name={seriesLabel(s)}
-                                        stroke={col}
-                                        strokeWidth={focused ? 2.6 : 1.65}
-                                        strokeOpacity={dimmed ? 0.16 : 1}
-                                        dot={(dotProps: { cx?: number; cy?: number; payload?: { step?: number } }) => {
-                                          if (dotProps.cx == null || dotProps.cy == null) return <g key="empty" />;
-                                          const isLast = dotProps.payload?.step === endStep;
-                                          if (isLast) {
-                                            return (
-                                              <g key={`end-${s.id}-${flashTs || 0}`}>
-                                                {flashTs && (
-                                                  <circle
-                                                    cx={dotProps.cx}
-                                                    cy={dotProps.cy}
-                                                    r={4}
-                                                    fill={col}
-                                                    className="animate-live-ripple"
-                                                  />
-                                                )}
-                                                <circle
-                                                  cx={dotProps.cx}
-                                                  cy={dotProps.cy}
-                                                  r={3.2}
-                                                  fill={col}
-                                                  stroke="#ffffff"
-                                                  strokeWidth={1.2}
-                                                />
-                                              </g>
-                                            );
-                                          }
-                                          if (isEval) {
-                                            return (
-                                              <circle
-                                                key={`ev-${s.id}-${dotProps.payload?.step}`}
-                                                cx={dotProps.cx}
-                                                cy={dotProps.cy}
-                                                r={2.5}
-                                                fill={col}
-                                              />
-                                            );
-                                          }
-                                          return <g key={`none-${dotProps.payload?.step}`} />;
-                                        }}
-                                        activeDot={{ r: 4 }}
-                                        connectNulls
-                                        isAnimationActive={true}
-                                        animationDuration={320}
-                                        animationEasing="ease-out"
-                                      />
-                                    );
-                                  })}
-                                </LineChart>
-                              </ResponsiveContainer>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
+                        onToggleSmooth={toggleChartSmooth}
+                        onExpand={setExpandedChartKey}
+                        onDragStart={handleDragStart}
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDrop}
+                        onDragEnd={handleDragEnd}
+                      />
+                    ))}
                   </div>
                 )}
               </section>
@@ -1051,7 +1214,7 @@ export function SwanCharts({
                       <button
                         key={m}
                         type="button"
-                        onClick={() => setScaleMode(m)}
+                        onClick={() => handleScaleChange(m)}
                         className={cn(
                           'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
                           scaleMode === m ? 'bg-[#111827] text-white' : 'text-[#6B7280] hover:text-[#111827]',
@@ -1244,9 +1407,7 @@ export function SwanCharts({
                               dot={false}
                               activeDot={false}
                               connectNulls
-                              isAnimationActive={true}
-                              animationDuration={320}
-                              animationEasing="ease-out"
+                              isAnimationActive={false}
                             />
                           ))}
                         {plottedSeries.map((s) => {
@@ -1292,7 +1453,7 @@ export function SwanCharts({
                               activeDot={{ r: 4, stroke: '#ffffff', strokeWidth: 1.2 }}
                               connectNulls
                               isAnimationActive={true}
-                              animationDuration={320}
+                              animationDuration={220}
                               animationEasing="ease-out"
                             />
                           );
@@ -1308,4 +1469,4 @@ export function SwanCharts({
       </AnimatePresence>
     </div>
   );
-}
+});
