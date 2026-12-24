@@ -189,6 +189,20 @@ function formatShortCheckedAt(checkedAt?: string): string {
   return checkedAt.replace(/^\d{4}-/, '');
 }
 
+function shortGpuName(rawName?: string | null, fallback?: string | null): string {
+  const fb = fallback && fallback.toLowerCase() !== 'auto' ? fallback : 'GPU';
+  if (!rawName || !rawName.trim()) return fb;
+  const cleaned = rawName
+    .trim()
+    .replace(/^(?:NVIDIA|AMD)\s+/i, '')
+    .replace(/^GeForce\s+/i, '')
+    .replace(/^Tesla\s+/i, '')
+    .replace(/[- ](?:SXM\d*|PCIE|NVL|HBM\d*)(?:[- ]\d+GB)?.*$/i, '')
+    .replace(/[- ]\d+GB.*$/i, '')
+    .trim();
+  return cleaned || fb;
+}
+
 export function GpuPopover({
   gpu,
   aliases,
@@ -240,11 +254,12 @@ export function GpuPopover({
     memPoints.push({ ts: formatShortCheckedAt(gpu.checked_at), epoch: nowSec, pct: memPct });
   }
 
+  const liveShort = shortGpuName(gpus[0]?.name || d?.gpu_name, gpu.label);
   const pillLabel = isMultiGpu
-    ? `${gpus.length}×${gpu.label || 'GPU'} avg ${utilPct ?? '—'}%`
+    ? `${gpus.length}×${liveShort} avg ${utilPct ?? '—'}%`
     : d
-      ? `${gpu.label || 'GPU'} ${utilPct ?? '—'}%`
-      : gpu.label || 'GPU';
+      ? `${liveShort} ${utilPct ?? '—'}%`
+      : liveShort;
 
   const headerName = isMultiGpu
     ? `${gpus.length}× ${gpus[0]?.name || d?.gpu_name || gpu.label}`

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -12,6 +13,19 @@ from typing import Any
 
 from labtree.models import GpuProbeConfig
 from labtree.store import now_bj_iso
+
+
+def _short_gpu_label(raw_name: str | None, fallback: str) -> str:
+    """Derive compact pill label ('L40S', 'A100', 'H800', 'RTX 4090') from live nvidia-smi gpu_name."""
+    if not raw_name or not str(raw_name).strip():
+        return fallback if (fallback and fallback.lower() != "auto") else "GPU"
+    s = str(raw_name).strip()
+    s = re.sub(r"^(?:NVIDIA|AMD)\s+", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"^GeForce\s+", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"^Tesla\s+", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[- ](?:SXM\d*|PCIE|PCIe|NVL|HBM\d*)(?:[- ]\d+GB)?.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[- ]\d+GB.*$", "", s, flags=re.IGNORECASE).strip()
+    return s or (fallback if (fallback and fallback.lower() != "auto") else "GPU")
 
 
 class GpuProbeRunner:
@@ -292,10 +306,18 @@ class GpuProbeRunner:
                             if has_active_workers and (now - self._last_periodic_sync_at) >= interval_s:
                                 mins = max(1, round(interval_s / 60))
                                 self._maybe_trigger_auto_sync(cfg, f"训练期定时 ({mins}m)", cooldown_override=30.0)
+                live_gpu_name = None
+                if isinstance(parsed, dict):
+                    raw_gpus_l = parsed.get("gpus") if isinstance(parsed.get("gpus"), list) else None
+                    if raw_gpus_l and isinstance(raw_gpus_l[0], dict):
+                        live_gpu_name = raw_gpus_l[0].get("name")
+                    if not live_gpu_name:
+                        live_gpu_name = parsed.get("gpu_name")
+                resolved_label = _short_gpu_label(live_gpu_name, cfg.label)
                 res = {
                     "configured": True,
                     "ok": True,
-                    "label": cfg.label,
+                    "label": resolved_label,
                     "checked_at": checked_at,
                     "data": parsed,
                     "history": list(self._history),
