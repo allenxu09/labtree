@@ -5,29 +5,57 @@
         "additionalProperties": false,
         "properties": {
           "seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 3600,
-            "exclusiveMinimum": 0,
-            "title": "Seconds",
-            "type": "integer"
+            "title": "Seconds"
           },
           "parallel": {
+            "anyOf": [
+              {
+                "maximum": 64,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 2,
-            "maximum": 64,
-            "minimum": 1,
-            "title": "Parallel",
-            "type": "integer"
+            "title": "Parallel"
           },
           "runs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 20,
-            "minimum": 0,
-            "title": "Runs",
-            "type": "integer"
+            "title": "Runs"
           },
           "turns": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 30,
-            "minimum": 0,
-            "title": "Turns",
-            "type": "integer"
+            "title": "Turns"
           },
           "task_seconds": {
             "default": 900,
@@ -373,29 +401,57 @@
         "additionalProperties": false,
         "properties": {
           "seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 3600,
-            "exclusiveMinimum": 0,
-            "title": "Seconds",
-            "type": "integer"
+            "title": "Seconds"
           },
           "parallel": {
+            "anyOf": [
+              {
+                "maximum": 64,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 2,
-            "maximum": 64,
-            "minimum": 1,
-            "title": "Parallel",
-            "type": "integer"
+            "title": "Parallel"
           },
           "runs": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 20,
-            "minimum": 0,
-            "title": "Runs",
-            "type": "integer"
+            "title": "Runs"
           },
           "turns": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 30,
-            "minimum": 0,
-            "title": "Turns",
-            "type": "integer"
+            "title": "Turns"
           },
           "task_seconds": {
             "default": 900,

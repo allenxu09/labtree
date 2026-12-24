@@ -45,7 +45,7 @@ export function rejectionReason(body: JournalEvent['body']) {
   if (raw.startsWith('Use a new node and existing parents')) return '分叉未创建。新节点 ID 必须唯一，父节点和贡献来源必须是已有节点，不能用提案 ID。';
   if (raw.startsWith('Unknown node')) return '目标节点不存在' + where + '，本条操作未执行。';
   if (raw.startsWith('Choose an authorized provider')) return '所选模型工具未获本次探索授权。';
-  if (raw.startsWith('Run or turn budget exhausted')) return '实验或模型调用额度已用完。';
+  if (raw.startsWith('Run or turn budget exhausted')) return '实验或 Agent 任务额度已用完。';
   if (field && raw.includes('validation error')) return '字段格式有误 · ' + field;
   return raw || '操作未执行，请查看原始记录。';
 }

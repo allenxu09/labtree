@@ -12,8 +12,16 @@ from labtree.autonomy.storage import authorize, database, tasks
 from tests import test_autonomy as existing
 
 CLI = r"""
-import json, sys, pathlib, uuid
+import json, sys, pathlib, uuid, os
 name=pathlib.Path(sys.argv[0]).name
+profile=pathlib.Path(os.environ['LABTREE_HOME'])/'runtimes'/name
+key={'codex':'CODEX_HOME','claude':'CLAUDE_CONFIG_DIR','agy':'HOME'}[name]
+assert pathlib.Path(os.environ[key]) == profile
+assert 'CODEX_THREAD_ID' not in os.environ
+if name=='codex':
+    assert os.environ['CODEX_SQLITE_HOME']==str(profile)
+    assert (profile/'auth.json').read_text()=='test-login'
+    assert 'personal' not in (profile/'config.toml').read_text()
 flag={'codex':'resume','claude':'--resume','agy':'--conversation'}[name]
 session=sys.argv[sys.argv.index(flag)+1] if flag in sys.argv else None
 text=sys.argv[-1] if name=='agy' else sys.stdin.read()
@@ -47,7 +55,9 @@ else:
 """
 
 RPC = r"""
-import sys,json
+import sys,json,os,pathlib
+assert pathlib.Path(os.environ['CODEX_HOME'])==pathlib.Path(os.environ['LABTREE_HOME'])/'runtimes'/'codex'
+assert os.environ['CODEX_SQLITE_HOME']==os.environ['CODEX_HOME']
 if '--help' in sys.argv:
     print('--listen')
     sys.exit()
@@ -89,6 +99,16 @@ class SessionTest(unittest.TestCase):
 
     def setUp(self):
         existing.AutonomyTest.setUp(self)
+        personal = self.root / "personal"
+        personal.mkdir()
+        (personal / "auth.json").write_text("test-login")
+        (personal / "config.toml").write_text('model="example"\nnotify=["personal"]\n')
+        env = patch.dict(
+            os.environ, CODEX_HOME=str(personal), CLAUDE_CONFIG_DIR=str(personal),
+            CODEX_SQLITE_HOME=str(personal), CODEX_THREAD_ID="desktop",
+        )
+        env.start()
+        self.addCleanup(env.stop)
         self.providers = ["codex", "claude", "agy"]
         authorize(self.store, Access(providers=self.providers))
         for provider in self.providers:
@@ -129,6 +149,29 @@ class SessionTest(unittest.TestCase):
                 changed = self.ask("third")
                 self.assertNotEqual(second["session"], changed["session"])
                 self.assertIn("mission", changed["context"])
+
+    def test_old_profile_rebuilds_without_resuming_a_personal_thread(self):
+        self.start(providers=["codex"])
+        first = self.ask("initial")
+        with database(self.store) as db:
+            db.execute("UPDATE journal SET body=json_set(body,'$.signature','legacy') WHERE kind='provider'")
+        second = self.ask("continue after migration")
+        self.assertNotEqual(first["session"], second["session"])
+        self.assertIn("initial", second["context"])
+        self.assertEqual(os.environ["CODEX_THREAD_ID"], "desktop")
+
+    def test_unlimited_round_still_has_task_timeouts_and_zero_blocks_experiments(self):
+        self.start(providers=["codex"], limits={"turns": 0, "runs": 0})
+        with self.assertRaisesRegex(ValueError, "budget exhausted"):
+            self.send("lead", intent="execute", text="zero")
+        self.send("change", reason="leave room for ideas", limits={"turns": None, "seconds": None, "parallel": None})
+        job = self.ask("plan")
+        remaining = json.loads(job["context"].splitlines()[-1])["limits_remaining"]
+        self.assertEqual(remaining, {"turns": None, "runs": 0})
+        self.assertAlmostEqual(job["deadline"] - job["started"], 900, places=1)
+        self.send("sample", count=3, instruction="ideas")
+        self.assertEqual(len(self.advance()), 3)
+        self.assertEqual(self.state()["usage"]["round_tasks"], {"turns": 4, "runs": 0})
 
     def test_missing_session_rebuilds_but_started_turn_is_not_retried(self):
         self.start(providers=["codex"])
@@ -260,6 +303,7 @@ class SessionTest(unittest.TestCase):
         first, second = self.jobs()[-2:]
         self.assertNotEqual(active["session"], first["session"])
         self.assertTrue(first["session"])
+        self.assertEqual(self.state()["usage"]["round_tasks"], {"turns": 1, "runs": 0})
         self.assertEqual(first["session"], second["session"])
         self.assertEqual(self.state()["mission"]["state"], "completed")
 

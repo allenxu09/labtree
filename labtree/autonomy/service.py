@@ -7,7 +7,7 @@ import time
 
 from . import budget
 from . import schema as s
-from .evidence import attach, evaluator_version, score
+from .evidence import allocated_count, attach, evaluator_version, score
 from .resources import release
 from .storage import (
     access_for,
@@ -107,15 +107,6 @@ def project_idea(db, ident):
         raise ValueError("Expected an idea from this project")
 
 
-def allocated_count(db, mid, is_run):
-    return db.execute(
-        "SELECT count(*) FROM tasks WHERE mission=? AND (kind='run')=? "
-        "AND created>=coalesce((SELECT max(created) FROM journal WHERE mission=? AND kind='round'),0) "
-        "AND (state!='cancelled' OR started IS NOT NULL)",
-        (mid, is_run, mid),
-    ).fetchone()[0]
-
-
 def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=False):
     m, spec = mission(db, mid)
     allowed = ("active", "waiting") if lead else ("active",)
@@ -127,7 +118,7 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
         allowed = ("completed","discussion")
     if m["state"] not in allowed or spec.mode == "manual":
         raise ValueError("Activate assisted or autonomous mode before dispatch")
-    if not follow_up and time.time() >= m["round_started"] + spec.limits.seconds:
+    if not follow_up and time.time() >= spec.limits.deadline(m["round_started"]):
         raise ValueError("Mission deadline passed")
     access = access_for(store)
     kind = "lead" if lead else cmd.kind
@@ -200,7 +191,8 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
                 raise ValueError("Can only resume a completed session in the same context")
     is_run = kind == "run"
     allocated = allocated_count(db, mid, is_run)
-    if not follow_up and allocated >= (spec.limits.runs if is_run else spec.limits.turns):
+    cap = spec.limits.runs if is_run else spec.limits.turns
+    if not follow_up and cap is not None and allocated >= cap:
         raise ValueError("Run or turn budget exhausted")
     ident = key(kind)
     db.execute(
@@ -223,7 +215,7 @@ def sample(store, db, mid, cmd, source):
         raise ValueError("Select permitted sampling providers")
     if len(cmd.perspectives) > cmd.count:
         raise ValueError("Increase sample count to cover all requested perspectives")
-    if allocated_count(db, mid, False) + cmd.count > spec.limits.turns:
+    if spec.limits.turns is not None and allocated_count(db, mid, False) + cmd.count > spec.limits.turns:
         raise ValueError("Not enough remaining agent turns for this batch")
     # A lead may submit multiple actions. Never leave half a batch on validation failure.
     members = []
@@ -499,7 +491,7 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         if "limits" in delta:
             for is_run, cap in ((True, updated.limits.runs), (False, updated.limits.turns)):
                 used = allocated_count(db, mid, is_run)
-                if used > cap:
+                if cap is not None and used > cap:
                     raise ValueError(
                         f"{used} matching tasks already allocated. Cancel waiting work before reducing the cap."
                     )

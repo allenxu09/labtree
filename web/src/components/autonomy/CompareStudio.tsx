@@ -592,7 +592,7 @@ export function CompareStudio({
                     min={0}
                     value={budgetRunsOverride}
                     onChange={(e) => setBudgetRunsOverride(e.target.value)}
-                    placeholder={String(snapshot?.mission.spec.limits.runs ?? 20)}
+                    placeholder={String(snapshot?.mission.spec.limits.runs ?? '不限')}
                     className="h-8 w-20 rounded-md border border-line px-2 font-mono text-ink"
                   />
                 </label>

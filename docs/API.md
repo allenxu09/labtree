@@ -134,13 +134,24 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 
 ## 5　预算、独立采样与模型交接
 
+工作台用分钟填写本轮时长，API 的 `seconds` 仍按秒计。以下四项可分别传 `null` 表示本轮不设该项上限。省略时，新建目标采用默认值，局部修改保留现值。
+
+| 字段 | 计数方式 |
+| --- | --- |
+| `seconds` | 本轮总时长。不限时返回 `deadline: null`，每项任务仍受 `task_seconds` 约束 |
+| `parallel` | 同时占用的任务槽，Lead、子 Agent、实验共用。引擎每个目标最多 64 个 |
+| `turns` | 每派发一个 Lead 或子 Agent 任务计一个。一个任务可发起多次模型请求 |
+| `runs` | 每次实验命令计一次，包括重新派发的重试。一个命令可在内部执行多折验证 |
+
+`turns` 和 `runs` 设为 0 会禁止相应任务。简报从 `usage.round_tasks` 读取本轮已分配的 `turns` 和 `runs`，排除启动前取消的任务及轮后只读追问。预算是上限，Lead 可以在证据充分时提前结束。
+
 **预算预览**。调用 `POST /budget/preview`，请求体示例如下。可选的 `mission` 传已有任务 ID，此时仅调整提及的字段。预览不会写入或调度。
 
 ```json
 {"text":"跑 8 小时，最多 2 张 A100，并发 4 个 Agent，单次 20 分钟，12 次实验，16 GPU-hours"}
 ```
 
-返回 `limits` 全量值、`changes` 提取出的字段、`deadline` 时间戳、`strict_cost`、未匹配文本 `unparsed` 和问题列表 `warnings`。展示完整有效预算和未匹配内容。解析相对日期采用控制机本地时间。存在冲突、模糊范围或条件式限制时，写入会被拒绝。时长为自任务创建起的总量，“追加两小时”在已有时长上加两小时。定性偏好写入 strategy。
+返回 `limits` 全量值、`changes` 提取出的字段、`deadline` 时间戳、`strict_cost`、未匹配文本 `unparsed` 和问题列表 `warnings`。展示完整有效预算和未匹配内容。解析相对日期采用控制机本地时间。存在冲突、模糊范围或条件式限制时，写入会被拒绝。时长从本轮开始计算。“追加两小时”需要已有的有限时长。定性偏好写入 strategy。
 
 创建时可提供 `budget_text`，其中识别到的值覆盖 limits 的对应字段。已有任务可提交下列任一种动作，每行单独发。调高或调低额度仍受操作员许可、已分配任务和资源占用约束。严格费用限制与启用模型 CLI 不兼容。
 
@@ -184,7 +195,7 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 - `POST /missions/{mid}/start` 重新检查引用和本地授权，激活草稿并开始预算计时。此时 created 变为预算起点，初始保存时间在 draft 事件中。再次请求 active 或 waiting 任务仅确保调度器在线，不重置预算。manual 模式不启动调度器。调度器属于项目，启动时也可领取其他已激活任务。暂停的任务使用 resume。
 - CLI 对应 `labtree explore "目标" --draft` 和 `labtree autonomy start MID`。scope 可在 explore 的 --options 中提供。
 
-**Lead 对话**沿用动作端点。常规消息需要 active 或 waiting 的辅助或自主任务，且至少有一个已获授权的 Provider。允许离线排队，发送本身不启动 worker。多个问题按序处理。意图 discuss 只讨论，suggest 只提建议。两者均不采纳模型返回的执行动作。execute 可以在当前权限和预算内编排，项目级阻塞决策未解决前不能执行。三种意图都会消耗模型调用预算。
+**Lead 对话**沿用动作端点。常规消息需要 active 或 waiting 的辅助或自主任务，且至少有一个已获授权的 Provider。允许离线排队，发送本身不启动 worker。多个问题按序处理。意图 discuss 只讨论，suggest 只提建议。两者均不采纳模型返回的执行动作。execute 可以在当前权限和预算内编排，项目级阻塞决策未解决前不能执行。三种意图都会占用一个 Agent 任务。
 
 ```json
 {"op":"lead","intent":"discuss","text":"这次提升可能来自数据泄漏吗？","targets":["baseline","score-ID"]}
@@ -205,6 +216,10 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 ```
 
 ### 会话与 token
+
+LabTree 将 CLI 历史放在 `$LABTREE_HOME/runtimes/` 下。Codex 使用独立的 `CODEX_HOME` 和 SQLite 目录，首次启动只导入模型、推理和服务商相关配置。Claude Code 使用独立的 `CLAUDE_CONFIG_DIR`。若个人目录存在单独的 Codex `auth.json` 或 Claude `.credentials.json`，工作台通过文件链接复用登录。agy 使用独立的 `HOME`，可能需要单独登录。已有个人会话不迁移、不删除。首次切换后从目标记录重建上下文，随后在工作台内续接。
+
+在启用项目的目录，用与服务相同的 `LABTREE_HOME` 运行 `labtree autonomy login agy --status` 检查登录，去掉 `--status` 进行授权。也支持 `codex` 和 `claude`。命令只交给对应 CLI 处理登录，不向模型发送任务。
 
 - 每个目标分别保留执行 Lead 和只读讨论会话，编辑任务按分支续接。独立采样和评审每次重新开始。切换模型、权限、工作版本或工具时，从当前目标的公开证据重建。跨工具交接不传原生会话。
 - 首轮发送完整的必要上下文，后续从上轮**输入快照**的序号追加新事件，包含推理期间到达的结果。并行任务完成后最多合并等待两秒。只在确认找不到原生会话且尚未推理时允许只读任务重建一次，编辑任务不自动重放。

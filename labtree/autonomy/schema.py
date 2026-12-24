@@ -54,16 +54,22 @@ class Access(Model):
         return self
 
 
+MAX_PARALLEL = 64
+
+
 class Budget(Model):
-    seconds: int = Field(default=3600, gt=0)
-    parallel: int = Field(default=2, ge=1, le=64)
-    runs: int = Field(default=20, ge=0)
-    turns: int = Field(default=30, ge=0)
+    seconds: int | None = Field(default=3600, gt=0)
+    parallel: int | None = Field(default=2, ge=1, le=MAX_PARALLEL)
+    runs: int | None = Field(default=20, ge=0)
+    turns: int | None = Field(default=30, ge=0)
     task_seconds: int = Field(default=900, gt=0)
     gpus: int = Field(default=0, ge=0)
     gpu_hours: float | None = Field(default=None, gt=0)
     # Runtime providers cannot guarantee an upper bound for a single paid call.
     cost_usd: float | None = Field(default=None, ge=0)
+
+    def deadline(self, started):
+        return started + self.seconds if self.seconds is not None else float("inf")
 
 
 class BudgetPreview(Model):

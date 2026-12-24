@@ -10,6 +10,7 @@ from functools import lru_cache
 
 import tiktoken
 
+from . import profiles
 from .storage import encode, find
 
 # This is a budget for the envelope we send, not the native model's context window.
@@ -67,6 +68,7 @@ def select(
         encode(
             [
                 provider,
+                str(profiles.directory(provider)),
                 model,
                 effort,
                 transport,
@@ -89,12 +91,16 @@ def select(
     def new(reason=""):
         return Session(lane, signature, cursor, ident, reason=reason)
 
-    if req.resume:
+    if req.resume and not lane:
         previous = find(db, "tasks", req.resume)
-        if not lane:
-            return Session(
-                "", signature, cursor, ident, req.resume, previous["session"]
-            )
+        meta = db.execute(
+            "SELECT json_extract(body,'$.signature') FROM journal WHERE mission=? AND kind='provider' "
+            "AND json_extract(body,'$.task')=? ORDER BY seq DESC LIMIT 1",
+            (mid, req.resume),
+        ).fetchone()
+        if not meta or meta[0] != signature:
+            return new("configuration")
+        return Session("", signature, cursor, ident, req.resume, previous["session"])
     if not lane:
         return new()
     old = db.execute(

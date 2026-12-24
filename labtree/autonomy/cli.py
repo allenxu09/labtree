@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from functools import wraps
 from pathlib import Path
@@ -11,7 +12,7 @@ import click
 
 from labtree.store import LabTreeStore, find_repo_root
 
-from . import agents, evidence, insights, resources, scheduler, service
+from . import agents, evidence, insights, profiles, resources, scheduler, service
 from .schema import Access, BudgetPreview, Control, Message, Start, parse_command
 from .storage import access_for, authorize, database, find, operator, rows
 
@@ -52,6 +53,24 @@ def enable(store, policy):
     access = Access.model_validate_json(policy.read_text()) if policy else Access()
     authorize(store, access)
     return f"Enabled {store.root}. No jobs started."
+
+
+@group.command("login")
+@click.argument("provider", type=click.Choice(["codex", "claude", "agy"]))
+@click.option("--status", is_flag=True, help="Only check the isolated login.")
+@command
+def login(store, provider, status):
+    """Sign into the LabTree CLI profile without opening a model session."""
+    if provider not in access_for(store).providers:
+        raise ValueError("Choose an authorized provider")
+    args = {
+        "codex": ["codex", "login", "status"] if status else ["codex", "login"],
+        "claude": ["claude", "auth", "status" if status else "login"],
+        "agy": ["agy", "login", "--status"] if status else ["agy", "login"],
+    }
+    result = subprocess.run(args[provider], env=profiles.environment(provider), check=False)
+    if result.returncode:
+        raise click.ClickException(f"Check the LabTree login with labtree autonomy login {provider}")
 
 
 @group.command("token")

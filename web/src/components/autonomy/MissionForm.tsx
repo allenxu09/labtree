@@ -1,8 +1,8 @@
 import type { AutonomyClient } from '../../autonomy/client';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Harness, ModelControls } from './ModelControls';
-import type { Subagent, Effort, AutonomyCommand, AutonomyIndexResponse, Budget, BudgetPreviewResponse, ExplorationScope, MissionSnapshot, MissionMode, Provider, StartMissionPayload } from '../../autonomy/types';
-import { formatDuration, formatUnixTime } from '../../autonomy/lineage';
+import type { Subagent, Effort, AutonomyCommand, AutonomyIndexResponse, Budget, ExplorationScope, MissionSnapshot, MissionMode, Provider, StartMissionPayload } from '../../autonomy/types';
+import { BudgetFields, useBudget } from './BudgetFields';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { ActionForm, Disclosure, Field, control, providerName } from './ActionForm';
@@ -14,7 +14,6 @@ interface MissionFormProps {
   scope?: ExplorationScope | null;
   index?: AutonomyIndexResponse;
   ideas?: MissionSnapshot['ideas'];
-  onPreviewBudget: (text: string, mid?: string | null) => Promise<BudgetPreviewResponse | null>;
   mission?: MissionSnapshot['mission'];
   onCreate: (payload: StartMissionPayload, background: boolean, discussion: boolean) => Promise<void>;
   onUpdate: (command: AutonomyCommand) => Promise<unknown>;
@@ -29,11 +28,7 @@ const modes = {
 } as const;
 
 const fields: { key: keyof Budget; label: string; min: number; step?: number }[] = [
-  { key: 'seconds', label: '总时长（秒）', min: 1 },
   { key: 'task_seconds', label: '单次时长（秒）', min: 1 },
-  { key: 'parallel', label: '并发任务', min: 1 },
-  { key: 'turns', label: '模型调用', min: 0 },
-  { key: 'runs', label: '实验次数', min: 0 },
   { key: 'gpus', label: 'GPU 数量', min: 0 },
   { key: 'gpu_hours', label: 'GPU 小时', min: 0.01, step: 0.01 },
   { key: 'cost_usd', label: '费用（美元）', min: 0, step: 0.01 },
@@ -42,7 +37,7 @@ const fields: { key: keyof Budget; label: string; min: number; step?: number }[]
 const defaults: Budget = { seconds: 3600, parallel: 2, runs: 20, turns: 30, task_seconds: 900, gpus: 0, gpu_hours: null, cost_usd: null };
 
 export function MissionForm({
-  client, availableProviders, isDemo, scope, index, ideas, mission, onCreate, onUpdate, onPreviewBudget, onClose, onNew,
+  client, availableProviders, isDemo, scope, index, ideas, mission, onCreate, onUpdate, onClose, onNew,
 }: MissionFormProps) {
   const spec = mission?.spec;
   const [goal, setGoal] = useState(spec?.goal ?? '');
@@ -78,40 +73,19 @@ export function MissionForm({
   };
   const [strategy, setStrategy] = useState(spec?.strategy === 'auto' ? '' : spec?.strategy ?? '');
   const [ideasOnly, setIdeasOnly] = useState(spec?.ideas_only ?? false);
-  const [limits, setLimits] = useState<Budget>(spec?.limits ?? defaults);
-  const [text, setText] = useState('');
-  const [preview, setPreview] = useState<BudgetPreviewResponse | null>(null);
-  const [previewError, setPreviewError] = useState('');
+  const budget = useBudget(spec?.limits ?? defaults, isDemo ? null : client, mission?.id);
+  const { limits, setLimits, effective, preview } = budget;
   const [submitting, setSubmitting] = useState<'draft' | 'start' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busy = submitting !== null;
   const manual = mode === 'manual';
-  const instruction = manual ? '' : text.trim();
-
-  useEffect(() => {
-    if (!instruction) return;
-    let current = true;
-    const timer = window.setTimeout(async () => {
-      try {
-        const next = await onPreviewBudget(instruction, mission?.id);
-        if (!current) return;
-        if (!next) setPreviewError('无法预览预算，请改用详细设置。');
-        else setPreview(next);
-      } catch (err) {
-        if (current) setPreviewError(err instanceof Error ? err.message : '无法读取预算');
-      }
-    }, 300);
-    return () => { current = false; window.clearTimeout(timer); };
-  }, [instruction, mission?.id, onPreviewBudget]);
-
-  const effective = instruction && preview ? { ...limits, ...preview.changes } : limits;
+  const instruction = manual ? '' : budget.instruction;
   const conflict = !manual && effective.cost_usd != null && providers.length > 0;
-  const previewing = !!instruction && !preview && !previewError;
-  const invalid = !!instruction && (!!previewError || !preview || preview.warnings.length > 0);
+  const invalid = !manual && budget.invalid;
   const missing = mode === 'autonomous' && !providers.length;
-  const changedLimits = Object.fromEntries(fields
-    .filter(({ key }) => effective[key] !== spec?.limits[key])
-    .map(({ key }) => [key, effective[key]]));
+  const changedLimits = Object.fromEntries((Object.keys(effective) as (keyof Budget)[])
+    .filter(key => effective[key] !== spec?.limits[key])
+    .map(key => [key, effective[key]]));
   const changes = {
     ...(goal.trim() !== spec?.goal && { goal: goal.trim() }),
     ...(mode !== spec?.mode && { mode }),
@@ -242,44 +216,22 @@ export function MissionForm({
               onChange={e => setSubagent({ ...subagent, instructions: e.target.value })}
               placeholder="例如，探索用 Codex，代码评审用 Claude Code 的 sonnet，effort 设为 high。"/>
           </Field>}
-          <div>
-            {isDemo ? <span className="text-label-13">演示预算</span> : <Field label="预算">
-              <input className={control} value={text} placeholder="例如 4 小时，并发 3 个 Agent，最多 12 次实验"
-                onChange={(e) => { setText(e.target.value); setPreview(null); setPreviewError(''); }} />
-            </Field>}
-            <div className="mt-1.5 space-y-1 text-copy-13 text-ink-2 tabular-nums" aria-live="polite">
-              {previewing ? '正在核对预算…' : (
-                <p>{formatDuration(effective.seconds)} · {effective.parallel ?? '—'} 并发 · {effective.turns ?? '—'} 次调用
-                  {!ideasOnly && <> · {effective.runs ?? '—'} 次实验{effective.gpus > 0 && ' · ' + effective.gpus + ' GPU'}</>}
-                  {instruction && preview && 'task_seconds' in preview.changes && <> · 单次 {formatDuration(effective.task_seconds)}</>}
-                  {effective.gpu_hours != null && <> · {effective.gpu_hours} GPU 小时</>}
-                  {effective.cost_usd != null && <> · {effective.cost_usd} 美元</>}
-                </p>
-              )}
-              {instruction && previewError && <p className="text-red">{previewError}</p>}
-              {instruction && preview && <>
-                {preview.deadline != null && 'seconds' in preview.changes && <p>预计截止 {formatUnixTime(preview.deadline)}</p>}
-                {preview.unparsed.length > 0 && <p>未识别的内容　{preview.unparsed.join('、')}</p>}
-                {preview.warnings.map((msg, i) => <p className="text-red" key={i}>{msg}</p>)}
-              </>}
-              {conflict && <p className="text-red">模型工具无法保证费用上限，请取消费用限制或取消选择模型。</p>}
-            </div>
-          </div>
+          <BudgetFields budget={budget} ideasOnly={ideasOnly} />
+          {conflict && <p role="alert" className="text-copy-13 text-red">模型工具无法保证费用上限，请取消费用限制或取消选择模型。</p>}
           {(!spec || ideasOnly) && <label className="flex min-h-6 cursor-pointer items-center gap-2 text-sm max-sm:min-h-11">
             <input type="checkbox" className="size-4 accent-ink" disabled={!!spec} checked={ideasOnly} onChange={(e) => setIdeasOnly(e.target.checked)} />
             仅收集想法，不改代码或运行实验
           </label>}
-          <Disclosure label="详细预算与策略">
+          <Disclosure label="单次超时、资源与策略">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {fields.map(({ key, label, min, step }) => (
                 <Field label={label} key={key}>
-                  <input className={cn(control, 'tabular-nums')} type="number" min={min} max={key === 'parallel' ? 64 : undefined}
+                  <input className={cn(control, 'tabular-nums')} type="number" min={min}
                     required={defaults[key] != null} step={step ?? 1} value={effective[key] ?? ''} placeholder="未设置" disabled={!!instruction && !!preview && key in preview.changes}
                     onChange={(e) => setLimits({ ...limits, [key]: e.target.value === '' ? null : Number(e.target.value) })} />
                 </Field>
               ))}
             </div>
-            {instruction && <p className="text-copy-13 text-ink-2">已从预算描述中识别的字段，请在上方修改。</p>}
             <Field label="探索策略">
               <textarea rows={3} className={control} value={strategy} onChange={(e) => setStrategy(e.target.value)} placeholder="自动，或指定探索倾向" />
             </Field>

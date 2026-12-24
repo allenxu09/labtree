@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from labtree.store import LabTreeStore
 
-from . import agents, checkpoints, continuity, resources, ssh, workspace
+from . import agents, checkpoints, continuity, profiles, resources, ssh, workspace
 from .evidence import attach, digest, evaluator_version, output_dir, score
 from .schema import Artifact, Dispatch, Handoff, Score, parse_command
 from .service import apply, handoff, lead_request, pending_blockers, queue, scoped
@@ -142,7 +142,7 @@ def handle_turn(store, db, job, answer):
         if not event:
             set_state(db, mid, "waiting", "Waiting for evidence", ident)
             delay = answer.get("wake_after")
-            if isinstance(delay, (float, int)) and 0 < delay <= spec.limits.seconds:
+            if isinstance(delay, (float, int)) and 0 < delay <= spec.limits.deadline(0):
                 db.execute("UPDATE missions SET wake=? WHERE id=?", (time.time() + delay, mid))
 
 
@@ -311,11 +311,6 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
         and shutil.which(p)
         and not (req.resume or req.edit or follow_up)
     ]
-    env = dict(
-        os.environ, CUDA_VISIBLE_DEVICES="", LABTREE_OUTPUT=str(folder / "output")
-    )
-    for name in ("LABTREE_RESUME_FROM", "LABTREE_CHECKPOINT"):
-        env.pop(name, None)
     reset = ""
     prepared_root = None
     while True:
@@ -331,7 +326,11 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
             if req.provider == provider and req.effort
             else spec.efforts.get(provider, "")
         )
-        transport = agents.transport(provider, invocation, task["kind"] == "lead")
+        env = profiles.environment(provider)
+        env.update(CUDA_VISIBLE_DEVICES="", LABTREE_OUTPUT=str(folder / "output"))
+        for name in ("LABTREE_RESUME_FROM", "LABTREE_CHECKPOINT"):
+            env.pop(name, None)
+        transport = agents.transport(provider, invocation, task["kind"] == "lead", env)
         with database(store, write=False) as db:
             access = access_for(store)
             _, current = mission(db, mid)
@@ -440,6 +439,8 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
             final = (
                 workspace.snapshot(cwd, folder, created=True) if req.edit else revision
             )
+            if not reason and failure == "authentication":
+                reason = f"{provider} 登录失效，请在项目目录运行 labtree autonomy login {provider}"
             return finish(
                 store,
                 task,
@@ -511,7 +512,7 @@ def work(store, task, folder, reconnect):
                 return "timeout" if time.time() >= task["deadline"] else ""
             if time.time() >= min(
                 task["deadline"],
-                m["round_started"] + spec.limits.seconds,
+                spec.limits.deadline(m["round_started"]),
                 task["started"] + spec.limits.task_seconds,
             ):
                 return "timeout"

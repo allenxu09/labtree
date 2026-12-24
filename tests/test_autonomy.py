@@ -825,6 +825,14 @@ else:
         from labtree.autonomy import budget
 
         now = datetime(2026, 12, 24, 20, 0).timestamp()  # noqa: DTZ001 - local controller clock
+        parsed = budget.preview("30 分钟，并行 3 个任务，12 个 Agent 任务，实验不限")
+        self.assertEqual(parsed["changes"], {"seconds": 1800, "parallel": 3, "turns": 12, "runs": None})
+        self.assertFalse(parsed["warnings"] or parsed["unparsed"])
+        unlimited = budget.preview("时间不限，并行不限，Agent 任务不限，0 次实验")
+        self.assertEqual(unlimited["changes"], {"seconds": None, "parallel": None, "turns": None, "runs": 0})
+        self.assertIsNone(unlimited["deadline"])
+        self.assertTrue(budget.preview("不限")["warnings"])
+        self.assertTrue(budget.preview("实验不限，2 次实验")["warnings"])
         phrase = "今晚跑到明早八点，最多用两张 A100，4 个 Agent，单次 20 分钟，12 次实验，16 GPU-hours"
         result = budget.preview(phrase, now=now)
         self.assertEqual(result["warnings"], [])
@@ -848,6 +856,23 @@ else:
         response = client.post("/api/autonomy/budget/preview", json={"text": "10 turns", "mission": self.mid})
         self.assertEqual(response.json()["changes"], {"turns": 10})
         self.assertEqual(old, self.state()["mission"]["spec"]["limits"])
+
+    def test_unlimited_experiments_keep_command_permissions_and_task_timeouts(self):
+        target = Target(commands={"check": [sys.executable, "-c", "pass"]})
+        authorize(self.store, Access(targets={"local": target}))
+        self.start(limits=Budget(runs=0, task_seconds=30))
+        self.send("fork", node="a", title="experiment")
+        run = {"kind": "run", "node": "a", "instruction": "run"}
+        with self.assertRaisesRegex(ValueError, "budget exhausted"):
+            self.send("dispatch", command="check", **run)
+        self.send("change", budget_text="实验不限，时间不限", reason="continue")
+        with self.assertRaisesRegex(ValueError, "allowlist"):
+            self.send("dispatch", command="other", **run)
+        self.send("dispatch", command="check", **run)
+        self.advance()
+        task = self.state()["tasks"][0]
+        self.assertEqual(task["state"], "done")
+        self.assertEqual(task["deadline"] - task["started"], 30)
 
     def test_local_resume_keeps_dependency_and_consumes_another_run(self):
         program = r"""

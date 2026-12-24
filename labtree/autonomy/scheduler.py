@@ -13,7 +13,7 @@ import time
 
 from . import resources
 from .evidence import output_dir, report
-from .schema import Control, Dispatch
+from .schema import MAX_PARALLEL, Control, Dispatch
 from .service import (
     LIVE,
     OPEN,
@@ -88,7 +88,7 @@ def tick(store, db, mid, now):
             set_state(db, mid, "paused", "Unconfirmed previous lead turn. Verify it before resuming.")
         return []
     limits = spec.limits
-    expires = m["round_started"] + limits.seconds
+    expires = limits.deadline(m["round_started"])
     if now >= expires:
         control(db, mid, Control(action="stop", note="Time limit reached"), "system")
         return []
@@ -120,7 +120,7 @@ def tick(store, db, mid, now):
         queued.append(dict(find(db, "tasks", lead_id)))
         queued[-1]["request"] = json.loads(queued[-1]["request"])
     live = current + unknown
-    free = limits.parallel - len(live)
+    free = (limits.parallel or MAX_PARALLEL) - len(live)
     available = limits.gpus - sum(len(t["devices"]) for t in live)
     # Reserve the remaining duration of active runs, preventing two parallel
     # jobs from both spending the same GPU-hour allowance.

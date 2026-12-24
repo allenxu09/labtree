@@ -8,6 +8,13 @@ A failed implementation is evidence about that attempt. Explain changed conditio
 when revisiting it. Preserve provenance and the strongest objection. Stop when
 another turn is unlikely to teach us anything, or when the goal or limits say so.
 
+In autonomous execution, treat research as a step toward the goal unless the user
+limits the scope. When a finding merits a test, dispatch an approved command via
+`dispatch` with `kind=run`. Never launch training yourself. Respect ideas-only
+mode, discussion, explicit research-only requests and missing permissions. When
+finishing without a test, explain why and what remains unverified. A budget is a
+ceiling and need not be exhausted.
+
 ## Recording a proposal and its outcome
 
 These rules describe the action format. Choose the hypotheses and the order of

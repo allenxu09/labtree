@@ -62,10 +62,10 @@ export type ControlAction =
   | 'reconcile';
 
 export interface Budget {
-  seconds: number;
-  parallel: number;
-  runs: number;
-  turns: number;
+  seconds: number | null;
+  parallel: number | null;
+  runs: number | null;
+  turns: number | null;
   task_seconds: number;
   gpus: number;
   gpu_hours?: number | null;
@@ -284,6 +284,7 @@ export interface ProtocolFrontier {
 }
 
 export interface AutonomyUsage {
+  round_tasks?: { turns: number; runs: number };
   gpu_seconds: number;
   elapsed: number;
   reported_usd: number | null;

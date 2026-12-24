@@ -4,7 +4,6 @@ import { applyDemoAction, createDemoBundle, createDemoMission, type DemoBundle }
 import type {
   AutonomyCommand,
   AutonomyIndexResponse,
-  BudgetPreviewResponse,
   MissionInsightsResponse,
   MissionSnapshot,
   StartMissionPayload,
@@ -387,14 +386,6 @@ export function useAutonomy(initialDemo: string | null = null) {
     [mode, demoBundle.taskContexts, client],
   );
 
-  const previewBudget = useCallback(
-    async (text: string, mid?: string | null): Promise<BudgetPreviewResponse | null> => {
-      if (mode !== 'live' || !client) return null;
-      return client.previewBudget(text, mid);
-    },
-    [mode, client],
-  );
-
   return {
     mode,
     client,
@@ -419,6 +410,5 @@ export function useAutonomy(initialDemo: string | null = null) {
     executeAction,
     fetchReport,
     inspectTaskContext,
-    previewBudget,
   };
 }

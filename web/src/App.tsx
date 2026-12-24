@@ -1137,7 +1137,7 @@ export default function App() {
               {nav !== 'settings' && <div className="h-6" />}
               {(nav === 'new-mission' || (nav === 'settings' && currentSection === 'mission' && autonomy.snapshot)) && (
                 <MissionForm client={autonomy.client} onNew={()=>createExploration()} key={autonomy.activeMissionId ?? 'new'} mission={nav === 'settings' ? autonomy.snapshot?.mission : undefined}
-                  scope={scope} index={autonomy.index} ideas={autonomy.snapshot?.ideas} onPreviewBudget={autonomy.previewBudget}
+                  scope={scope} index={autonomy.index} ideas={autonomy.snapshot?.ideas}
                   availableProviders={autonomy.index.providers} isDemo={demo} onUpdate={autonomy.executeAction}
                   onCreate={async (payload,background,discussion) => { await autonomy.createMission(payload,background,discussion); }}
                   onClose={() => handleSelectTab('pulse')}/>

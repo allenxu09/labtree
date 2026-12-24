@@ -13,13 +13,22 @@ _NUMBER = r"(?<![\d.])(\d+(?:\.\d+)?)"
 _DURATION = (
     _NUMBER + r"\s*(小时|分钟|秒钟?|天|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s|days?|d)(?![a-z])"
 )
+_UNLIMITED = {
+    "seconds": r"(?:总?时长|总?时间|duration|time)",
+    "parallel": r"(?:并发|并行|同时任务|parallelism)",
+    "turns": r"(?:agent\s*任务|智能体任务|模型调用|turns?)",
+    "runs": r"(?:实验|训练|runs?|experiments?)",
+}
 _RULES = [
     ("gpu_hours", _NUMBER + r"\s*(?:gpu[\s-]*(?:hours?|hrs?|h|小时)|卡时|卡小时)"),
     ("gpus", _NUMBER + r"\s*(?:张|块)?\s*(?:gpus?|[ahlv]\d{2,3}|显卡|卡)(?![a-z])"),
     ("gpus", _NUMBER + r"\s*张(?=\s|$|[,。;])"),
-    ("parallel", _NUMBER + r"\s*(?:个)?\s*(?:agents?|智能体|并发|workers?)"),
-    ("parallel", r"(?:并发(?:数)?|parallel(?:ism)?)\s*[:=]?\s*" + _NUMBER),
+    ("parallel", r"(?:并发(?:数)?|并行|同时(?:运行)?|parallel(?:ism)?)\s*[:=]?\s*" + _NUMBER + r"\s*(?:个)?\s*(?:agents?|智能体)?"),
+    ("turns", _NUMBER + r"\s*(?:个|次)?\s*(?:agents?|智能体)\s*任务"),
+    ("turns", r"(?:agent\s*任务|智能体任务)(?:数|上限)?\s*[:=]?\s*" + _NUMBER + r"\s*(?:个|次)?"),
+    ("parallel", _NUMBER + r"\s*(?:个)?\s*(?:agents?|智能体|并发|并行|workers?)"),
     ("runs", _NUMBER + r"\s*(?:次|个)?\s*(?:实验|训练|runs?|experiments?)"),
+    ("runs", r"(?:实验|训练)(?:次数|上限)?\s*[:=]?\s*" + _NUMBER + r"\s*次"),
     ("turns", _NUMBER + r"\s*(?:次|轮)?\s*(?:模型调用|调用|turns?|轮对话)"),
     ("cost_usd", r"(?:\$|usd)\s*" + _NUMBER),
     ("cost_usd", _NUMBER + r"\s*(?:美元|美金|usd|dollars?)"),
@@ -95,6 +104,15 @@ def preview(text, base=None, *, created=None, now=None):
                 raise ValueError("Deadline has already passed")
             put("seconds", int(target.timestamp() - created))
             clause = clause.replace(clock.group(), "")
+        # Only remove a limit when its scope is explicit. A bare "不限" is ambiguous.
+        for name, scope_name in _UNLIMITED.items():
+            if re.fullmatch(
+                rf"(?:最大|本轮|运行)?{scope_name}(?:任务数|任务|次数|数|上限)?\s*[:=]?\s*(?:不限(?:制)?|无限|unlimited)",
+                clause.strip(),
+            ):
+                put(name, None)
+                clause = ""
+                break
         for name, pattern in _RULES:
             for match in re.finditer(pattern, clause):
                 put(name, float(match[1]))
@@ -119,15 +137,17 @@ def preview(text, base=None, *, created=None, now=None):
             if re.search(r"追加|增加|延长|再跑|extend|extra", clause):
                 if base is None or created == now or scope != "seconds":
                     raise ValueError("A time extension requires an existing mission")
+                if base.seconds is None:
+                    raise ValueError("本轮时长已不限，若要设置上限请直接填写总时长。")
                 duration += base.seconds
             put(scope, duration)
             clause = re.sub(_DURATION, "", clause)
         clause = re.sub(
-            r"预算|最多|不要超过|不超过|上限|单次|每次|单个|任务|同时|时间|并发|每个|运行|跑到|开|今晚|每轮|用|跑|限制|控制在|per task|per run|max(?:imum)?|at most|up to|for|total|budget|of|and|[:=]",
+            r"预算|最多|不要超过|不超过|上限|单次|每次|单个|任务|同时|时间|时长|并发|并行|每个|运行|跑到|开|今晚|每轮|用|跑|限制|控制在|per task|per run|max(?:imum)?|at most|up to|for|total|budget|of|and|[:=]",
             " ",
             clause,
         )
-        if re.search(r"\d|[$¥€]|费用|花费|花钱|人民币|无限|不限|至少|不要|禁止", clause):
+        if re.search(r"\d|[$¥€]|费用|花费|花钱|人民币|无限|不限|unlimited|至少|不要|禁止", clause):
             warnings.append("Unparsed budget fragment: " + original)
         elif clause.strip():
             remaining.append(clause.strip())
@@ -147,7 +167,7 @@ def preview(text, base=None, *, created=None, now=None):
         "changes": {k: getattr(limits, k) for k in changes},
         "unparsed": remaining,
         "warnings": warnings,
-        "deadline": created + limits.seconds,
+        "deadline": created + limits.seconds if limits.seconds is not None else None,
         "strict_cost": limits.cost_usd is not None,
     }
 

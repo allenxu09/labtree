@@ -181,7 +181,7 @@ export function TaskView(props: TaskViewProps) {
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-copy-13 tabular-nums text-ink-2">
         <span>{isDemo ? '示例' : workerRunning ? '调度器在线' : '调度器离线'}</span>
-        <span>运行 {live} / {snapshot.mission.spec.limits.parallel}</span>
+        <span>运行 {live} / {snapshot.mission.spec.limits.parallel ?? '不限'}</span>
         <span>排队 {waiting}</span>
         {rented > 0 && <span>已占用设备 {rented}</span>}
         <span>GPU {(usage.gpu_seconds / 3600).toFixed(2)} h</span>

@@ -170,6 +170,17 @@ def project(store, db):
     }
 
 
+def allocated_count(db, mid, is_run):
+    return db.execute(
+        "SELECT count(*) FROM tasks WHERE mission=? AND (kind='run')=? "
+        "AND created>=coalesce((SELECT max(created) FROM journal WHERE mission=? AND kind='round'),0) "
+        "AND (state!='cancelled' OR started IS NOT NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM journal WHERE id=tasks.origin AND kind='lead' "
+        "AND json_extract(body,'$.after_completion')=1)",
+        (mid, is_run, mid),
+    ).fetchone()[0]
+
+
 def overview(db, mid):
     current = next(rows(db.execute("SELECT * FROM missions WHERE id=?", (mid,))), None)
     if not current:
@@ -215,6 +226,7 @@ def overview(db, mid):
         "ideas": ideas,
         "mechanisms": dict(Counter(i["body"]["mechanism"] or "未分类" for i in ideas)),
         "usage": {
+            "round_tasks": {"turns": allocated_count(db, mid, False), "runs": allocated_count(db, mid, True)},
             "gpu_seconds": gpu_seconds,
             "elapsed": 0 if current["state"] in ("draft","discussion") else (finished or time.time()) - started,
             "reported_usd": sum(t["usage"].get("cost_usd", 0) for t in items)

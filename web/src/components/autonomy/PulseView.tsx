@@ -511,6 +511,10 @@ export function PulseView({
               <span>{modeName[mission.spec.mode]}</span>
             )}
             {!!mission.round && <span>第 {mission.round} 轮</span>}
+            {!!mission.round && mission.spec.mode !== 'manual' && snapshot.usage.round_tasks && <>
+              <span title="本轮已分配的 Lead 和子 Agent 任务">Agent 任务 {snapshot.usage.round_tasks.turns} / {mission.spec.limits.turns ?? '不限'}</span>
+              {!mission.spec.ideas_only && <span title="本轮已分配的实验命令">实验 {snapshot.usage.round_tasks.runs} / {mission.spec.limits.runs ?? '不限'}</span>}
+            </>}
             {scopeSize > 0 && <span>指定 {scopeSize} 个起点</span>}
             {mission.changed > 0 && <span className="hidden md:inline">{formatUnixTime(mission.changed)} 更新</span>}
             <button
@@ -526,7 +530,7 @@ export function PulseView({
           </div>
         </header>
 
-        {canRun && roundOpen && <NextRound snapshot={snapshot} submit={onExecuteAction} cancel={()=>setRoundOpen(false)} />}
+        {canRun && roundOpen && <NextRound key={mission.id} client={client} snapshot={snapshot} submit={onExecuteAction} cancel={()=>setRoundOpen(false)} />}
         {actionError && (
           <p role="alert" className="text-copy-14 text-red">
             {actionError}
@@ -542,9 +546,10 @@ export function PulseView({
               )}
               {mission.spec.mode !== 'manual' && (
                 <>
-                  <span>时间上限 {formatDuration(mission.spec.limits.seconds)}</span>
-                  <span>并发 {mission.spec.limits.parallel}</span>
-                  <span>最多 {mission.spec.limits.runs} 次实验</span>
+                  <span>时间上限 {mission.spec.limits.seconds == null ? '不限' : formatDuration(mission.spec.limits.seconds)}</span>
+                  <span>最大并行任务 {mission.spec.limits.parallel ?? '不限'}</span>
+                  <span>Agent 任务上限 {mission.spec.limits.turns ?? '不限'}</span>
+                  <span>实验运行上限 {mission.spec.limits.runs ?? '不限'}</span>
                 </>
               )}
             </div>
