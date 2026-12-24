@@ -70,10 +70,99 @@
         },
         "title": "Budget",
         "type": "object"
+      },
+      "Scope": {
+        "additionalProperties": false,
+        "properties": {
+          "nodes": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "ideas": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Ideas",
+            "type": "array"
+          }
+        },
+        "title": "Scope",
+        "type": "object"
+      },
+      "Subagent": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "codex",
+                  "claude",
+                  "agy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Instructions",
+            "type": "string"
+          }
+        },
+        "title": "Subagent",
+        "type": "object"
       }
     },
     "additionalProperties": false,
     "properties": {
+      "draft": {
+        "default": false,
+        "title": "Draft",
+        "type": "boolean"
+      },
+      "scope": {
+        "$ref": "#/$defs/Scope",
+        "default": {
+          "nodes": [],
+          "ideas": []
+        }
+      },
       "goal": {
         "maxLength": 32000,
         "minLength": 1,
@@ -117,6 +206,42 @@
         },
         "title": "Models",
         "type": "object"
+      },
+      "efforts": {
+        "additionalProperties": {
+          "enum": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+          ],
+          "type": "string"
+        },
+        "default": {},
+        "propertyNames": {
+          "enum": [
+            "codex",
+            "claude",
+            "agy"
+          ]
+        },
+        "title": "Efforts",
+        "type": "object"
+      },
+      "subagent": {
+        "$ref": "#/$defs/Subagent",
+        "default": {
+          "provider": null,
+          "model": "",
+          "effort": "",
+          "instructions": ""
+        }
       },
       "strategy": {
         "default": "auto",
@@ -441,6 +566,51 @@
             "default": null,
             "title": "Models"
           },
+          "efforts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "enum": [
+                    "",
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "ultra",
+                    "persistent"
+                  ],
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "codex",
+                    "claude",
+                    "agy"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Efforts"
+          },
+          "subagent": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Subagent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "wake_after": {
             "anyOf": [
               {
@@ -653,6 +823,23 @@
           "model": {
             "default": "",
             "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
             "type": "string"
           },
           "resume": {
@@ -981,6 +1168,23 @@
             "default": "",
             "title": "Model",
             "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
           }
         },
         "required": [
@@ -1060,6 +1264,52 @@
           "text"
         ],
         "title": "Idea",
+        "type": "object"
+      },
+      "Lead": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "lead",
+            "default": "lead",
+            "title": "Op",
+            "type": "string"
+          },
+          "after_completion": {
+            "default": false,
+            "title": "After Completion",
+            "type": "boolean"
+          },
+          "intent": {
+            "enum": [
+              "discuss",
+              "suggest",
+              "execute"
+            ],
+            "title": "Intent",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "intent",
+          "text"
+        ],
+        "title": "Lead",
         "type": "object"
       },
       "Memory": {
@@ -1373,6 +1623,28 @@
             "title": "Providers",
             "type": "array"
           },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
           "node": {
             "anyOf": [
               {
@@ -1463,6 +1735,58 @@
         "title": "Score",
         "type": "object"
       },
+      "Subagent": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "codex",
+                  "claude",
+                  "agy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Instructions",
+            "type": "string"
+          }
+        },
+        "title": "Subagent",
+        "type": "object"
+      },
       "Verdict": {
         "additionalProperties": false,
         "properties": {
@@ -1523,6 +1847,7 @@
         "fork": "#/$defs/Fork",
         "handoff": "#/$defs/Handoff",
         "idea": "#/$defs/Idea",
+        "lead": "#/$defs/Lead",
         "memory": "#/$defs/Memory",
         "message": "#/$defs/Message",
         "protocol": "#/$defs/Protocol",
@@ -1578,6 +1903,9 @@
       },
       {
         "$ref": "#/$defs/Message"
+      },
+      {
+        "$ref": "#/$defs/Lead"
       },
       {
         "$ref": "#/$defs/Verdict"

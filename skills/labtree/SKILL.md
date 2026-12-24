@@ -14,7 +14,11 @@ boundaries. Work only on the assigned project. Never edit tree.jsonl or runtime.
 **Managed turn**. When the caller supplies an assignment and a response contract, work
 inside that assignment. Return findings and proposed actions through that contract.
 Do not initialize a project, start a worker or invoke another control plane.
-Fresh ideation uses the supplied problem and constraints alone.
+Fresh ideation uses the supplied problem and constraints alone. In `idea.sources`
+cite only supplied event IDs. Keep prose in `text`. For forks, use `idea` for a
+proposal ID and `contributions` for node IDs mapped to text descriptions.
+See [exploration](references/exploration.md) for verdict states and how to correct
+a rejected action without repeating accepted work.
 
 **Interactive or external agent**. Check the intended project with `labtree status`.
 For an enabled project inspect `labtree missions` and the assigned mission ID. Use

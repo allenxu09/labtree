@@ -9,6 +9,15 @@ export interface ParsedRoute {
 }
 
 const TAB_TO_SEGMENT: Record<NavView, string> = {
+  settings: 'settings',
+  'new-mission': 'new-mission',
+  dispatch: 'dispatch',
+  conversation: 'conversation',
+  pulse: 'pulse',
+  tasks: 'tasks',
+  logs: 'logs',
+  explore: 'explore',
+  compare: 'compare',
   overview: 'overview',
   charts: 'charts',
   storyline: 'storyline',
@@ -16,6 +25,17 @@ const TAB_TO_SEGMENT: Record<NavView, string> = {
 };
 
 const SEGMENT_TO_TAB: Record<string, NavView> = {
+  settings: 'settings',
+  'new-mission': 'new-mission',
+  dispatch: 'dispatch',
+  conversation: 'conversation',
+  pulse: 'pulse',
+  tasks: 'tasks',
+  logs: 'logs',
+  briefing: 'pulse',
+  explore: 'explore',
+  tree: 'explore',
+  compare: 'compare',
   overview: 'overview',
   charts: 'charts',
   chart: 'charts',

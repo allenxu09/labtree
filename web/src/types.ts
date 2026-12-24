@@ -492,6 +492,7 @@ export interface ProjectEntry {
 }
 
 export interface ProjectsResponse {
+  onboarding?: {cli: string; home: string};
   current: string;
   projects: ProjectEntry[];
 }

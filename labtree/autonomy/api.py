@@ -4,29 +4,91 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
 from . import agents, evidence, insights, resources, scheduler, service
-from .schema import BudgetPreview, Command, Start
+from .schema import BudgetPreview, Command, Provider, Start
 from .storage import access_for, database, encode, find, operator, rows
 
 
 def router(current):
-    def authorize(authorization: Annotated[str | None, Header()] = None):
+    # A reload keeps only a tab identifier in JS. The matching secret stays in an
+    # HttpOnly cookie. Grants are local to this server and invalidated by token rotation.
+    sessions = {}
+    lifetime = 12 * 3600
+    prefix = "/api/autonomy"
+
+    def authorize(
+        request: Request, authorization: Annotated[str | None, Header()] = None
+    ):
         store = current()
         path = operator(store) / "token"
-        if not path.is_file() or not secrets.compare_digest(
-            (authorization or "").encode(), ("Bearer " + path.read_text()).encode()
-        ):
-            raise HTTPException(403, "Provide this project's local autonomy token")
-        return store
+        if path.is_file() and authorization:
+            token = path.read_text()
+            if secrets.compare_digest(
+                authorization.encode(), ("Bearer " + token).encode()
+            ):
+                return store
+            if (
+                authorization.startswith("Session ")
+                and request.headers.get("sec-fetch-site") == "same-origin"
+            ):
+                tab = authorization[8:]
+                grant = sessions.get(tab)
+                if grant and grant[0] > time.monotonic() and grant[1] == store.root:
+                    cookie = request.cookies.get("lt_" + tab, "")
+                    if secrets.compare_digest(
+                        grant[2], token
+                    ) and secrets.compare_digest(grant[3].encode(), cookie.encode()):
+                        return store
+        raise HTTPException(403, "Provide this project's local autonomy token")
 
     auth = Depends(authorize)
-    api = APIRouter(prefix="/api/autonomy", tags=["autonomy"])
+    api = APIRouter(prefix=prefix, tags=["autonomy"])
+
+    @api.post("/session")
+    async def remember(request: Request, response: Response, store=auth):
+        if (
+            not request.headers["authorization"].startswith("Bearer ")
+            or request.headers.get("sec-fetch-site") != "same-origin"
+        ):
+            raise HTTPException(403, "Connect from the local workbench")
+        now = time.monotonic()
+        for tab, grant in list(sessions.items()):
+            if grant[0] <= now:
+                sessions.pop(tab, None)
+        tab, secret = secrets.token_hex(16), secrets.token_urlsafe(32)
+        sessions[tab] = (
+            now + lifetime,
+            store.root,
+            request.headers["authorization"][7:],
+            secret,
+        )
+        response.set_cookie(
+            "lt_" + tab, secret, path=prefix, httponly=True, samesite="strict"
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return {"tab": tab}
+
+    @api.delete("/session", status_code=204)
+    async def disconnect(request: Request, response: Response, store=auth):
+        if request.headers["authorization"].startswith("Session "):
+            tab = request.headers["authorization"][8:]
+            sessions.pop(tab, None)
+            response.delete_cookie("lt_" + tab, path=prefix)
 
     def session(store=auth):
         try:
@@ -40,6 +102,8 @@ def router(current):
     @api.get("")
     def index(store=auth, db=read):
         return {
+            "worker": scheduler.worker_status(store),
+            "project": evidence.project(store, db),
             "missions": list(rows(db.execute("SELECT * FROM missions ORDER BY created DESC"))),
             "providers": access_for(store).providers,
             "handoff_edits": access_for(store).handoff_edits,
@@ -47,7 +111,7 @@ def router(current):
             "targets": {
                 k: {
                     "commands": list(t.commands),
-                    "recovery": {k: v.model_dump() for k,v in t.recovery.items()},
+                    "recovery": {k: v.model_dump() for k, v in t.recovery.items()},
                     "evaluators": list(t.evaluators),
                     "devices": t.devices,
                     "remote": bool(t.host),
@@ -57,6 +121,12 @@ def router(current):
             "nodes": [n.model_dump() for n in store.load_nodes()],
         }
 
+    @api.get("/models/{provider}")
+    def models(provider: Provider, store=auth):
+        if provider not in access_for(store).providers:
+            raise HTTPException(403, "Choose an authorized provider")
+        return agents.model_options(provider)
+
     @api.post("/budget/preview")
     def preview(spec: BudgetPreview, db=read):
         return service.proposed_budget(db, spec.text, spec.mission)
@@ -64,11 +134,23 @@ def router(current):
     @api.post("/missions", status_code=201)
     def create(spec: Start, background: bool = False, store=auth):
         try:
+            if spec.draft and background:
+                raise ValueError("Drafts cannot start a worker")
             with database(store) as db:
                 mid = service.start(store, db, spec)
-            if background:
-                scheduler.background(store)
+            if background and spec.mode != "manual":
+                scheduler.ensure_worker(store)
             return {"id": mid}
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @api.post("/missions/{mid}/start")
+    def start(mid: str, store=auth):
+        try:
+            with database(store) as db:
+                needs_worker = service.activate(store, db, mid)
+            status = scheduler.ensure_worker(store) if needs_worker else scheduler.worker_status(store)
+            return {"id": mid, "worker": status}
         except (ValueError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -84,8 +166,7 @@ def router(current):
         idempotency_key: Annotated[str | None, Header(max_length=128)] = None,
     ):
         try:
-            with database(store) as db:
-                ident = service.apply(store, db, mid, command, request_id=idempotency_key)
+            ident = scheduler.submit_action(store, mid, command, idempotency_key)
             return {"id": ident}
         except (ValueError, KeyError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc

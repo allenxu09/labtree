@@ -1,0 +1,275 @@
+import { taskInstruction } from '../../autonomy/activity';
+import type { AutonomyClient } from '../../autonomy/client';
+import { useState, type FormEvent } from 'react';
+import type {
+  AutonomyCommand, AutonomyIndexResponse, ContextMode, MissionSnapshot, Provider, Effort,
+} from '../../autonomy/types';
+import { ModelControls } from './ModelControls';
+import { Button } from '../ui/button';
+import { ActionForm, Disclosure, Field, Providers, columns, control, providerName } from './ActionForm';
+import { canHandoff } from './ExecutionBar';
+
+const modes = {
+  sample: '批量采样',
+  agent: '派发 Agent',
+  run: '运行实验',
+  handoff: '交接任务',
+};
+type Mode = keyof typeof modes;
+export type OrchestratePreset = { kind?: Mode; node?: string; idea?: string; task?: string };
+
+interface OrchestratePanelProps {
+  client: AutonomyClient | null;
+  snapshot: MissionSnapshot;
+  index: AutonomyIndexResponse;
+  isDemo: boolean;
+  preset?: OrchestratePreset | null;
+  onClose: () => void;
+  onSettings: (tab: 'mission' | 'protocols') => void;
+  onExecuteAction: (cmd: AutonomyCommand) => Promise<{ id: string }>;
+}
+
+const contexts: Record<ContextMode, string> = {
+  fresh: '独立思考', informed: '参考项目历史', focused: '聚焦当前路线', review: '只读评审',
+};
+
+function CheckList({ name, items }: { name: string; items: { id: string; title: string }[] }) {
+  return (
+    <div className="max-h-44 overflow-auto overscroll-contain">
+      {items.map((item) => (
+        <label key={item.id} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-1 text-copy-13 hover:bg-hover sm:min-h-9">
+          <input type="checkbox" className="size-4 shrink-0 accent-ink" name={name} value={item.id} />
+          <span className="line-clamp-2 break-all" title={item.id}>{item.title}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function params(raw: string): Record<string, string | number | boolean> {
+  let result;
+  try { result = JSON.parse(raw || '{}'); }
+  catch { throw new Error('实验参数需要有效的 JSON。'); }
+  if (!result || Array.isArray(result) || typeof result !== 'object' ||
+      Object.values(result).some((v) => !['string', 'number', 'boolean'].includes(typeof v))) {
+    throw new Error('参数请用键值对象，值可以是文字、数字或布尔值。');
+  }
+  return result;
+}
+
+export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onClose, onSettings, onExecuteAction }: OrchestratePanelProps) {
+  const { spec, state } = snapshot.mission;
+  const providers = spec.providers.filter((name) => index.providers.includes(name));
+  const [kind, setKind] = useState<Mode>(preset?.kind ?? (providers.length ? 'sample' : 'run'));
+  const [context, setContext] = useState<ContextMode>(kind === 'sample' ? 'fresh' : 'informed');
+  const preferred = spec.subagent?.provider;
+  const [selected, setSelected] = useState<Provider[]>(preferred ? [preferred] : providers);
+  const [tool, setTool] = useState(preferred || providers[0]);
+  const [node, setNode] = useState(preset?.node ?? '');
+  const [idea, setIdea] = useState(preset?.idea ?? '');
+  const [edit, setEdit] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const targets = Object.entries(index.targets ?? {}).filter(([, entry]) => entry.commands.length);
+  const [target, setTarget] = useState(targets[0]?.[0] ?? '');
+  const machine = index.targets?.[target];
+  const available = snapshot.events.filter((e) => e.kind === 'protocol');
+  const protocols = kind !== 'run' ? available : available.filter((e) =>
+    !e.body.evaluator || machine?.evaluators.includes(String(e.body.evaluator)));
+  const handoffs = snapshot.tasks.filter(canHandoff);
+  const destination = providers.find(p => p !== handoffs.find(t => t.id === preset?.task)?.provider) || providers[0];
+  const [handoffTool, setHandoffTool] = useState(destination);
+  const modelTool = kind === 'handoff' ? handoffTool : kind === 'sample' ? selected[0] : tool;
+  const maxGPU = Math.min(spec.limits.gpus, machine?.devices.length ?? 0);
+  const dispatch = kind === 'sample' || kind === 'agent' || kind === 'run';
+  const agent = kind === 'sample' || kind === 'agent';
+  const inherited = agent && context !== 'fresh';
+  const ideas = index.project?.ideas ?? snapshot.ideas;
+  const dependencies = snapshot.tasks
+    .filter((task) => !['failed', 'cancelled'].includes(task.state))
+    .map((task) => ({ id: task.id, title: task.id + ' · ' + (task.summary || taskInstruction(task) || task.kind) }));
+  const evidence = snapshot.events.filter((e) => ['artifact', 'score', 'memory', 'idea', 'verdict', 'message', 'feedback'].includes(e.kind))
+    .map((e) => ({ id: e.id, title: String(e.body.text || e.body.reason || e.body.label || e.body.name || JSON.stringify(e.body.values) || e.id) }));
+  const issue =
+    dispatch && state !== 'active' ? '当前探索无法派发，请先启动或恢复。' :
+    dispatch && spec.mode === 'manual' ? '手动记录模式不能派发任务。' :
+    kind === 'handoff' && !['active','paused'].includes(state) ? '请在探索活动中或已暂停时交接。' :
+    kind === 'handoff' && !handoffs.length ? '当前没有已退出且可交接的任务。' :
+    (agent || kind === 'handoff') && !providers.length ? '请在探索设置中选择模型工具。' :
+    kind === 'run' && spec.ideas_only ? '当前探索仅收集想法。' :
+    kind === 'run' && !machine ? '请先在本地登记实验命令。' : '';
+  const disabled = !!issue || busy ||
+    (kind === 'sample' && !selected.length) ||
+    ((kind === 'run' || (kind === 'agent' && edit)) && !node && !idea);
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (disabled) return;
+    setError(null);
+    const form = new FormData(e.currentTarget);
+    const value = (name: string) => String(form.get(name) ?? '').trim();
+    const all = (name: string) => form.getAll(name).map(String);
+    const instruction = value('instruction');
+    const provider = value('provider') as Provider;
+    const model = value('model');
+    const effort = value('effort') as Effort;
+    let cmd: AutonomyCommand;
+    try {
+      if (!instruction) throw new Error('请填写任务。');
+      if (kind === 'sample') {
+        const perspectives = value('perspectives').split('\n').map((line) => line.trim()).filter(Boolean);
+        const count = Number(value('count'));
+        if (perspectives.length > count) throw new Error('采样数量不能少于探索视角的数量。');
+        cmd = { op: 'sample', instruction, count, providers: selected, model, effort, perspectives, context, node: node || null, inputs: all('inputs') };
+      } else if (kind === 'agent') {
+        cmd = { op: 'dispatch', kind, instruction, node: node || null, context, edit,
+          idea: inherited ? idea || null : null, inputs: all('inputs'), provider, model, effort, after: all('after') };
+      } else if (kind === 'run') {
+        cmd = { op: 'dispatch', kind, instruction, node: node || null, idea: idea || null, target,
+          command: value('command'), protocol: value('protocol') || null, params: params(value('params')),
+          gpus: Number(value('gpus')), after: all('after') };
+      } else {
+        cmd = { op: 'handoff', instruction, task: value('task'), provider, model, effort };
+      }
+      setBusy(true);
+      await onExecuteAction(cmd);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '提交失败，请重试。');
+      setBusy(false);
+    }
+  };
+
+  const changeKind = (next: Mode) => {
+    setKind(next);
+    setContext(next === 'sample' ? 'fresh' : 'informed');
+    setSelected(preferred ? [preferred] : providers);
+    setEdit(false);
+    setError(null);
+  };
+
+  return (
+    <ActionForm
+      demo={isDemo} busy={busy} error={error} onSubmit={handleSubmit}
+      actions={<>
+        <Button type="button" variant="outline" onClick={onClose} disabled={busy} className="max-sm:h-11">取消</Button>
+        <Button type="submit" data-submit disabled={disabled} className="max-sm:h-11">
+          {busy ? '提交中…' : modes[kind]}
+        </Button>
+      </>}
+    >
+      <div className="grid gap-2">
+        <div className="truncate text-copy-13 text-ink-2" title={spec.goal}>{spec.goal}</div>
+        <div className="flex flex-wrap gap-x-5 border-b border-line" aria-label="编排操作">
+          {(Object.keys(modes) as Mode[]).map(key => (
+            <button type="button" key={key} aria-pressed={key === kind} className="lt-section-tab" onClick={() => changeKind(key)}>
+              {modes[key]}
+            </button>
+          ))}
+        </div>
+      </div>
+      {issue ? <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-ink-2">
+        {issue}
+        <Button type="button" size="sm" variant="outline" onClick={() => onSettings('mission')}>探索设置</Button>
+      </div> :
+        <div className="grid min-w-0 gap-5" key={kind}>
+            {kind === 'handoff' && <Field label="交接来源">
+              <select className={control} name="task" defaultValue={preset?.task} required>
+                {handoffs.map((t) => <option key={t.id} value={t.id}>{t.id} · {t.summary || taskInstruction(t)}</option>)}
+              </select>
+            </Field>}
+            <Field label={kind === 'sample' ? '探索问题' : kind === 'handoff' ? '交接要求' : '任务'}>
+              <textarea className={control} name="instruction" rows={2} required
+                defaultValue={preset?.idea ? String(ideas.find((i) => i.id === preset.idea)?.body.text || '') : ''}
+                placeholder={kind === 'sample' ? '希望分别探索哪些可能性？' : '描述目标和必要的条件…'} />
+            </Field>
+            {agent && <div className="grid grid-cols-2 gap-4">
+              {kind === 'sample' ? <Field label="采样数量">
+                <input className={control} type="number" name="count" defaultValue={3} min={1} max={64} required />
+              </Field> : <Field label="模型工具">
+                <select className={control} name="provider" value={tool} onChange={e => setTool(e.target.value as Provider)} required>
+                  {providers.map((p) => <option key={p} value={p}>{providerName[p]}</option>)}
+                </select>
+              </Field>}
+              <Field label="上下文">
+                <select className={control} value={context} onChange={(e) => { setContext(e.target.value as ContextMode); setEdit(false); }}>
+                  {Object.entries(contexts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+              </Field>
+            </div>}
+            {kind === 'sample' && <>
+              <Providers options={providers} selected={selected} onChange={setSelected} ordered />
+              <Field label="探索视角（可选）">
+                <textarea className={control} name="perspectives" rows={2} placeholder="每行一种视角，例如只用 CPU" />
+              </Field>
+            </>}
+            {kind === 'handoff' && <Field label="交给">
+              <select name="provider" value={handoffTool} onChange={e => setHandoffTool(e.target.value as Provider)} className={control} required>
+                {providers.map((p) => <option key={p} value={p}>{providerName[p]}</option>)}
+              </select>
+            </Field>}
+            {kind === 'run' && <>
+              <div className={columns}>
+                <Field label="执行环境">
+                  <select className={control} value={target} onChange={(e) => setTarget(e.target.value)}>
+                    {targets.map(([key, item]) => <option key={key} value={key}>{key}{item.remote ? ' · 远程' : ''}</option>)}
+                  </select>
+                </Field>
+                <Field label="实验命令">
+                  <select className={control} name="command" key={target} required>
+                    {machine!.commands.map((entry) => <option key={entry}>{entry}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <div className={columns}>
+                <Field label="评测协议">
+                  <select className={control} name="protocol" key={target}>
+                    <option value="">暂不评测</option>
+                    {protocols.map(({ id, body }) => <option key={id} value={id}>{String(body.name)}</option>)}
+                  </select>
+                </Field>
+                <Field label="GPU 数量"><input type="number" className={control} name="gpus" key={target} min={0} max={maxGPU} defaultValue={0} required /></Field>
+              </div>
+            </>}
+            {dispatch && <div className={columns}>
+              <Field label="节点">
+                <select className={control} value={node} onChange={(e) => setNode(e.target.value)}>
+                  <option value="">项目级</option>
+                  {index.nodes.map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
+                </select>
+              </Field>
+              {kind !== 'sample' && (kind === 'run' || inherited) && <Field label="想法">
+                <select className={control} value={idea} onChange={(e) => setIdea(e.target.value)}>
+                  <option value="">不引用</option>
+                  {ideas.map(({ id, body }) => <option key={id} value={id}>{String(body.text)}</option>)}
+                </select>
+              </Field>}
+            </div>}
+            {kind === 'agent' && inherited && context !== 'review' && !spec.ideas_only && (
+              <label className="flex min-h-6 cursor-pointer items-center gap-2 text-sm max-sm:min-h-11">
+                <input type="checkbox" className="size-4 accent-ink" checked={edit} onChange={(e) => setEdit(e.target.checked)} />
+                允许修改实验副本
+              </label>
+            )}
+            {(kind === 'run' || edit) && !node && !idea && <p role="status" className="text-copy-13 text-ink-2">请指定节点或想法。</p>}
+            {kind !== 'run' && (kind !== 'sample' || selected.length === 1) && <div className="grid grid-cols-2 gap-x-3 gap-y-1.5" key={modelTool}>
+              <span className="text-label-13">模型</span><span className="text-label-13">Effort</span>
+              <ModelControls client={client} role="本次任务" provider={modelTool} placeholder="使用探索默认值"/>
+            </div>}
+            {(kind === 'run' || (kind === 'agent' && dependencies.length > 0)) && <Disclosure label={kind === 'run' ? '参数与前置依赖' : '前置依赖'}>
+              {kind === 'run' && <Field label="实验参数（JSON）"><textarea name="params" className={control} rows={2} placeholder={'{"seed": 42}'} /></Field>}
+              {dependencies.length > 0 && <div>
+                <p className="mb-1.5 text-label-13">等待这些任务成功后再运行</p>
+                <CheckList name="after" items={dependencies} />
+              </div>}
+            </Disclosure>}
+            {inherited && evidence.length > 0 && <Disclosure label="引用证据"><CheckList name="inputs" items={evidence} /></Disclosure>}
+          {kind === 'run' && !protocols.length && (
+            <button type="button" className="justify-self-start text-copy-13 hover:underline" onClick={() => onSettings('protocols')}>新建评测协议 ↗</button>
+          )}
+        </div>
+      }
+    </ActionForm>
+  );
+}

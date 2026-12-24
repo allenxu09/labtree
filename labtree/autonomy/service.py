@@ -33,10 +33,23 @@ def validate_spec(store, spec):
         raise ValueError("Provider not in the local allowlist")
     if spec.mode == "autonomous" and not spec.providers:
         raise ValueError("Autonomous mode needs an authorized provider")
+    if spec.subagent.provider and spec.subagent.provider not in spec.providers:
+        raise ValueError("Select the subagent harness in the mission's permitted providers")
+    for provider in spec.providers:
+        s.check_effort(provider, spec.efforts.get(provider))
+    if spec.providers:
+        s.check_effort(spec.subagent.provider or spec.providers[0], spec.subagent.effort)
     if spec.limits.cost_usd is not None and spec.providers:
         raise ValueError(
             "CLI billing cannot be capped reliably. Use external/manual mode for a strict cost limit."
         )
+
+
+def check_scope(store, db, scope):
+    if scope.nodes and not set(scope.nodes) <= {node.id for node in store.load_nodes()}:
+        raise ValueError("Select existing nodes from this project")
+    for idea in scope.ideas:
+        project_idea(db, idea)
 
 
 def start(store, db, spec):
@@ -44,20 +57,39 @@ def start(store, db, spec):
     if spec.budget_text:
         resolved = budget.resolve(spec.budget_text, spec.limits, now=now)
         spec = spec.model_copy(update={"limits": resolved})
-    validate_spec(store, spec)
+    check_scope(store, db, spec.scope)
+    if not spec.draft:
+        validate_spec(store, spec)
     db.execute(
-        "INSERT INTO missions(id,spec,state,created,changed) VALUES(?,?,'active',?,?)",
-        (mid, spec.model_dump_json(), now, now),
+        "INSERT INTO missions(id,spec,state,created,changed) VALUES(?,?,?,?,?)",
+        (mid, spec.model_dump_json(), "draft" if spec.draft else "active", now, now),
     )
-    record(db, mid, "start", spec.model_dump())
+    record(db, mid, "draft" if spec.draft else "start", spec.model_dump())
     return mid
+
+
+def activate(store, db, mid):
+    """One write transaction makes the draft schedulable and starts its budget clock."""
+    m, spec = mission(db, mid)
+    if m["state"] not in ("draft", "active", "waiting"):
+        raise ValueError("Use resume for paused missions. Closed missions cannot be restarted.")
+    check_scope(store, db, spec.scope)
+    validate_spec(store, spec)
+    if m["state"] == "draft":
+        spec.draft = False
+        db.execute(
+            "UPDATE missions SET spec=?,state='active',created=? WHERE id=?",
+            (spec.model_dump_json(), time.time(), mid),
+        )
+        record(db, mid, "start", spec.model_dump())
+    return spec.mode != "manual"
 
 
 def proposed_budget(db, text, mid=None):
     if not mid:
         return budget.preview(text)
     row, spec = mission(db, mid)
-    return budget.preview(text, spec.limits, created=row["created"])
+    return budget.preview(text, spec.limits, created=None if row["state"] == "draft" else row["created"])
 
 
 def scoped(db, mid, ident, kind=None):
@@ -80,12 +112,18 @@ def allocated_count(db, mid, is_run):
     ).fetchone()[0]
 
 
-def queue(store, db, mid, cmd, source, *, lead=False, recovery=False):
+def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=False):
     m, spec = mission(db, mid)
-    allowed = ("active", "waiting", "finishing", "paused", "draining") if recovery else ("active",)
+    allowed = ("active", "waiting") if lead else ("active",)
+    if recovery:
+        allowed = ("active", "waiting", "finishing", "paused", "draining")
+    if follow_up:
+        if not lead or cmd.edit or cmd.resume or cmd.kind != "agent":
+            raise ValueError("Only a read-only Lead response is available after completion")
+        allowed = ("completed",)
     if m["state"] not in allowed or spec.mode == "manual":
         raise ValueError("Activate assisted or autonomous mode before dispatch")
-    if time.time() >= m["created"] + spec.limits.seconds:
+    if not follow_up and time.time() >= m["created"] + spec.limits.seconds:
         raise ValueError("Mission deadline passed")
     access = access_for(store)
     kind = "lead" if lead else cmd.kind
@@ -95,8 +133,17 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False):
         project_idea(db, cmd.idea)
     if cmd.node and not store.get_node(cmd.node):
         raise ValueError("Unknown node")
-    if kind == "run" and (cmd.edit or cmd.resume or cmd.provider or cmd.context == "fresh"):
-        raise ValueError("A compute run needs its own workspace, without agent settings")
+    if kind == "run" and (
+        cmd.edit
+        or cmd.resume
+        or cmd.provider
+        or cmd.model
+        or cmd.effort
+        or cmd.context == "fresh"
+    ):
+        raise ValueError(
+            "A compute run needs its own workspace, without agent settings"
+        )
     if cmd.context == "fresh" and (cmd.inputs or cmd.edit or cmd.resume):
         raise ValueError("Fresh tasks have no inherited context or editing access")
     if cmd.context == "review" and cmd.edit:
@@ -120,9 +167,16 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False):
             if protocol["evaluator"] and protocol["evaluator"] not in target.evaluators:
                 raise ValueError("Evaluator not configured")
     else:
-        cmd.provider = cmd.provider or next(iter(spec.providers), None)
+        preferred = spec.subagent.provider or next(iter(spec.providers), None)
+        cmd.provider = cmd.provider or (next(iter(spec.providers), None) if lead else preferred)
         if cmd.provider not in spec.providers or cmd.provider not in access.providers:
             raise ValueError("Choose an authorized provider")
+        if not lead and cmd.provider == preferred:
+            cmd.model = cmd.model or spec.subagent.model
+            cmd.effort = cmd.effort or spec.subagent.effort
+        cmd.model = cmd.model or spec.models.get(cmd.provider, "")
+        cmd.effort = cmd.effort or spec.efforts.get(cmd.provider, "")
+        s.check_effort(cmd.provider, cmd.effort)
         if cmd.gpus or cmd.target or cmd.command:
             raise ValueError("Schedule compute as a separate run")
         if cmd.resume:
@@ -138,7 +192,7 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False):
                 raise ValueError("Can only resume a completed session in the same context")
     is_run = kind == "run"
     allocated = allocated_count(db, mid, is_run)
-    if allocated >= (spec.limits.runs if is_run else spec.limits.turns):
+    if not follow_up and allocated >= (spec.limits.runs if is_run else spec.limits.turns):
         raise ValueError("Run or turn budget exhausted")
     ident = key(kind)
     db.execute(
@@ -151,7 +205,12 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False):
 
 def sample(store, db, mid, cmd, source):
     _, spec = mission(db, mid)
-    providers = cmd.providers or spec.providers
+    preferred = spec.subagent.provider
+    if not preferred and (spec.subagent.model or spec.subagent.effort) and spec.providers:
+        preferred = spec.providers[0]
+    providers = cmd.providers or ([preferred] if preferred else spec.providers)
+    if cmd.model and len(set(providers)) > 1:
+        raise ValueError("Choose a single sampling harness when specifying a model")
     if not providers or not set(providers) <= set(spec.providers):
         raise ValueError("Select permitted sampling providers")
     if len(cmd.perspectives) > cmd.count:
@@ -171,6 +230,8 @@ def sample(store, db, mid, cmd, source):
                 node=cmd.node,
                 context=cmd.context,
                 provider=providers[i % len(providers)],
+                model=cmd.model,
+                effort=cmd.effort,
                 inputs=cmd.inputs,
             )
             task = queue(store, db, mid, req, source)
@@ -206,12 +267,15 @@ def handoff(store, db, mid, cmd, *, automatic=False):
     req.resume = None
     req.provider = cmd.provider
     req.model = cmd.model
+    req.effort = cmd.effort
     req.instruction = cmd.instruction
     new_id = queue(store, db, mid, req, previous["id"], lead=lead, recovery=True)
     if lead:
         spec.providers = [cmd.provider] + [p for p in spec.providers if p != cmd.provider]
         if cmd.model:
             spec.models[cmd.provider] = cmd.model
+        if cmd.effort:
+            spec.efforts[cmd.provider] = cmd.effort
         db.execute("UPDATE missions SET spec=?, idle=0 WHERE id=?", (spec.model_dump_json(), mid))
     record(
         db,
@@ -232,6 +296,8 @@ def handoff(store, db, mid, cmd, *, automatic=False):
 
 def control(db, mid, cmd, source):
     m, _ = mission(db, mid)
+    if m["state"] == "draft":
+        raise ValueError("Drafts cannot be controlled before activation")
     if m["state"] in TERMINAL or (
         m["state"] == "stopping" and cmd.action not in ("reconcile", "emergency", "stop")
     ):
@@ -294,6 +360,47 @@ def control(db, mid, cmd, source):
     return set_state(db, mid, state, cmd.note or cmd.action, source)
 
 
+def ask_lead(store, db, mid, cmd):
+    if cmd.after_completion:
+        m, spec = mission(db, mid)
+        if m["state"] != "completed" or cmd.intent == "execute" or not spec.providers:
+            raise ValueError("已完成的探索仅支持使用原模型工具讨论和征求建议。")
+        if db.execute(
+            "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN ('queued','starting','running','unknown')",
+            (mid,),
+        ).fetchone():
+            raise ValueError("请等待上一条追问结束。")
+    if cmd.intent == "execute" and any(not item["node"] for item in pending_blockers(db, mid)):
+        raise ValueError("Resolve blocking decisions before asking the Lead to execute")
+    if cmd.targets:
+        known = {node.id for node in store.load_nodes()}
+        for target in cmd.targets:
+            if (
+                target not in known
+                and not db.execute(
+                    "SELECT 1 FROM journal WHERE id=? UNION ALL SELECT 1 FROM tasks WHERE id=?",
+                    (target, target),
+                ).fetchone()
+            ):
+                raise ValueError(f"Unknown project reference: {target}")
+    ident = record(db, mid, "lead", cmd.model_dump())
+    request = s.Dispatch(kind="agent", instruction=cmd.text, inputs=[ident])
+    queue(store, db, mid, request, ident, lead=True, follow_up=cmd.after_completion)
+    return ident
+
+
+def lead_request(db, job):
+    if job["kind"] != "lead":
+        return None
+    row = db.execute(
+        "SELECT id,body FROM journal WHERE id=? AND mission=? AND kind='lead'",
+        (job["origin"], job["mission"]),
+    ).fetchone()
+    if row:
+        return {"id": row["id"], **json.loads(row["body"])}
+    return None
+
+
 def apply(store, db, mid, cmd, source="human", request_id=None):
     raw = cmd.model_dump()
     if isinstance(cmd, s.Change) and cmd.limits:
@@ -308,7 +415,12 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
                 raise ValueError("Request ID already used for a different action")
             return saved["result"]
     m, spec = mission(db, mid)
-    if source != "human":
+    if m["state"] == "draft" and cmd.op != "change":
+        raise ValueError("Start the draft before submitting work")
+    if source == "coding-agent":
+        if not isinstance(cmd, s.Message):
+            raise ValueError("External discussion accepts notes only")
+    elif source != "human":
         task = find(db, "tasks", source)
         valid = {"idea", "memory", "message", "decision", "score"}
         if task["kind"] == "lead":
@@ -322,7 +434,9 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
     node = getattr(cmd, "node", None)
     if node and cmd.op != "fork" and not store.get_node(node):
         raise ValueError("Unknown node")
-    if isinstance(cmd, s.Dispatch):
+    if isinstance(cmd, s.Lead):
+        ident = ask_lead(store, db, mid, cmd)
+    elif isinstance(cmd, s.Dispatch):
         ident = queue(store, db, mid, cmd, source)
     elif isinstance(cmd, s.Handoff):
         ident = handoff(store, db, mid, cmd)
@@ -335,7 +449,8 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         if cmd.budget_text and cmd.limits:
             raise ValueError("Supply budget_text or limits, not both")
         if cmd.budget_text:
-            delta["limits"] = budget.resolve(cmd.budget_text, spec.limits, created=m["created"]).model_dump()
+            created = None if spec.draft else m["created"]
+            delta["limits"] = budget.resolve(cmd.budget_text, spec.limits, created=created).model_dump()
             raw["limits"] = delta["limits"]
         elif cmd.limits:
             # A partial edit must not reset an existing GPU-hour or spending cap.
@@ -366,7 +481,8 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
                 ).fetchone()[0]
                 if reserved[1] + spent > updated.limits.gpu_hours * 3600:
                     raise ValueError("GPU-hour limit below spent and reserved time")
-        validate_spec(store, updated)
+        if not spec.draft:
+            validate_spec(store, updated)
         if "providers" in delta or "mode" in delta:
             if db.execute(
                 "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' "
@@ -392,8 +508,12 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         if cmd.idea:
             project_idea(db, cmd.idea)
         nodes = {n.id for n in store.load_nodes()}
-        if node in nodes or not (set(cmd.contributions) | ({cmd.parent} if cmd.parent else set())) <= nodes:
-            raise ValueError("Use a new node and existing parents")
+        if node in nodes:
+            raise ValueError("Fork ID already exists. Choose a new node ID.")
+        if cmd.parent and cmd.parent not in nodes:
+            raise ValueError("Unknown parent node. Choose an existing node ID.")
+        if not set(cmd.contributions) <= nodes:
+            raise ValueError("Unknown contribution node. Put idea IDs in fork.idea, not in contributions.")
         if cmd.revision:
             base = find(db, "tasks", cmd.revision)
             if base["node"] != cmd.parent or not base["final_revision"]:

@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 import re
+import shlex
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +22,7 @@ from pydantic import BaseModel
 import yaml
 
 from labtree.autonomy.api import router as autonomy_router
+from labtree.autonomy.storage import home as autonomy_home
 from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
 from labtree.metrics import (
     comparable_parent,
@@ -230,9 +233,16 @@ def create_app(repo_root: Path) -> FastAPI:
     @app.get("/api/projects")
     def get_projects() -> dict[str, Any]:
         st = _store()
+        # Preserve the venv's Python symlink. Never resolve through PATH to a different installation.
+        python = Path(sys.executable).absolute()
+        entry = python.with_name("labtree")
+        cli = [str(python), "-m", "labtree.cli"]
+        if sys.prefix != sys.base_prefix and entry.is_file() and os.access(entry, os.X_OK):
+            cli = [str(entry)]
         return {
             "current": str(st.root),
             "projects": list_projects(st.root),
+            "onboarding": {"cli": shlex.join(cli), "home": str(autonomy_home().absolute())},
         }
 
     @app.post("/api/projects/switch")
@@ -254,14 +264,18 @@ def create_app(repo_root: Path) -> FastAPI:
             target = (Path.home() / target).resolve()
         else:
             target = target.resolve()
-        target.mkdir(parents=True, exist_ok=True)
         st = LabTreeStore(target)
         cfg = ProjectConfig(
             name=name,
             subtitle=body.subtitle.strip(),
             paper_repo=body.paper_repo.strip() if body.paper_repo and body.paper_repo.strip() else None,
         )
-        st.init(cfg)
+        try:
+            st.init(cfg)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail="项目已存在，请使用「打开已有项目」。") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"无法创建项目目录：{exc}") from exc
         if body.with_agents_md:
             from labtree.cli import AGENTS_SNIPPET
 

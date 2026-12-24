@@ -13,12 +13,14 @@ import sys
 import time
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from labtree.store import LabTreeStore
 
 from . import agents, checkpoints, resources, ssh, workspace
 from .evidence import attach, digest, evaluator_version, output_dir, score
 from .schema import Artifact, Dispatch, Handoff, Score, parse_command
-from .service import apply, handoff, pending_blockers, queue, scoped
+from .service import apply, handoff, lead_request, pending_blockers, queue, scoped
 from .storage import access_for, database, encode, find, mission, record, set_state
 
 
@@ -53,24 +55,68 @@ def process(argv, cwd, folder, env, poll, stdin="", label=""):
                 child.wait()
 
 
+def rejection(index, raw, error):
+    """Retain the failing field and actionable feedback without copying a model transcript."""
+    data = {"action": index, "reason": str(error)[:800]}
+    if isinstance(raw, dict):
+        for key in ("op", "node"):
+            value = raw.get(key)
+            if isinstance(value, str) and value.isascii() and len(value) <= 96:
+                data[key] = value
+    if isinstance(error, ValidationError):
+        detail = error.errors(include_input=False, include_url=False)[0]
+        path = ".".join(map(str, detail["loc"]))
+        data.update(field=path, reason=f"{path}: {detail['msg']}"[:800])
+        if path.startswith("idea.sources"):
+            data["reason"] = "idea.sources expects event IDs. Put plain text in the idea description."
+        elif path.startswith("fork.contributions"):
+            data["reason"] = "Use fork.idea for an idea ID. Contributions map node IDs to text descriptions."
+    return data
+
+
 def handle_turn(store, db, job, answer):
     mid, ident = job["mission"], job["id"]
     m, spec = mission(db, mid)
+    question = lead_request(db, job)
+    if question:
+        record(
+            db,
+            mid,
+            "lead_reply",
+            {
+                "target": question["id"],
+                "task": ident,
+                "intent": question["intent"],
+                "text": str(answer.get("summary", ""))[:32000],
+            },
+            ident,
+        )
+        # Enforce read-only intent even if an otherwise valid model response proposes work.
+        if question["intent"] != "execute":
+            return
     actions = answer.get("actions", [])
     if not isinstance(actions, list):
         raise TypeError("Expected an action array")
     progress = False
     rejected = False
+    failed_forks = set()
     for i, raw in enumerate(actions):
         try:
             cmd = parse_command.validate_python(raw)
+            if cmd.op == "dispatch" and cmd.node in failed_forks:
+                raise ValueError("Target fork failed earlier in this turn. Fix the fork before dispatch.")
             apply(store, db, mid, cmd, ident, f"{ident}-{i}")
+            if cmd.op == "fork":
+                failed_forks.discard(cmd.node)
             if cmd.op in ("idea", "dispatch", "sample", "fork", "decision", "verdict", "reply", "score"):
                 progress = True
         except (ValueError, KeyError, TypeError) as exc:
             rejected = True
-            record(db, mid, "rejected", {"action": i, "reason": str(exc)[:800]}, ident)
-    if job["kind"] != "lead" or m["state"] != "active":
+            detail = rejection(i, raw, exc)
+            if detail.get("op") == "fork" and detail.get("node"):
+                failed_forks.add(detail["node"])
+            record(db, mid, "rejected", detail, ident)
+    if job["kind"] != "lead" or m["state"] != "active" or spec.mode != "autonomous":
         return
     idle = 0 if progress else m["idle"] + 1
     db.execute("UPDATE missions SET idle=? WHERE id=?", (idle, mid))
@@ -79,7 +125,10 @@ def handle_turn(store, db, job, answer):
     if rejected and idle < 3:
         return
     if answer.get("next") == "finish":
-        set_state(db, mid, "finishing", "Lead finished", ident)
+        if not db.execute(
+            "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN ('queued','held')", (mid,)
+        ).fetchone():
+            set_state(db, mid, "finishing", "Lead finished", ident)
     elif idle >= 3:
         set_state(db, mid, "paused", "Repeated turns without measurable progress")
     elif answer.get("next", "wait") != "continue":
@@ -224,7 +273,8 @@ def finish(
             ident,
         )
         if task["kind"] == "lead" and state == "failed" and m["state"] == "active":
-            set_state(db, mid, "paused", "Lead failed. Check its run log before resuming.")
+            if not lead_request(db, row):
+                set_state(db, mid, "paused", "Lead failed. Check its run log before resuming.")
         elif (
             task["kind"] != "lead"
             and not recovered
@@ -253,6 +303,8 @@ def work(store, task, folder, reconnect):
             m, spec = mission(db, mid)
             if m["state"] == "stopping":
                 return "stop"
+            if question and question.get("after_completion"):
+                return "timeout" if time.time() >= task["deadline"] else ""
             if time.time() >= min(
                 task["deadline"],
                 m["created"] + spec.limits.seconds,
@@ -263,6 +315,7 @@ def work(store, task, folder, reconnect):
 
     with database(store, write=False) as db:
         _, spec = mission(db, mid)
+        question = lead_request(db, task)
         base = checkpoints.source(db, task) or workspace.predecessor(db, task)
         text = agents.prompt(store, db, task) if task["kind"] != "run" else None
     if reconnect:
@@ -292,17 +345,42 @@ def work(store, task, folder, reconnect):
             for p in dict.fromkeys(spec.providers)
             if p != provider and p in access.providers and shutil.which(p) and not (req.resume or req.edit)
         ]
+        if question and question.get("after_completion"):
+            alternatives = []
         while True:
-            model = req.model if req.provider == provider and req.model else spec.models.get(provider, "")
-            argv = agents.argv(provider, req, text, model, session)
+            model = (
+                req.model
+                if req.provider == provider and req.model
+                else spec.models.get(provider, "")
+            )
+            effort = (
+                req.effort
+                if req.provider == provider and req.effort
+                else spec.efforts.get(provider, "")
+            )
+            tool_free = question and question["intent"] != "execute"
+            invocation = (
+                req.model_copy(update={"context": "fresh"}) if tool_free else req
+            )
+            argv = agents.argv(
+                provider, invocation, text, model, session, effort=effort
+            )
             with database(store) as db:
                 record(
                     db,
                     mid,
                     "provider",
-                    {"task": ident, "provider": provider, "model": model, "prompt_sha256": prompt_id},
+                    {
+                        "task": ident,
+                        "provider": provider,
+                        "model": model,
+                        "effort": effort,
+                        "prompt_sha256": prompt_id,
+                    },
                 )
-            code, reason = process(argv, cwd, folder, env, poll, "" if provider == "agy" else text)
+            code, reason = process(
+                argv, cwd, folder, env, poll, "" if provider == "agy" else text
+            )
             failure = agents.failure_reason(folder, code)
             if not reason and code == 0 and not failure:
                 break

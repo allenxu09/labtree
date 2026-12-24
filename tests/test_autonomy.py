@@ -1,4 +1,6 @@
+import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -58,6 +60,473 @@ class AutonomyTest(unittest.TestCase):
         for p in processes:
             self.assertEqual(p.wait(timeout=12), 0)
         return claims
+
+    def project_client(self):
+        client = TestClient(isolated_app(self.store))
+        client.headers["Authorization"] = "Bearer " + (operator(self.store) / "token").read_text()
+        return client
+
+    def test_finished_follow_up_is_single_read_only_and_keeps_original_deadline(self):
+        cli = self.bin / "codex"
+        cli.write_text(
+            "#!"
+            + sys.executable
+            + "\n"
+            + r"""
+import json,sys
+data=json.loads(sys.stdin.read().splitlines()[-1])
+assert data['request']['intent']=='discuss'
+assert data['limits_remaining']=={'runs':0,'turns':0}
+assert "features.shell_tool=false" in sys.argv
+answer={'summary':'answer','next':'continue','actions':[{'op':'fork','node':'no','title':'unauthorized'}]}
+print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(answer)}}))
+"""
+        )
+        cli.chmod(0o700)
+        authorize(self.store, Access(providers=["codex"]))
+        self.start(providers=["codex"], limits=Budget(turns=0, seconds=60))
+        client = self.project_client()
+        url = "/api/autonomy/missions/" + self.mid + "/actions"
+        payload = {
+            "op": "lead",
+            "text": "What happened?",
+            "after_completion": True,
+            "intent": "discuss",
+        }
+        self.assertEqual(client.post(url, json=payload).status_code, 409)
+        self.send("control", action="finish")
+        self.advance()
+        self.assertEqual(self.state()["mission"]["state"], "completed")
+        with database(self.store) as db:
+            db.execute(
+                "UPDATE missions SET created=created-3600 WHERE id=?", (self.mid,)
+            )
+        before = self.state()
+        self.assertEqual(
+            client.post(url, json=payload | {"intent": "execute"}).status_code, 409
+        )
+        self.assertEqual(
+            client.post(url, json=payload | {"after_completion": False}).status_code,
+            409,
+        )
+        headers = {"Idempotency-Key": "question-1"}
+        reply = client.post(url, json=payload, headers=headers)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(
+            client.post(url, json=payload, headers=headers).json(), reply.json()
+        )
+        for _ in range(100):
+            state = self.state()
+            if state["tasks"][0]["state"] in ("done", "failed"):
+                break
+            time.sleep(0.05)
+        self.assertEqual([t["state"] for t in state["tasks"]], ["done"], state["tasks"])
+        self.assertEqual(
+            [e["body"]["text"] for e in state["events"] if e["kind"] == "lead_reply"],
+            ["answer"],
+        )
+        self.assertEqual(state["mission"]["state"], "completed")
+        self.assertEqual(before["mission"]["spec"], state["mission"]["spec"])
+        self.assertEqual(before["usage"]["elapsed"], state["usage"]["elapsed"])
+        self.assertFalse(self.store.get_node("no"))
+        self.assertFalse(scheduler.worker_status(self.store)["running"])
+
+    def test_large_lead_prompt_preserves_question_constraints_and_references(self):
+        from labtree.autonomy import agents
+        from labtree.autonomy.storage import find
+
+        authorize(self.store, Access(providers=["codex"]))
+        self.start(providers=["codex"])
+        self.send("fork", node="anchor", title="Selected reference")
+        self.send("memory", kind="constraint", text="Never submit")
+        for _ in range(20):
+            self.send("message", text="historical data " * 700)
+        self.send(
+            "lead", intent="discuss", text="Which change helped?", targets=["anchor"]
+        )
+        with database(self.store, write=False) as db:
+            job = find(db, "tasks", self.state()["tasks"][-1]["id"])
+            prompt = agents.prompt(self.store, db, job)
+        self.assertLessEqual(len(prompt), 32000)
+        data = json.loads(prompt.splitlines()[-1])
+        self.assertTrue(data["context_compacted"])
+        self.assertEqual(data["request"]["text"], "Which change helped?")
+        self.assertEqual(data["references"][0]["id"], "anchor")
+        self.assertIn("Never submit", data["constraints"])
+        with self.assertRaisesRegex(ValueError, "32,000"):
+            agents.bounded_prompt(["system"], {"goal": "x" * 32000})
+
+    def test_tab_session_requires_cookie_and_same_origin_and_can_disconnect(self):
+        client = self.project_client()
+        path = "/api/autonomy"
+        self.assertEqual(client.post(path + "/session").status_code, 403)
+        client.headers["sec-fetch-site"] = "same-origin"
+        response = client.post(path + "/session")
+        self.assertIn("HttpOnly", response.headers["set-cookie"])
+        self.assertNotIn((operator(self.store) / "token").read_text(), response.text)
+        client.headers["authorization"] = "Session " + response.json()["tab"]
+        self.assertEqual(client.get(path).status_code, 200)
+        self.assertEqual(
+            client.get(path, headers={"sec-fetch-site": "same-site"}).status_code, 403
+        )
+        self.assertEqual(
+            TestClient(isolated_app(self.store))
+            .get(path, headers=client.headers)
+            .status_code,
+            403,
+        )
+        cookie = dict(client.cookies)
+        self.assertEqual(client.delete(path + "/session").status_code, 204)
+        client.cookies.update(cookie)
+        self.assertEqual(client.get(path).status_code, 403)
+
+    def test_only_authorized_model_suggestions_are_read(self):
+        client = self.project_client()
+        path = "/api/autonomy/models/codex"
+        self.assertEqual(client.get(path).status_code, 403)
+        authorize(self.store, Access(providers=["codex"]))
+        (self.root / "models_cache.json").write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "example",
+                            "supported_reasoning_levels": [{"effort": "medium"}],
+                            "prompt": "private",
+                        },
+                    ]
+                }
+            )
+        )
+        with patch.dict(os.environ, CODEX_HOME=str(self.root)):
+            self.assertEqual(client.get(path).json(), {"example": ["medium"]})
+
+    def test_rejected_fork_does_not_dispatch_on_an_unrelated_existing_node(self):
+        from labtree.autonomy import agents, runner
+        from labtree.autonomy.storage import find
+
+        target = Target(commands={"train": ["unused"]})
+        authorize(self.store, Access(providers=["codex"], targets={"local": target}))
+        self.start(providers=["codex"])
+        self.send("fork", node="existing", title="old route")
+        self.send("lead", intent="execute", text="propose new routes")
+        with database(self.store) as db:
+            job = find(db, "tasks", self.state()["tasks"][0]["id"])
+            prompt = agents.prompt(self.store, db, job)
+            self.assertIn("fork.idea", prompt)
+            self.assertIn("parked", prompt)
+            runner.handle_turn(
+                self.store,
+                db,
+                job,
+                {
+                    "summary": "proposals",
+                    "actions": [
+                        {
+                            "op": "idea",
+                            "text": "idea",
+                            "sources": ["description with spaces"],
+                        },
+                        {"op": "fork", "node": "existing", "title": "collision"},
+                        {
+                            "op": "dispatch",
+                            "kind": "run",
+                            "node": "existing",
+                            "command": "train",
+                            "instruction": "no",
+                        },
+                        {"op": "fork", "node": "new", "title": "valid"},
+                        {
+                            "op": "dispatch",
+                            "kind": "run",
+                            "node": "new",
+                            "command": "train",
+                            "instruction": "yes",
+                        },
+                        {
+                            "op": "verdict",
+                            "node": "new",
+                            "status": "rejected",
+                            "reason": "unused",
+                            "evidence": [],
+                        },
+                    ],
+                },
+            )
+        state = self.state()
+        self.assertEqual(
+            [t["node"] for t in state["tasks"] if t["kind"] == "run"], ["new"]
+        )
+        errors = [e["body"] for e in state["events"] if e["kind"] == "rejected"]
+        self.assertEqual(
+            [r["op"] for r in errors], ["idea", "fork", "dispatch", "verdict"]
+        )
+        self.assertIn("idea.sources", errors[0]["field"])
+        self.assertNotIn("description with spaces", errors[0]["reason"])
+        self.assertEqual(errors[2]["node"], "existing")
+        self.assertIn("verdict.status", errors[3]["field"])
+
+    def test_lead_and_child_runtime_routing(self):
+        providers = ["codex", "claude", "agy"]
+        authorize(self.store, Access(providers=providers))
+        for name in providers:
+            script = self.bin / name
+            script.write_text(
+                "#!"
+                + sys.executable
+                + "\n"
+                + r"""
+import json, sys, pathlib
+name = pathlib.Path(sys.argv[0]).name
+args = sys.argv
+if name == 'codex':
+    assert args[args.index('-m')+1]=='lead-model'
+    assert 'model_reasoning_effort="high"' in args
+    data=json.loads(sys.stdin.read().splitlines()[-1])
+    assert data['mission']['subagent']['instructions']=='审阅交给 agy'
+    body={'summary':'plan','actions':[
+        {'op':'sample','instruction':'explore','count':1},
+        {'op':'dispatch','kind':'agent','provider':'agy','model':'review-model','effort':'low','instruction':'review'}]}
+    print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':json.dumps(body)}}))
+else:
+    assert args[args.index('--model')+1] == ('sonnet' if name=='claude' else 'review-model')
+    assert args[args.index('--effort')+1] == ('medium' if name=='claude' else 'low')
+    print(json.dumps({'type':'result','result':json.dumps({'summary':'done'})}))
+"""
+            )
+            script.chmod(0o700)
+        self.start(
+            providers=providers,
+            models={"codex": "lead-model"},
+            efforts={"codex": "high"},
+        )
+        self.send(
+            "change",
+            subagent={
+                "provider": "claude",
+                "model": "sonnet",
+                "effort": "medium",
+                "instructions": "审阅交给 agy",
+            },
+            reason="test",
+        )
+        self.send("lead", intent="execute", text="compare")
+        self.advance()
+        self.advance()
+        state = self.state()
+        calls = [
+            event["body"] for event in state["events"] if event["kind"] == "provider"
+        ]
+        self.assertEqual(
+            {(c["provider"], c["model"], c["effort"]) for c in calls},
+            {
+                ("codex", "lead-model", "high"),
+                ("claude", "sonnet", "medium"),
+                ("agy", "review-model", "low"),
+            },
+        )
+        self.assertEqual([t["state"] for t in state["tasks"]], ["done"] * 3)
+        with self.assertRaises(ValueError):
+            self.send(
+                "change", providers=["codex"], reason="would disable the child provider"
+            )
+        with self.assertRaises(ValueError):
+            self.send(
+                "dispatch",
+                kind="agent",
+                instruction="unsupported",
+                provider="claude",
+                effort="ultra",
+            )
+
+    def test_drafts_are_inert_with_a_live_worker_and_start_once(self):
+        client = self.project_client()
+        path = "/api/autonomy/missions"
+        spec = {"goal": "isolated", "mode": "assisted", "draft": True, "limits": {"seconds": 60}}
+        self.assertEqual(client.post(path + "?background=true", json=spec).status_code, 409)
+        self.assertEqual(client.get("/api/autonomy").json()["missions"], [])
+        ident = client.post(path, json=spec).json()["id"]
+        path += "/" + ident
+        with database(self.store) as db:
+            self.assertEqual(scheduler.tick(self.store, db, ident, time.time() + 7200), [])
+        self.assertEqual(
+            client.post(path + "/actions", json={"op": "control", "action": "resume"}).status_code, 409
+        )
+        self.assertEqual(client.get(path).json()["usage"]["elapsed"], 0)
+        self.assertFalse(scheduler.worker_status(self.store)["running"])
+        # One unrelated active mission keeps the real isolated worker alive.
+        self.start()
+        proc = scheduler.background(self.store)
+        try:
+            for _ in range(100):
+                status = client.get("/api/autonomy").json()["worker"]
+                if status["running"]:
+                    break
+                time.sleep(0.03)
+            self.assertEqual(status["pid"], proc.pid)
+            self.assertEqual(client.get(path).json()["mission"]["state"], "draft")
+            for _ in range(2):
+                response = client.post(path + "/start")
+                self.assertEqual(response.json()["worker"]["pid"], proc.pid)
+            view = client.get(path).json()
+            self.assertEqual(view["mission"]["state"], "active")
+            self.assertEqual([e["kind"] for e in view["events"]], ["draft", "start"])
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+        self.assertFalse(scheduler.worker_status(self.store)["running"])
+
+    def test_project_memory_and_scoped_launch_revalidate_authorization(self):
+        self.start()
+        self.send("fork", node="seed", title="baseline")
+        idea = self.send("idea", text="old but useful")
+        decision = self.send("decision", text="which direction?")
+        self.send("feedback", text="ordinary note")
+        client = self.project_client()
+        index = client.get("/api/autonomy").json()
+        self.assertEqual([e["id"] for e in index["project"]["ideas"]], [idea])
+        self.assertEqual([e["id"] for e in index["project"]["decisions"]], [decision])
+        self.send("reply", target=decision, text="later", state="deferred")
+        self.assertEqual(client.get("/api/autonomy").json()["project"]["decisions"], [])
+        spec = {"goal": "scoped", "draft": True, "mode": "autonomous", "providers": ["codex"]}
+        path = "/api/autonomy/missions"
+        self.assertEqual(client.post(path, json=spec | {"scope": {"nodes": ["missing"]}}).status_code, 409)
+        mid = client.post(path, json=spec | {"scope": {"nodes": ["seed"], "ideas": [idea]}}).json()["id"]
+        self.assertEqual(client.post(path + "/" + mid + "/start").status_code, 409)
+        self.assertEqual(client.get(path + "/" + mid).json()["mission"]["state"], "draft")
+        authorize(self.store, Access(providers=["codex"]))
+        with database(self.store) as db:
+            service.activate(self.store, db, mid)
+            self.assertEqual(service.mission(db, mid)[1].scope.ideas, [idea])
+
+    def test_lead_turns_are_serial_and_conversation_does_not_execute(self):
+        provider = self.bin / "codex"
+        provider.write_text(
+            "#!"
+            + sys.executable
+            + "\n"
+            + r"""
+import json,sys
+data=json.loads(sys.stdin.read().splitlines()[-1])
+question=data["request"]
+assert data["starting_points"][0]["id"]=="base"
+assert data["starting_points"][1]["evidence"]["text"]=="project idea"
+assert data["references"][0]["id"]=="base"
+assert any(e["role"]=="coding-agent" and e["text"]=="outside note" for e in data["conversation"])
+if question["intent"]!="discuss":
+    assert any(e["text"]=="answered discuss" for e in data["conversation"])
+if question["intent"]!="execute":
+    assert "features.shell_tool=false" in sys.argv
+answer={"summary":"answered "+question["intent"],"next":"finish","actions":[
+        {"op":"fork","node":"child","parent":"base","title":"experiment"}]}
+print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":json.dumps(answer)}}))
+"""
+        )
+        provider.chmod(0o700)
+        self.start()
+        self.send("fork", node="base", title="base")
+        idea = self.send("idea", text="project idea")
+        authorize(self.store, Access(providers=["codex"]))
+        self.start(providers=["codex"], scope={"nodes": ["base"], "ideas": [idea]})
+        with self.assertRaises(ValueError):
+            self.send("lead", intent="discuss", text="why?", targets=["unknown"])
+        with database(self.store) as db:
+            note = parse_command.validate_python({"op": "message", "text": "outside note"})
+            service.apply(self.store, db, self.mid, note, source="coding-agent")
+            with self.assertRaises(ValueError):
+                action = parse_command.validate_python({"op": "control", "action": "stop"})
+                service.apply(self.store, db, self.mid, action, source="coding-agent")
+        first = self.send("lead", intent="discuss", text="why?", targets=["base"])
+        self.advance()
+        self.assertIsNone(self.store.get_node("child"))
+        self.send("lead", intent="suggest", text="next?", targets=["base"])
+        self.send("lead", intent="execute", text="do it", targets=["base"])
+        self.assertEqual(len(self.advance()), 1)
+        self.assertIsNone(self.store.get_node("child"))
+        self.advance()
+        view = self.state()
+        self.assertEqual([t["state"] for t in view["tasks"]], ["done"] * 3, view["tasks"])
+        replies = [e["body"] for e in view["events"] if e["kind"] == "lead_reply"]
+        self.assertEqual([r["intent"] for r in replies], ["discuss", "suggest", "execute"])
+        self.assertEqual(replies[0]["target"], first)
+        self.assertEqual(self.store.get_node("child").parent, "base")
+        self.assertEqual(view["mission"]["state"], "active")
+
+    def test_external_discussion_attach_and_retry(self):
+        from click.testing import CliRunner
+
+        from labtree.cli import main
+
+        runner = CliRunner()
+        self.start(mode="manual")
+        self.send("message", text="private to first mission")
+        self.start(mode="manual")
+        question = self.send("decision", text="Which branch?", blocking=True)
+        args = ["--repo", str(self.store.root), "autonomy", "attach", self.mid]
+        result = runner.invoke(main, args)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertNotIn("private to first mission", result.output)
+        self.assertNotIn((operator(self.store) / "token").read_text(), result.output)
+        snapshot = json.loads(result.output)
+        self.assertEqual(snapshot["pending"][0]["id"], question)
+        post = [*args, "--post", "-", "--key", "round-1"]
+        first = runner.invoke(main, post, input="建议保留对照组。")
+        self.assertEqual(first.exit_code, 0, first.output)
+        self.assertEqual(first.output, runner.invoke(main, post, input="建议保留对照组。").output)
+        self.assertNotEqual(runner.invoke(main, post, input="different").exit_code, 0)
+        delta = runner.invoke(main, [*args, "--after", str(snapshot["cursor"])])
+        updates = json.loads(delta.output)["updates"]
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0]["source"], "coding-agent")
+        self.assertEqual(updates[0]["text"], "建议保留对照组。")
+        api = self.project_client().get("/api/autonomy/missions/" + self.mid).json()
+        self.assertEqual(api["events"][-1]["id"], json.loads(first.output)["id"])
+        self.assertEqual(api["tasks"], [])
+        self.assertEqual(api["pending"], [question])
+        self.assertEqual(api["mission"]["state"], snapshot["state"])
+        self.start(draft=True)
+        self.assertNotEqual(runner.invoke(main, [*args[:-1], self.mid, "--post", "note"]).exit_code, 0)
+
+    def test_project_onboarding_uses_only_the_running_interpreter(self):
+        from labtree.server import create_app
+
+        venv = self.root / "LabTree preview"
+        venv.mkdir()
+        python = venv / "python"
+        entry = venv / "labtree"
+        with patch("labtree.server.register_project"), patch("labtree.server.list_projects", return_value=[]):
+            client = TestClient(create_app(self.store.root))
+            with patch.object(sys, "executable", str(python)), patch.object(sys, "prefix", str(venv)):
+                data = client.get("/api/projects").json()
+                guide = data["onboarding"]
+                self.assertEqual(set(guide), {"cli", "home"})
+                self.assertEqual(guide["home"], str(self.root / "operator"))
+                self.assertEqual(shlex.split(guide["cli"]), [str(python), "-m", "labtree.cli"])
+                entry.touch(mode=0o700)
+                guide = client.get("/api/projects").json()["onboarding"]
+                self.assertEqual(shlex.split(guide["cli"]), [str(entry)])
+
+    def test_project_creation_preserves_existing_configuration(self):
+        from labtree.server import create_app
+
+        before = self.store.config_path.read_bytes()
+        with patch("labtree.server.register_project"), patch("labtree.server.list_projects", return_value=[]):
+            client = TestClient(create_app(self.store.root))
+            target = {"path": str(self.store.root), "name": "replacement"}
+            self.assertEqual(client.post("/api/projects/create", json=target).status_code, 409)
+            self.assertEqual(
+                client.post("/api/projects/switch", json={"path": target["path"]}).status_code, 200
+            )
+            self.assertEqual(self.store.config_path.read_bytes(), before)
+            self.assertFalse((self.store.root / "AGENTS.md").exists())
+            self.assertEqual(
+                client.post(
+                    "/api/projects/create",
+                    json={"name": "new", "path": str(self.root / "new"), "with_agents_md": False},
+                ).status_code,
+                200,
+            )
+            self.assertFalse((self.root / "new" / ".labtree" / "runtime.db").exists())
 
     def test_isolation_api_retry_and_dag(self):
         other = LabTreeStore(self.root / "manual")

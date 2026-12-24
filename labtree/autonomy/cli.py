@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from functools import wraps
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import click
 from labtree.store import LabTreeStore, find_repo_root
 
 from . import agents, evidence, insights, resources, scheduler, service
-from .schema import Access, BudgetPreview, Control, Start, parse_command
+from .schema import Access, BudgetPreview, Control, Message, Start, parse_command
 from .storage import access_for, authorize, database, find, operator, rows
 
 
@@ -96,6 +97,28 @@ def context(store, task):
         return row["context"] or agents.prompt(store, db, row)
 
 
+@group.command("attach")
+@click.argument("mission")
+@click.option("--after", type=click.IntRange(min=0), help="Only return updates after this cursor.")
+@click.option("--post", help="Share one discussion note. Use - to read it from stdin.")
+@click.option("--key", help="Idempotency key for retrying the same note.")
+@command
+def attach(store, mission, after, post, key):
+    """Read an exploration in your coding agent, or post a note without launching a job."""
+    if (post is None and key is not None) or (post is not None and after is not None):
+        raise ValueError("Use --after to read, or --post with an optional --key to write")
+    if post == "-":
+        post = sys.stdin.read()
+    with database(store, write=post is not None) as db:
+        if post is None:
+            return evidence.discussion(db, mission, after)
+        ident = service.apply(
+            store, db, mission, Message(text=post), source="coding-agent",
+            request_id=f"coding-agent:{key}" if key else None,
+        )
+        return {"mission": mission, "id": ident, "source": "coding-agent"}
+
+
 @group.command("budget")
 @click.argument("text")
 @click.option("--mission")
@@ -124,9 +147,10 @@ def schema(store):
 @click.option("--options", help="Start settings as JSON or @filename.")
 @click.option("--budget", "budget_text", help="Explicit limits, e.g. 2h, 4 agents, 12 runs.")
 @click.option("--ideas-only", is_flag=True)
+@click.option("--draft", is_flag=True, help="Save without scheduling work or starting the budget clock.")
 @click.option("--background", is_flag=True, help="Also start the project worker.")
 @command
-def explore(store, goal, mode, provider, options, ideas_only, background, budget_text):
+def explore(store, goal, mode, provider, options, ideas_only, background, budget_text, draft):
     """Start a mission and print its ID."""
     data = read_json(options) if options else {}
     if budget_text:
@@ -137,11 +161,27 @@ def explore(store, goal, mode, provider, options, ideas_only, background, budget
         data["mode"] = mode
     if ideas_only:
         data["ideas_only"] = True
+    if draft:
+        data["draft"] = True
+    spec = Start.model_validate(dict(data, goal=goal))
+    if spec.draft and background:
+        raise ValueError("Drafts cannot start a worker")
     with database(store) as db:
-        ident = service.start(store, db, Start.model_validate(dict(data, goal=goal)))
+        ident = service.start(store, db, spec)
     click.echo(ident)
-    if background:
+    if background and spec.mode != "manual":
         scheduler.background(store)
+
+
+@group.command("start")
+@click.argument("mission")
+@command
+def start(store, mission):
+    """Start a draft or ensure a worker is present for an active mission."""
+    with database(store) as db:
+        needs_worker = service.activate(store, db, mission)
+    status = scheduler.ensure_worker(store) if needs_worker else scheduler.worker_status(store)
+    return {"id": mission, "worker": status}
 
 
 @click.command()
@@ -151,10 +191,7 @@ def explore(store, goal, mode, provider, options, ideas_only, background, budget
 @command
 def action(store, mission, payload, key):
     """Apply one validated action, supplied as JSON or @filename."""
-    with database(store) as db:
-        return service.apply(
-            store, db, mission, parse_command.validate_python(read_json(payload)), request_id=key
-        )
+    return scheduler.submit_action(store, mission, parse_command.validate_python(read_json(payload)), key)
 
 
 @click.command()
@@ -226,7 +263,7 @@ def toggle(name):
                 mids = [
                     r[0]
                     for r in db.execute(
-                        "SELECT id FROM missions WHERE state NOT IN ('completed','stopped','stopping')"
+                        "SELECT id FROM missions WHERE state NOT IN ('draft','completed','stopped','stopping')"
                     )
                 ]
                 return {mid: service.apply(store, db, mid, Control(action=name)) for mid in mids}

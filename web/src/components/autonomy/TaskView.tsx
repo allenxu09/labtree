@@ -1,0 +1,222 @@
+import { taskActivity, taskInstruction, rejectionReason } from '../../autonomy/activity';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRightLeft, ChevronDown, ChevronRight, Eye, History, MessageSquare, Search } from 'lucide-react';
+import { formatDuration, formatUnixTime, LIVE_TASK_STATES, TASK_STATE_META } from '../../autonomy/lineage';
+import type { ControlAction, MissionSnapshot, TaskContextResponse, TaskRow, TaskState } from '../../autonomy/types';
+import { cn } from '../../lib/utils';
+import { Button } from '../ui/button';
+import { providerName } from './ActionForm';
+import { canHandoff } from './ExecutionBar';
+import { MarkdownView } from './MarkdownView';
+import type { OrchestratePreset } from './OrchestratePanel';
+
+interface TaskViewProps {
+  snapshot: MissionSnapshot;
+  workerRunning: boolean;
+  isDemo: boolean;
+  leases: Record<string, unknown> | unknown[];
+  initialTask?: string | null;
+  onMessage: (task: TaskRow) => void;
+  onRequestControl: (action: ControlAction, scope?: { node?: string | null; task?: string | null }) => void;
+  onOrchestrate: (preset: OrchestratePreset) => void;
+  onInspectContext: (taskId: string) => Promise<TaskContextResponse>;
+  onJumpToNode: (id: string) => void;
+  onOpenLogs: () => void;
+  onConversation: (task?: string) => void;
+}
+
+const dot = { green: 'bg-green', orange: 'bg-orange', red: 'bg-red', accent: 'bg-accent', neutral: 'bg-ink-3' };
+const columns = 'grid grid-cols-[5rem_minmax(0,1fr)_1rem] items-center gap-x-3 px-3 sm:grid-cols-[6rem_minmax(0,1fr)_7rem_1rem] sm:px-4 md:grid-cols-[6rem_minmax(0,1fr)_7rem_8rem_1rem] lg:grid-cols-[6rem_minmax(0,1fr)_8rem_8rem_8rem_1rem]';
+const smallButton = 'max-sm:min-h-11';
+
+function TaskContext({ id, inspect }: { id: string; inspect: TaskViewProps['onInspectContext'] }) {
+  const [data, setData] = useState<TaskContextResponse>();
+  const [error, setError] = useState('');
+  const [raw, setRaw] = useState(false);
+  useEffect(() => {
+    let active = true;
+    inspect(id).then((value) => { if (active) setData(value); })
+      .catch((err) => { if (active) setError(err instanceof Error ? err.message : '读取上下文失败'); });
+    return () => { active = false; };
+  }, [id, inspect]);
+  if (error) return <p role="alert" className="text-red">{error}</p>;
+  if (!data) return <p role="status">读取中…</p>;
+  if (!data.prompt) return <p>该任务没有提示词。</p>;
+  return (
+    <div className="border-t border-line pt-2">
+      <div className="mb-2 flex items-center justify-between text-copy-13 text-ink-2">
+        <span>{data.sent ? '已发送' : '发送前预览'} · {Array.from(data.prompt).length.toLocaleString()} 字符</span>
+        <Button variant="ghost" size="sm" className={smallButton} onClick={() => setRaw(!raw)}>
+          {raw ? '查看渲染' : '查看原文'}
+        </Button>
+      </div>
+      <div className="max-h-[40dvh] overflow-auto overscroll-contain [overflow-wrap:anywhere]">
+        {raw ? <pre className="whitespace-pre-wrap">{data.prompt}</pre> : <MarkdownView text={data.prompt} />}
+      </div>
+    </div>
+  );
+}
+
+function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: string) => void; controls: TaskViewProps }) {
+  const { snapshot, onJumpToNode, onMessage, onOrchestrate, onRequestControl, onInspectContext } = controls;
+  const [showContext, setShowContext] = useState(false);
+  const rejected = snapshot.events.filter(e => e.kind === 'rejected' && e.source === task.id);
+  const actual = snapshot.events.filter(e => e.kind === 'provider' && e.body.task === task.id).at(-1)?.body;
+  const runtime = actual ?? task.request;
+  const history = snapshot.events.filter((e) =>
+    ['handoff', 'recovery', 'lost', 'reconnected', 'fallback', 'provider_blocked'].includes(e.kind)
+    && [e.body.task, e.body.previous].includes(task.id));
+  const canStop = ['running', 'starting', 'queued', 'held'].includes(task.state);
+  return (
+    <div className="space-y-3 border-t border-line bg-inset px-3 py-4 text-sm sm:px-4 [overflow-wrap:anywhere]">
+      <p className="font-medium">{taskInstruction(task) || task.id}</p>
+      {rejected.map(e => <p key={e.id} className="text-copy-13 text-orange">操作 {e.body.action + 1} 被拒 · {rejectionReason(e.body)}</p>)}
+      {task.summary && <MarkdownView text={task.summary} />}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-copy-13 text-ink-2">
+        <code>{task.id}</code>
+        {task.node && <button className="underline underline-offset-2 hover:text-ink" onClick={() => onJumpToNode(task.node!)}>{task.node}</button>}
+        <span>{task.provider ? providerName[task.provider] : String(task.request.target || task.request.provider || '本地')}</span>
+        {task.kind !== 'run' && <span>{actual ? '调用' : '计划'} · {String(runtime.model || '默认模型')} · Effort {String(runtime.effort || '默认')}</span>}
+        {typeof task.usage?.input_tokens === 'number' && <span>输入 {task.usage.input_tokens.toLocaleString()} tokens</span>}
+        {typeof task.usage?.cached_input_tokens === 'number' && <span>其中缓存 {task.usage.cached_input_tokens.toLocaleString()}</span>}
+        {typeof task.usage?.output_tokens === 'number' && <span>输出 {task.usage.output_tokens.toLocaleString()} tokens</span>}
+        {task.devices.length > 0 && <span>GPU {task.devices.join(', ')}</span>}
+        <span>创建于 {formatUnixTime(task.created)}</span>
+        {task.ended && task.started && <span>用时 {formatDuration(task.ended - task.started)}</span>}
+      </div>
+      {history.map(({ id, kind, body }) => {
+        const next = body.previous === task.id;
+        const linked = String(next ? body.task : body.previous);
+        const transfer = kind === 'handoff' || kind === 'recovery';
+        const label = kind === 'lost' ? '连接中断' : kind === 'reconnected' ? '已重新连接' :
+          kind === 'provider_blocked' ? String(body.provider) + ' 暂不可用' :
+          kind === 'fallback' ? String(body.from) + ' → ' + String(body.to) :
+          (kind === 'handoff' ? '交接' : '续跑') + (next ? '至' : '自');
+        return (
+          <div key={id} className="flex flex-wrap items-center gap-2 text-copy-13 text-ink-2">
+            <ArrowRightLeft className="size-4" aria-hidden />{label}
+            {transfer && (snapshot.tasks.some((t) => t.id === linked)
+              ? <button className="font-mono underline underline-offset-2" onClick={() => select(linked)}>{linked}</button>
+              : <code>{linked}</code>)}
+          </div>
+        );
+      })}
+      <div className="flex flex-wrap gap-2">
+        {!['completed','stopped'].includes(snapshot.mission.state) && <Button variant="outline" size="sm" className={smallButton} onClick={() => onMessage(task)}>
+          <MessageSquare className="size-4" aria-hidden />留言
+        </Button>}
+        <Button variant="outline" size="sm" onClick={() => controls.onConversation(task.id)}>查看会话</Button>
+        {task.kind !== 'run' && <Button variant="outline" size="sm" className={smallButton} aria-expanded={showContext} onClick={() => setShowContext(!showContext)}>
+          <Eye className="size-4" aria-hidden />{showContext ? '收起上下文' : '上下文'}
+        </Button>}
+        {canHandoff(task) && ['active', 'paused'].includes(snapshot.mission.state) && (
+          <Button variant="outline" size="sm" className={smallButton} onClick={() => onOrchestrate({ kind: 'handoff', task: task.id })}>交接</Button>
+        )}
+        {task.state === 'unknown' && <Button variant="outline" size="sm" className={smallButton} onClick={() => onRequestControl('reconcile', { task: task.id })}>核实</Button>}
+        {canStop && snapshot.mission.state !== 'completed' && <Button variant="outline" size="sm" className={cn(smallButton, 'text-red hover:bg-red-tint')} onClick={() => onRequestControl('stop', { task: task.id })}>停止任务</Button>}
+      </div>
+      {showContext && <TaskContext id={task.id} inspect={onInspectContext} />}
+    </div>
+  );
+}
+
+export function TaskView(props: TaskViewProps) {
+  const { snapshot, workerRunning, isDemo, leases, initialTask, onOpenLogs } = props;
+  const { tasks, usage } = snapshot;
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('');
+  const [expanded, setExpanded] = useState(initialTask);
+  const selected = useRef<HTMLButtonElement>(null);
+  const select = (id?: string | null) => {
+    setQuery('');
+    setStatus('');
+    setExpanded(id);
+  };
+  useEffect(() => { select(initialTask); }, [initialTask, snapshot.mission.id]);
+  useEffect(() => {
+    if (expanded) selected.current?.scrollIntoView({ block: 'nearest' });
+  }, [expanded]);
+  const activity = useMemo(() => taskActivity(snapshot), [snapshot]);
+  const needle = query.trim().toLowerCase();
+  const visible = [...tasks].reverse().filter((task) =>
+    (!status || task.state === status) &&
+    [task.id, task.node, activity.get(task.id)?.title, activity.get(task.id)?.role, task.summary, task.request.instruction, task.request.command, task.provider, task.request.target]
+      .join(' ').toLowerCase().includes(needle));
+  const live = tasks.filter((task) => LIVE_TASK_STATES.has(task.state)).length;
+  const waiting = tasks.filter((task) => ['queued', 'held'].includes(task.state)).length;
+  const rented = Object.keys(leases).length;
+
+  return (
+    <div className="h-full min-w-0 overflow-y-auto px-4 pt-5 pb-8 sm:px-6">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <label className="flex h-9 min-w-0 basis-full items-center gap-2 rounded-control border border-line-strong bg-surface px-3 focus-within:border-ink sm:max-w-md sm:flex-1 max-sm:h-11">
+          <Search className="size-4 text-ink-3" aria-hidden />
+          <input type="search" aria-label="搜索任务" placeholder="搜索任务、节点或模型…" value={query} onChange={(e) => setQuery(e.target.value)}
+            className="min-w-0 flex-1 text-base outline-none focus-visible:outline-none sm:text-sm" />
+        </label>
+        <div className="relative">
+          <select aria-label="任务状态" value={status} onChange={(e) => setStatus(e.target.value)}
+            className="h-9 appearance-none rounded-control border border-line-strong bg-surface pr-8 pl-3 text-sm hover:bg-hover max-sm:h-11">
+            <option value="">全部状态</option>
+            {(Object.keys(TASK_STATE_META) as TaskState[]).map((value) =>
+              <option key={value} value={value}>{TASK_STATE_META[value].label}</option>)}
+          </select>
+          <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-ink-2" />
+        </div>
+        <Button variant="outline" className="ml-auto max-sm:h-11" onClick={onOpenLogs}><History className="size-4" aria-hidden />活动记录</Button>
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-copy-13 tabular-nums text-ink-2">
+        <span>{isDemo ? '示例' : workerRunning ? '调度器在线' : '调度器离线'}</span>
+        <span>运行 {live} / {snapshot.mission.spec.limits.parallel}</span>
+        <span>排队 {waiting}</span>
+        {rented > 0 && <span>已占用设备 {rented}</span>}
+        <span>GPU {(usage.gpu_seconds / 3600).toFixed(2)} h</span>
+        <span>已用 {formatDuration(usage.elapsed)}</span>
+        {usage.reported_usd != null && <span>费用 ${usage.reported_usd.toFixed(2)}</span>}
+      </div>
+      <div className="overflow-hidden rounded-control border border-line bg-surface">
+        <div className={cn(columns, 'min-h-9 border-b border-line bg-inset text-copy-13 text-ink-2')}>
+          <span>状态</span><span>任务</span><span className="hidden lg:block">节点</span>
+          <span className="hidden sm:block">执行端</span><span className="hidden text-right md:block">更新时间</span>
+        </div>
+        {visible.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-center gap-2 py-12 text-sm text-ink-2" role="status">
+            {tasks.length ? '没有匹配的任务' : '尚未派发任务'}
+            {tasks.length > 0 && <Button variant="ghost" size="sm" onClick={() => select(null)}>清除筛选</Button>}
+          </div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {visible.map((task) => {
+              const meta = TASK_STATE_META[task.state];
+              const open = expanded === task.id;
+              const { title: label, role, rejected } = activity.get(task.id)!;
+              return (
+                <li key={task.id}>
+                  <button ref={open ? selected : undefined} type="button" aria-expanded={open}
+                    className={cn(columns, 'min-h-12 w-full text-left text-sm leading-5 hover:bg-inset focus-visible:-outline-offset-2', open && 'bg-inset')}
+                    onClick={() => setExpanded(open ? null : task.id)}>
+                    <span title={meta.hint} className="flex items-center gap-2 text-copy-13">
+                      <span aria-hidden className={cn('size-2 shrink-0 rounded-full', dot[meta.tone])} />{meta.label}
+                    </span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="w-14 shrink-0 text-copy-13 tabular-nums text-ink-2">{role}</span>
+                      <span className="truncate font-medium" title={label}>{label}</span>
+                      {!!rejected.length && <span className="shrink-0 text-copy-13 text-orange">{rejected.length} 项被拒</span>}
+                    </span>
+                    <span className="hidden truncate font-mono text-copy-13 text-ink-2 lg:block">{task.node || '—'}</span>
+                    <span className="hidden truncate text-copy-13 text-ink-2 sm:block">
+                      {task.provider ? providerName[task.provider] : String(task.request.target || task.request.provider || '本地')}
+                    </span>
+                    <time className="hidden text-right text-copy-13 tabular-nums text-ink-2 md:block">{formatUnixTime(task.ended || task.started || task.created)}</time>
+                    <ChevronRight aria-hidden className={cn('size-4 text-ink-3', open && 'rotate-90')} />
+                  </button>
+                  {open && <TaskDetails task={task} controls={props} select={select} />}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

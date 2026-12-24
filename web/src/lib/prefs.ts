@@ -1,5 +1,5 @@
 export type DisplayTimezone = 'Asia/Shanghai' | 'local' | 'UTC';
-export type DefaultViewTab = 'overview' | 'charts' | 'storyline';
+export type DefaultViewTab = 'pulse' | 'explore' | 'overview' | 'charts' | 'storyline';
 
 export interface UserPrefs {
   sparklineWindowMin: 5 | 10 | 30 | 60;
@@ -22,7 +22,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   defaultSeriesMode: 'grouped',
   sseEnabled: true,
   timezone: 'Asia/Shanghai',
-  defaultTab: 'overview',
+  defaultTab: 'pulse',
   animationsEnabled: true,
   chartColumns: 3,
 };

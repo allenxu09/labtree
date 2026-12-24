@@ -33,7 +33,8 @@ For independent draws, use the optional sample action. Choose count, providers a
 perspectives according to the remaining turns. Use `labtree insights ID` to inspect
 the assumptions covered, untested routes, work that reached validation and the
 evidence behind preferences. Reuse a mechanism label for equivalent proposals.
-Keep explicit idea and contribution IDs when forking or combining. Multiple groups
+Use [the fork and verdict rules](exploration.md) when recording proposals, combining
+nodes or correcting a rejected action. Multiple groups
 can contribute to one result. Do not treat association as evidence of causation.
 
 Use `labtree autonomy budget "..." --mission ID` before translating a budget edit.

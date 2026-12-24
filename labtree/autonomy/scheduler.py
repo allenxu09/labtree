@@ -8,12 +8,22 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 from . import resources
 from .evidence import output_dir, report
 from .schema import Control, Dispatch
-from .service import LIVE, OPEN, TERMINAL, control, pending_blockers, queue
+from .service import (
+    LIVE,
+    OPEN,
+    TERMINAL,
+    apply,
+    control,
+    lead_request,
+    pending_blockers,
+    queue,
+)
 from .storage import (
     access_for,
     database,
@@ -46,7 +56,7 @@ def abandoned(store, task, now):
 def tick(store, db, mid, now):
     m, spec = mission(db, mid)
     state = m["state"]
-    if state in TERMINAL:
+    if state == "draft" or state in TERMINAL:
         return []
     jobs = tasks(db, mid, private=True)
     for t in jobs:
@@ -144,7 +154,10 @@ def tick(store, db, mid, now):
         if free <= 0:
             break
         ident = t["id"]
-        if t["node"] in blocked or None in blocked:
+        if t["kind"] == "lead" and any(other["kind"] == "lead" for other in live):
+            continue
+        question = lead_request(db, t)
+        if (t["node"] in blocked or None in blocked) and (not question or question["intent"] == "execute"):
             continue
         req = Dispatch.model_validate(t["request"])
         depends = [find(db, "tasks", latest(i))["state"] for i in req.after]
@@ -201,6 +214,8 @@ def tick(store, db, mid, now):
             if not provider:
                 set_state(db, mid, "paused", "No permitted CLI available")
                 break
+        if question and question["intent"] == "execute" and state == "waiting":
+            set_state(db, mid, "active", "Lead instruction")
         attempt = key("attempt")
         db.execute(
             "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=?,devices=? "
@@ -216,10 +231,60 @@ def tick(store, db, mid, now):
     return claims
 
 
+def submit_action(store, mid, command, request_id=None):
+    """A user-initiated follow-up gets one isolated, read-only call. Never restart a queue."""
+    with database(store) as db:
+        event = apply(store, db, mid, command, request_id=request_id)
+        if command.op != "lead" or not command.after_completion:
+            return event
+        # Duplicate requests resolve to their receipt, without relaunching the answer.
+        job = db.execute(
+            "SELECT id,request FROM tasks WHERE mission=? AND origin=? AND kind='lead' AND state='queued'",
+            (mid, event),
+        ).fetchone()
+        if not job:
+            return event
+        provider = json.loads(job["request"])["provider"]
+        if not shutil.which(provider):
+            raise ValueError(f"找不到 {provider}，请检查本机安装。")
+        ident, now, attempt = job["id"], time.time(), key("attempt")
+        _, spec = mission(db, mid)
+        db.execute(
+            "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=? WHERE id=?",
+            (now, now + spec.limits.task_seconds, attempt, provider, ident),
+        )
+        record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": []})
+    try:
+        process = launch(store, ident, attempt)
+    except OSError:
+        with database(store) as db:
+            db.execute(
+                "UPDATE tasks SET state='failed',ended=?,summary=? WHERE id=?",
+                (time.time(), "无法启动追问", ident),
+            )
+            record(
+                db,
+                mid,
+                "result",
+                {"task": ident, "state": "failed", "summary": "无法启动追问"},
+                ident,
+            )
+        raise
+    threading.Thread(target=process.wait, daemon=True).start()
+    return event
+
+
 def launch(store, ident, attempt, reconnect=False):
     folder = output_dir(store, ident).parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    argv = [sys.executable, "-m", "labtree.autonomy.runner", str(store.root), ident, attempt]
+    argv = [
+        sys.executable,
+        "-m",
+        "labtree.autonomy.runner",
+        str(store.root),
+        ident,
+        attempt,
+    ]
     if reconnect:
         argv.append("--reconnect")
     with (folder / "supervisor.log").open("ab") as log:
@@ -280,6 +345,34 @@ def reconnect(store, ident):
     return launch(store, ident, attempt, True)
 
 
+def worker_status(store):
+    """A PID left on disk after a crash is not a live scheduler."""
+    try:
+        with (store.dir / "worker.lock").open() as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pid = lock.read().strip()
+                return {"running": True, "pid": int(pid) if pid.isdecimal() else None}
+    except FileNotFoundError:
+        pass
+    return {"running": False, "pid": None}
+
+
+def ensure_worker(store):
+    status = worker_status(store)
+    if status["running"]:
+        return status
+    proc = background(store)
+    until = time.monotonic() + 3
+    while time.monotonic() < until:
+        status = worker_status(store)
+        if status["running"] or proc.poll() is not None:
+            break
+        time.sleep(0.04)
+    return status
+
+
 def worker(store, once=False):
     access_for(store)
     with (store.dir / "worker.lock").open("a+") as lock:
@@ -299,7 +392,9 @@ def worker(store, once=False):
             with database(store, write=False) as db:
                 active = [
                     r[0]
-                    for r in db.execute("SELECT id FROM missions WHERE state NOT IN ('completed','stopped')")
+                    for r in db.execute(
+                        "SELECT id FROM missions WHERE state NOT IN ('draft','completed','stopped')"
+                    )
                 ]
             for mid in active:
                 with database(store) as db:

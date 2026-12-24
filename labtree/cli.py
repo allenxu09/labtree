@@ -98,7 +98,10 @@ def cmd_init(
         if gpu_cmd or rsync_cmd
         else None,
     )
-    store.init(cfg)
+    try:
+        store.init(cfg)
+    except FileExistsError as exc:
+        raise click.ClickException("A .labtree project already exists. Open it without running init.") from exc
     register_project(store.root, name=cfg.name, subtitle=cfg.subtitle)
     click.echo(f"Initialized {store.dir}")
 

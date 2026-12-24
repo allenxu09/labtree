@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 Provider = Literal["codex", "claude", "agy"]
+Effort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")]
 Text = Annotated[str, Field(min_length=1, max_length=32000)]
 Context = Literal["fresh", "informed", "focused", "review"]
@@ -70,11 +71,34 @@ class BudgetPreview(Model):
     mission: ID | None = None
 
 
+class Scope(Model):
+    nodes: list[ID] = []
+    ideas: list[ID] = []
+
+
+def check_effort(provider, effort):
+    if not effort or provider == "codex":
+        return
+    if effort in ("minimal", "ultra", "persistent") or (provider == "claude" and effort == "none"):
+        raise ValueError(f"{provider} does not support effort {effort}")
+
+
+class Subagent(Model):
+    provider: Provider | None = None
+    model: str = ""
+    effort: Effort = ""
+    instructions: str = Field(default="", max_length=4000)
+
+
 class Start(Model):
+    draft: bool = False
+    scope: Scope = Scope()
     goal: Text
     mode: Literal["manual", "assisted", "autonomous"] = "assisted"
     providers: list[Provider] = []
     models: dict[Provider, str] = {}
+    efforts: dict[Provider, Effort] = {}
+    subagent: Subagent = Subagent()
     strategy: str = "auto"
     limits: Budget = Budget()
     budget_text: Text | None = None
@@ -127,6 +151,7 @@ class Dispatch(Model):
     inputs: list[ID] = []
     provider: Provider | None = None
     model: str = ""
+    effort: Effort = ""
     resume: ID | None = None
     edit: bool = False
     target: ID | None = None
@@ -147,6 +172,8 @@ class Sample(Model):
     count: int = Field(default=3, ge=1, le=64)
     perspectives: list[Text] = []
     providers: list[Provider] = []
+    model: str = ""
+    effort: Effort = ""
     node: ID | None = None
     context: Context = "fresh"
     inputs: list[ID] = []
@@ -158,6 +185,7 @@ class Handoff(Model):
     provider: Provider
     instruction: Text
     model: str = ""
+    effort: Effort = ""
 
 
 class Protocol(Model):
@@ -242,6 +270,8 @@ class Change(Model):
     budget_text: Text | None = None
     providers: list[Provider] | None = None
     models: dict[Provider, str] | None = None
+    efforts: dict[Provider, Effort] | None = None
+    subagent: Subagent | None = None
     wake_after: int | None = Field(default=None, gt=0)
 
 
@@ -251,6 +281,14 @@ class Control(Model):
     node: ID | None = None
     task: ID | None = None
     note: str = ""
+
+
+class Lead(Model):
+    op: Literal["lead"] = "lead"
+    after_completion: bool = False
+    intent: Literal["discuss", "suggest", "execute"]
+    text: Text
+    targets: list[ID] = []
 
 
 class Message(Model):
@@ -284,6 +322,7 @@ Command = Annotated[
     | Change
     | Control
     | Message
+    | Lead
     | Verdict,
     Field(discriminator="op"),
 ]

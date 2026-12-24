@@ -139,7 +139,8 @@ class LabTreeStore:
         return self.config_path.exists()
 
     def init(self, config: ProjectConfig) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
+        # Reserve a new project atomically. Opening one must never reset its configuration.
+        self.dir.mkdir(parents=True)
         self.save_config(config)
         if not self.tree_path.exists():
             self.tree_path.write_text("", encoding="utf-8")

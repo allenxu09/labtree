@@ -1,45 +1,18 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronsUpDown, Eye, EyeOff, FolderPlus, Plus, RotateCcw, Search } from 'lucide-react';
+import { Check, ChevronDown, Eye, EyeOff, Plus, RotateCcw, Search } from 'lucide-react';
 import { armLabel, regimeLabel } from '../lib/aliases';
 import { SWATCH_PALETTE } from '../lib/colors';
 import { useHoverReadout } from '../lib/hoverStore';
 import { cn } from '../lib/utils';
-import { LabTreeLogo } from './LabTreeLogo';
 import type {
   AliasGlossary,
   CurveSeries,
   NodeStatus,
-  ProjectEntry,
   ResearchNode,
 } from '../types';
 
-export type NavView = 'overview' | 'charts' | 'storyline' | 'notes';
+export type NavView = 'conversation' | 'settings' | 'new-mission' | 'dispatch' | 'pulse' | 'logs' | 'tasks' | 'explore' | 'compare' | 'overview' | 'charts' | 'storyline' | 'notes';
 export type SeriesMode = 'grouped' | 'seeds';
-
-interface SidebarProps {
-  projectName: string;
-  projectSubtitle?: string;
-  currentRepoPath: string;
-  projects: ProjectEntry[];
-  onSwitchProject: (path: string) => Promise<void>;
-  onOpenNewProject: () => void;
-  onOpenNewNode: () => void;
-  nodes: ResearchNode[];
-  selectedNodeId: string | null;
-  onSelectNode: (id: string) => void;
-  seriesMode: SeriesMode;
-  onSeriesModeChange: (m: SeriesMode) => void;
-  series: CurveSeries[];
-  hiddenIds: Set<string>;
-  onToggleSeries: (id: string) => void;
-  onSolo: (id: string) => void;
-  hoveredId: string | null;
-  onHoverSeries: (id: string | null) => void;
-  colorMap: Map<string, string>;
-  customColors?: Record<string, string>;
-  onChangeSeriesColor?: (id: string, color: string | null) => void;
-  aliases?: AliasGlossary;
-}
 
 const NODE_DOT: Record<NodeStatus, string> = {
   bet: 'bg-[#4e9553]',
@@ -66,10 +39,6 @@ function orderNodes(nodes: ResearchNode[]): ResearchNode[] {
   };
   visit(null);
   return out;
-}
-
-function shortPath(p: string): string {
-  return p.replace(/^\/Users\/[^/]+/, '~');
 }
 
 function fmtHoverVal(val: number, unit: string): string {
@@ -111,7 +80,7 @@ interface SeriesListProps {
   aliases?: AliasGlossary;
 }
 
-const SidebarSeriesSection = memo(function SidebarSeriesSection({
+export const SidebarSeriesSection = memo(function SidebarSeriesSection({
   seriesMode,
   onSeriesModeChange,
   series,
@@ -161,10 +130,10 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
   }, [series, search, aliases]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-3 pt-4">
-      <div className="mb-2.5 flex items-center justify-between px-2">
-        <span className="text-[12.5px] font-medium text-[#8C939D]">实验曲线</span>
-        <div className="inline-flex rounded-md bg-[#F3F4F6] p-0.5 text-[12px]">
+    <div className="flex min-h-0 flex-1 flex-col pt-3">
+      <div className="mb-2.5 flex items-center justify-between px-1.5">
+        <span className="text-[13px] font-medium text-ink-3">实验曲线</span>
+        <div className="inline-flex rounded-md bg-hover-2 p-0.5 text-[12px]">
           <button
             type="button"
             onClick={() => onSeriesModeChange('grouped')}
@@ -195,14 +164,14 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
           <span className="shrink-0 font-semibold">Step {hoverReadout.step}</span>
         </div>
       ) : (
-        <div className="relative mb-3 px-1">
+        <div className="relative mb-2 px-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="搜索实验名"
-            className="h-9 w-full rounded-lg border border-[#E5E8EB] bg-white pl-9 pr-3 text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1C74DD] focus:outline-none"
+            className="h-8 w-full rounded-md border border-line bg-white pl-9 pr-3 text-[13.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1C74DD] focus:outline-none"
           />
         </div>
       )}
@@ -235,15 +204,15 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                 onMouseLeave={() => onHoverSeries(null)}
                 title={`${label}${regText ? ` · ${regText}` : ''}`}
                 className={cn(
-                  'group/series relative flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
-                  hovered ? 'bg-[#F3F4F6]' : 'hover:bg-[#F9FAFB]',
+                  'group/series relative flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left transition-colors cursor-pointer',
+                  hovered ? 'bg-[#F3F4F6]' : 'hover:bg-hover',
                   !visible && 'opacity-45',
                 )}
               >
                 {visible ? (
-                  <Eye className="h-4 w-4 shrink-0 text-[#4B8BF5]" />
+                  <Eye className="h-4 w-4 shrink-0 text-ink-3" />
                 ) : (
-                  <EyeOff className="h-4 w-4 shrink-0 text-[#C0C4CC]" />
+                  <EyeOff className="h-4 w-4 shrink-0 text-ink-3" />
                 )}
                 <button
                   type="button"
@@ -272,7 +241,7 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13.5px] text-[#1F2937]">{label}</div>
                   {regText && (
-                    <div className="truncate text-[12px] text-[#8C939D]">{regText}</div>
+                    <div className="truncate text-[12px] text-ink-3">{regText}</div>
                   )}
                 </div>
                 <button
@@ -286,7 +255,7 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                 </button>
                 {liveVal !== undefined && (
                   <span
-                    className="shrink-0 font-mono font-semibold tabular-nums text-[12.5px]"
+                    className="shrink-0 font-mono font-semibold tabular-nums text-[13px]"
                     style={{ color }}
                   >
                     {fmtHoverVal(liveVal, hoverReadout?.unit || '')}
@@ -332,7 +301,7 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
               })}
             </div>
             <div className="mt-2.5 flex items-center justify-between border-t border-[#F0F2F5] pt-2">
-              <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[#6B7280] cursor-pointer hover:text-[#111827]">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#6B7280] cursor-pointer hover:text-[#111827]">
                 <input
                   type="color"
                   value={curColor.startsWith('#') ? curColor : '#2563EB'}
@@ -348,7 +317,7 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                     onChangeSeriesColor(colorPicker.id, null);
                     setColorPicker(null);
                   }}
-                  className="inline-flex items-center gap-1 text-[11.5px] text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                  className="inline-flex items-center gap-1 text-xs text-[#6B7280] hover:text-[#111827] cursor-pointer"
                 >
                   <RotateCcw className="h-3 w-3" />
                   重置
@@ -362,200 +331,41 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
   );
 });
 
-export const Sidebar = memo(function Sidebar({
-  projectName,
-  projectSubtitle,
-  currentRepoPath,
-  projects,
-  onSwitchProject,
-  onOpenNewProject,
-  onOpenNewNode,
-  nodes,
-  selectedNodeId,
-  onSelectNode,
-  seriesMode,
-  onSeriesModeChange,
-  series,
-  hiddenIds,
-  onToggleSeries,
-  onSolo,
-  hoveredId,
-  onHoverSeries,
-  colorMap,
-  customColors,
-  onChangeSeriesColor,
-  aliases,
-}: SidebarProps) {
-  const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [switchingPath, setSwitchingPath] = useState<string | null>(null);
+export function NodePicker({ nodes, selectedNodeId, onSelectNode, onOpenNewNode }: {
+  nodes: ResearchNode[];
+  selectedNodeId: string | null;
+  onSelectNode: (id: string) => void;
+  onOpenNewNode?: () => void;
+}) {
   const ordered = useMemo(() => orderNodes(nodes), [nodes]);
-
-  const handleSelectProject = async (path: string) => {
-    if (path === currentRepoPath) {
-      setSwitcherOpen(false);
-      return;
-    }
-    setSwitchingPath(path);
-    try {
-      await onSwitchProject(path);
-      setSwitcherOpen(false);
-    } finally {
-      setSwitchingPath(null);
-    }
-  };
-
+  const current = nodes.find(n => n.id === selectedNodeId);
+  const picker = useRef<HTMLDetailsElement>(null);
+  function close() {
+    if (!picker.current) return;
+    picker.current.open = false;
+    picker.current.querySelector('summary')?.focus();
+  }
   return (
-    <aside className="flex h-screen w-[280px] shrink-0 flex-col border-r border-[#E5E8EB] bg-white select-none">
-      {/* Brand + Multi-Project Switcher */}
-      <div className="relative shrink-0 px-3 pt-2.5 pb-2">
-        <button
-          type="button"
-          onClick={() => setSwitcherOpen((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-[#F3F4F6] transition-colors cursor-pointer"
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <LabTreeLogo className="h-7 w-7 shrink-0" />
-            <div className="min-w-0">
-              <div className="truncate text-[15.5px] font-semibold tracking-tight text-[#111827] leading-tight">
-                {projectName}
-              </div>
-              {projectSubtitle && (
-                <div className="truncate text-[11.5px] text-[#8C939D] leading-tight mt-0.5">
-                  {projectSubtitle}
-                </div>
-              )}
-            </div>
-          </div>
-          <ChevronsUpDown className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
-        </button>
-
-        {switcherOpen && (
-          <div className="absolute left-3 right-3 top-full z-50 mt-1 rounded-xl border border-[#E5E8EB] bg-white p-1.5 shadow-lg">
-            <div className="px-2.5 py-1 text-[11.5px] font-medium text-[#8C939D]">切换科研项目</div>
-            <div className="max-h-56 overflow-y-auto space-y-0.5">
-              {projects.map((p) => {
-                const isCur = p.path === currentRepoPath;
-                return (
-                  <button
-                    key={p.path}
-                    type="button"
-                    disabled={switchingPath === p.path}
-                    onClick={() => handleSelectProject(p.path)}
-                    className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer',
-                      isCur ? 'bg-[#F3F4F6]' : 'hover:bg-[#F9FAFB]',
-                    )}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-[13.5px] font-medium text-[#111827]">
-                          {p.name}
-                        </span>
-                        <span className="text-[11.5px] text-[#9CA3AF] tabular-nums">
-                          {p.node_count} 节点
-                        </span>
-                      </div>
-                      <div className="truncate font-mono text-[11px] text-[#8C939D]">
-                        {shortPath(p.path)}
-                      </div>
-                    </div>
-                    {isCur && <Check className="h-4 w-4 shrink-0 text-[#1C74DD]" />}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mt-1 border-t border-[#F0F2F5] pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  onOpenNewProject();
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#1C74DD] hover:bg-[#F0F7FF] transition-colors cursor-pointer"
-              >
-                <FolderPlus className="h-4 w-4" />
-                <span>新建科研项目</span>
-              </button>
-            </div>
-          </div>
-        )}
+    <details ref={picker} className="relative min-w-0 flex-1"
+      onBlur={e=>{if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open=false}}
+      onKeyDown={e=>{if(e.key==='Escape') close()}}>
+      <summary className="flex h-8 w-fit max-w-full list-none items-center gap-2 rounded-md px-2 font-medium hover:bg-hover [&::-webkit-details-marker]:hidden"
+        title={current?.title} aria-label={'切换版本，当前 '+(current?.title || '无')}>
+        {current&&<span className={cn('size-2 shrink-0 rounded-full', NODE_DOT[current.status])}/>}
+        <span className="truncate">{current?.title || '选择版本'}</span>
+        <ChevronDown size={14} className="text-ink-3"/>
+      </summary>
+      <div className="lt-menu left-0 w-[min(440px,45vw)]">
+        {ordered.map(n=><button key={n.id} className="lt-menu-item" title={n.title} aria-current={n.id===selectedNodeId?'true':undefined}
+          onClick={()=>{close();onSelectNode(n.id)}}>
+          <span className={cn('size-2 shrink-0 rounded-full', NODE_DOT[n.status])}/>
+          <span className="min-w-0 flex-1 truncate">{n.title}</span>
+          {n.id===selectedNodeId&&<Check size={15}/>}
+        </button>)}
+        {onOpenNewNode&&<div className="mt-1 border-t border-line pt-1">
+          <button className="lt-menu-item" onClick={()=>{close();onOpenNewNode()}}><Plus size={15}/>新建演化节点</button>
+        </div>}
       </div>
-
-      {/* Top Section: Evolution Tree */}
-      <div className="shrink-0 px-3 pb-4 pt-1">
-        <div className="flex items-center justify-between px-2.5 pb-1.5">
-          <span className="text-[12.5px] font-medium text-[#8C939D]">版本演化</span>
-          <button
-            type="button"
-            onClick={onOpenNewNode}
-            title="新建演化节点"
-            className="rounded p-0.5 text-[#8C939D] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {ordered.length === 0 ? (
-          <button
-            type="button"
-            onClick={onOpenNewNode}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#E5E8EB] py-3 text-[13px] text-[#6B7280] hover:border-[#1C74DD] hover:text-[#1C74DD] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>创建第一个版本节点</span>
-          </button>
-        ) : (
-          <nav className="space-y-0.5">
-            {ordered.map((n, idx) => {
-              const active = n.id === selectedNodeId;
-              return (
-                <div key={n.id} className="relative">
-                  {idx > 0 && n.parent && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute -top-1.5 left-[17px] h-2.5 border-l border-[#E5E8EB]"
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onSelectNode(n.id)}
-                    title={`${n.title}${n.benchmark ? ` · ${n.benchmark}` : ''}`}
-                    className={cn(
-                      'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13.5px] transition-colors cursor-pointer',
-                      active
-                        ? 'bg-[#F3F4F6] font-medium text-[#111827]'
-                        : n.status === 'dead'
-                          ? 'text-[#6B7280] hover:bg-[#F9FAFB] hover:text-[#111827]'
-                          : 'text-[#374151] hover:bg-[#F9FAFB] hover:text-[#111827]',
-                    )}
-                  >
-                    <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', NODE_DOT[n.status])} />
-                    <span className="truncate">{n.title}</span>
-                  </button>
-                </div>
-              );
-            })}
-          </nav>
-        )}
-      </div>
-
-      <div className="mx-4 border-t border-[#F0F2F5]" />
-
-      {/* Bottom Section: Experiments List + Live Hover Readout (isolated subscription) */}
-      <SidebarSeriesSection
-        seriesMode={seriesMode}
-        onSeriesModeChange={onSeriesModeChange}
-        series={series}
-        hiddenIds={hiddenIds}
-        onToggleSeries={onToggleSeries}
-        onSolo={onSolo}
-        hoveredId={hoveredId}
-        onHoverSeries={onHoverSeries}
-        colorMap={colorMap}
-        customColors={customColors}
-        onChangeSeriesColor={onChangeSeriesColor}
-        aliases={aliases}
-      />
-    </aside>
+    </details>
   );
-});
+}

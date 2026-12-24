@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, Play, RefreshCw, Settings, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Play, RefreshCw } from 'lucide-react';
 import { fetchConfig, fetchDoctor, saveConfig, testGpuProbe } from '../api';
 import type { DefaultViewTab, DisplayTimezone, UserPrefs } from '../lib/prefs';
 import { cn } from '../lib/utils';
@@ -7,14 +7,15 @@ import type { AutoSyncMode, DoctorResponse, GpuTestResponse } from '../types';
 import { Button } from './ui/button';
 import { SegmentedControl, Switch } from './ui/primitives';
 
-interface SettingsModalProps {
+export type ProjectTab = 'gpu' | 'display' | 'project' | 'doctor';
+
+interface ProjectSettingsProps {
+  tab: ProjectTab;
   prefs: UserPrefs;
   onChangePrefs: (next: UserPrefs) => void;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
-
-type SettingsTab = 'gpu' | 'display' | 'project' | 'doctor';
 
 const POLL_PRESETS = [5, 10, 15, 30, 60];
 const SYNC_INTERVAL_PRESETS = [
@@ -25,8 +26,7 @@ const SYNC_INTERVAL_PRESETS = [
 ];
 const WINDOW_PRESETS: (5 | 10 | 30 | 60)[] = [5, 10, 30, 60];
 
-export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: SettingsModalProps) {
-  const [tab, setTab] = useState<SettingsTab>('gpu');
+export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }: ProjectSettingsProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
@@ -102,10 +102,12 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
     }
   };
 
+  useEffect(() => { void load(); }, []);
   useEffect(() => {
-    load();
-    runDoctor();
-  }, []);
+    setErr(null);
+    setSavedToast(false);
+    if (tab === 'doctor') void runDoctor();
+  }, [tab]);
 
   const handleTestProbe = async () => {
     setTestingProbe(true);
@@ -165,7 +167,7 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
         });
       }
       await load();
-      await runDoctor();
+      if (tab === 'doctor') await runDoctor();
       await onSaved();
       setSavedToast(true);
       window.setTimeout(() => setSavedToast(false), 1800);
@@ -181,66 +183,9 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
   };
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1.5px]"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-[14px] bg-white shadow-overlay animate-pop-in"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[#F0F2F5] px-5 py-3.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <Settings className="h-4 w-4 text-[#555555] shrink-0" />
-            <h3 className="text-[15px] font-semibold text-[#111827]">设置</h3>
-            {configPath && (
-              <span className="hidden sm:inline font-mono text-[11.5px] text-[#9CA3AF] truncate">
-                {configPath.replace(/^\/Users\/[^/]+/, '~')}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#374151] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Sub-tabs */}
-        <div className="flex items-center gap-5 border-b border-[#F0F2F5] px-5 text-[13.5px] overflow-x-auto">
-          {(
-            [
-              ['gpu', '监控与同步'],
-              ['display', '视图偏好'],
-              ['project', '项目与论文'],
-              ['doctor', '体检与 YAML'],
-            ] as [SettingsTab, string][]
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => {
-                setErr(null);
-                setTab(k);
-              }}
-              className={cn(
-                'relative py-2.5 whitespace-nowrap transition-colors cursor-pointer',
-                tab === k
-                  ? 'font-semibold text-[#111827] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-[2px] after:bg-[#1C74DD]'
-                  : 'text-[#6B7280] hover:text-[#111827]',
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {/* Body */}
-        <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-[13.5px]">
+    <form onSubmit={handleSave} className="rounded-lg border border-line bg-surface text-sm shadow-btn">
+      <div className="space-y-4 p-4 sm:p-5">
+        {configPath && tab === 'doctor' && <p className="truncate font-mono text-xs text-ink-2" title={configPath}>{configPath}</p>}
             {loading ? (
               <div className="py-12 text-center text-[#9CA3AF]">加载配置…</div>
             ) : tab === 'gpu' ? (
@@ -431,19 +376,21 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
                 </div>
 
                 {/* Default View Tab */}
-                <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-2 border-b border-line-soft">
                   <div className="font-medium text-ink">默认打开视图</div>
                   <SegmentedControl<DefaultViewTab>
                     size="sm"
                     options={[
-                      { value: 'overview', label: '概览' },
-                      { value: 'charts', label: '图表' },
-                      { value: 'storyline', label: '主线与论文' },
+                      { value: 'pulse', label: '简报' },
+                      { value: 'explore', label: '图谱' },
+                      { value: 'overview', label: '实验概览' },
+                      { value: 'charts', label: '曲线' },
+                      { value: 'storyline', label: '论文' },
                     ]}
                     value={
-                      (['overview', 'charts', 'storyline'] as const).includes(prefs.defaultTab)
+                      (['pulse', 'explore', 'overview', 'charts', 'storyline'] as const).includes(prefs.defaultTab)
                         ? prefs.defaultTab
-                        : 'overview'
+                        : 'pulse'
                     }
                     onChange={(v) => updatePref('defaultTab', v)}
                   />
@@ -556,7 +503,7 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
               </div>
             ) : tab === 'project' ? (
               <>
-                <div className="grid grid-cols-2 gap-3.5">
+                <div className="grid gap-3.5 sm:grid-cols-2">
                   <div>
                     <label className="block text-[12.5px] font-medium text-[#555555]">项目名称</label>
                     <input
@@ -684,7 +631,7 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
             )}
           </div>
 
-          <div className="flex items-center justify-between border-t border-[#F0F2F5] px-5 py-3">
+          <div className="flex items-center justify-between rounded-b-lg border-t border-line bg-inset px-5 py-3">
             <span className="text-[12.5px] text-[#4e9553]">
               {savedToast && (
                 <span className="inline-flex items-center gap-1">
@@ -695,7 +642,7 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
             </span>
             <div className="flex items-center gap-2">
               <Button type="button" variant="outline" onClick={onClose}>
-                关闭
+                返回
               </Button>
               {tab !== 'display' && (
                 <Button type="submit" disabled={saving || loading}>
@@ -704,8 +651,6 @@ export function SettingsModal({ prefs, onChangePrefs, onClose, onSaved }: Settin
               )}
             </div>
           </div>
-        </form>
-      </div>
-    </div>
+    </form>
   );
 }

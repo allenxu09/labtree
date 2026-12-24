@@ -1,17 +1,12 @@
+import { ConversationView } from './components/autonomy/ConversationView';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BarChart2,
-  Check,
-  Copy,
-  Eye,
-  GitBranch,
-  LayoutGrid,
-  PanelLeft,
-  Settings,
-  SlidersHorizontal,
-  Users,
-} from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { Check, Copy, Eye, SlidersHorizontal, Plus } from 'lucide-react';
+import { AgentLink } from './components/autonomy/AgentLink';
+import { LogView } from './components/autonomy/LogView';
+import { TaskView } from './components/autonomy/TaskView';
+import { WorkspaceHeader } from './components/autonomy/WorkspaceHeader';
+import { OpenProject, Welcome } from './components/autonomy/Welcome';
+import { OrchestratePanel, type OrchestratePreset } from './components/autonomy/OrchestratePanel';
 import {
   createNode,
   createProject,
@@ -26,13 +21,25 @@ import {
   triggerRsync,
   updateNodeStatus,
 } from './api';
+import { previewControlBlastRadius, type ControlBlastRadius } from './autonomy/lineage';
+import type { ControlAction, ExplorationScope, TaskRow } from './autonomy/types';
+import { useAutonomy } from './autonomy/useAutonomy';
+import { CausalTreeView } from './components/autonomy/CausalTreeView';
+import { CommandPalette, type PaletteItem } from './components/autonomy/CommandPalette';
+import { CompareStudio } from './components/autonomy/CompareStudio';
+import { ConnectDialog } from './components/autonomy/ConnectionBar';
+import { ControlConfirmModal } from './components/autonomy/ControlConfirmModal';
+import { ExecutionBar } from './components/autonomy/ExecutionBar';
+import { MissionForm } from './components/autonomy/MissionForm';
+import { ProtocolSettings } from './components/autonomy/ProtocolSettings';
+import { PulseView } from './components/autonomy/PulseView';
 import { BriefModal } from './components/BriefModal';
 import { GpuPopover } from './components/GpuPopover';
 import { NewNodeModal } from './components/NewNodeModal';
 import { NewProjectModal } from './components/NewProjectModal';
 import { SessionsPanel } from './components/SessionsPanel';
-import { SettingsModal } from './components/SettingsModal';
-import { Sidebar, type NavView, type SeriesMode } from './components/Sidebar';
+import { ProjectSettings, type ProjectTab } from './components/SettingsModal';
+import { NodePicker, SidebarSeriesSection, type NavView, type SeriesMode } from './components/Sidebar';
 import { StatusModal } from './components/StatusModal';
 import { StorylinePaperView } from './components/StorylinePaperView';
 import { SwanCharts } from './components/SwanCharts';
@@ -65,27 +72,93 @@ import type {
   NodeStatus,
   PaperOverviewResponse,
   ProjectEntry,
+  ProjectsResponse,
   SignalKind,
 } from './types';
 
+type SettingsTab = 'mission' | 'protocols' | ProjectTab;
+const sections = {mission:'探索设置', protocols:'评测协议', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
+const formPages: NavView[] = ['settings', 'new-mission', 'dispatch'];
+
 export default function App() {
   const initialRouteRef = useRef(parseLocation());
+  const initialExample = initialRouteRef.current.projectSlug === 'example'
+    ? new URLSearchParams(location.search).get('sample') === 'science' ? 'mission-demo-sci' : 'mission-demo-bird'
+    : null;
   const routeHydratedRef = useRef(false);
   const projectSlugSwitchedRef = useRef(false);
 
   const [state, setState] = useState<LabTreeState | null>(null);
+  const [legacyChecked, setLegacyChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(initialRouteRef.current.nodeId);
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
   const [nav, setNav] = useState<NavView>(() => {
     if (initialRouteRef.current.tab) return initialRouteRef.current.tab;
     const dt = loadUserPrefs().defaultTab;
-    return dt === 'charts' || dt === 'storyline' ? dt : 'overview';
+    return dt === 'explore' || dt === 'overview' || dt === 'charts' || dt === 'storyline'
+      ? dt
+      : 'pulse';
   });
+
+  // Autonomy workspace state (Scheme A default + Scheme B causal graph + Compare Studio)
+  const autonomy = useAutonomy(initialExample);
+  const [demoNode, setDemoNode] = useState<string | null>(initialExample ? initialRouteRef.current.nodeId : null);
+  const [showLauncher, setShowLauncher] = useState(false);
+  const [onboarding, setOnboarding] = useState<ProjectsResponse['onboarding']>();
+  const [connectOpen,setConnectOpen] = useState(false);
+  const [openProject,setOpenProject] = useState(false);
+  const [orchestrate,setOrchestrate] = useState<OrchestratePreset|null>(null);
+  const [scope,setScope] = useState<ExplorationScope>();
+  const demo = autonomy.mode === 'demo';
+  const projectTitle = demo ? autonomy.activeMissionId?.startsWith('mission-demo-sci') ? '小样本训练' : '积木小鸟设计' : autonomy.index.project?.name ?? state?.config.name ?? '';
+  const [startError, setStartError] = useState('');
+  const pickNode = demo ? setDemoNode : setSelectedId;
+  const activeNodeId = demo ? demoNode : selectedId;
+  const [highlightedFeedbackId, setHighlightedFeedbackId] = useState<string | null>(null);
+  const [compareInit, setCompareInit] = useState<{ left: string | null; right: string | null; blind?: boolean }>({
+    left: null,
+    right: null,
+    blind: false,
+  });
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('mission');
+  const returnTab = useRef<NavView>('pulse');
+  const [filterHost, setFilterHost] = useState<HTMLDivElement|null>(null);
+  const previousPage = useRef<NavView>('pulse');
+  const [compact, setCompact] = useState(false);
+  const [attachOpen,setAttachOpen] = useState(false);
+  const [leadOpen, setLeadOpen] = useState(false);
+  const [messageTask, setMessageTask] = useState<TaskRow|null>(null);
+  const [initialTask, setInitialTask] = useState<string|null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pendingControl, setPendingControl] = useState<{
+    action: ControlAction;
+    scope?: { node?: string | null; task?: string | null };
+    preview: ControlBlastRadius;
+  } | null>(null);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [controlReceipt, setControlReceipt] = useState<{ id: string; summary: string } | null>(null);
+
+  // Global Cmd/Ctrl+K command palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      const find = key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        !(e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable]');
+      if (e.repeat || e.isComposing || document.querySelector('dialog[open]:not(.lt-search),[role="dialog"]')) return;
+      if (find || ((e.metaKey || e.ctrlKey) && key === 'k')) {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const [expandedChartKey, setExpandedChartKey] = useState<string | null>(
     initialRouteRef.current.chartKey,
   );
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 640 && loadSidebarOpen());
+  const [sidebarOpen, setSidebarOpen] = useState(loadSidebarOpen);
   const [paper, setPaper] = useState<PaperOverviewResponse | null>(null);
   const [paperLoading, setPaperLoading] = useState(false);
   const [newNodeParentId, setNewNodeParentId] = useState<string | null>(null);
@@ -111,12 +184,10 @@ export default function App() {
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [newNodeOpen, setNewNodeOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
   const [previewBrief, setPreviewBrief] = useState<BriefResponse | null>(null);
-  const [liveSyncPulse, setLiveSyncPulse] = useState<number>(0);
 
   // Fingerprints to skip identical re-renders during silent background hot-reload
   const stateSigRef = useRef<string>('');
@@ -125,7 +196,6 @@ export default function App() {
   const gpuSigRef = useRef<string>('');
   const curveRequest = useRef(0);
   const lastCurvesNodeRef = useRef<string | null>(null);
-  const pulseTimerRef = useRef<number | null>(null);
 
   const pushOrReplaceUrl = useCallback(
     (
@@ -155,15 +225,10 @@ export default function App() {
     [],
   );
 
-  const flashLiveSync = useCallback(() => {
-    setLiveSyncPulse((n) => n + 1);
-    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
-    pulseTimerRef.current = window.setTimeout(() => setLiveSyncPulse(0), 1900);
-  }, []);
-
   const loadProjects = useCallback(async () => {
     try {
       const res = await fetchProjects();
+      setOnboarding(res.onboarding);
       const list = res.projects || [];
       setProjects(list);
       return list;
@@ -194,17 +259,16 @@ export default function App() {
         const data = await fetchState();
         const sig = JSON.stringify(data);
         if (sig !== stateSigRef.current) {
-          const hadPrev = stateSigRef.current !== '';
           stateSigRef.current = sig;
           setState(data);
-          if (silent && hadPrev) flashLiveSync();
         }
         loadPaper(silent);
         const savedUi = loadProjectUiState(data.config.name);
         if (!routeHydratedRef.current) {
           routeHydratedRef.current = true;
-          if (!initialRouteRef.current.tab && savedUi.lastTab) {
-            setNav(savedUi.lastTab);
+          if (!initialRouteRef.current.tab) {
+            if (savedUi.lastTab) setNav(savedUi.lastTab);
+            else if (data.nodes.length && loadUserPrefs().defaultTab === 'pulse') setNav('overview');
           }
           if (savedUi.seriesMode) {
             setSeriesMode(savedUi.seriesMode);
@@ -218,13 +282,17 @@ export default function App() {
           return data.active_node_id || data.nodes[data.nodes.length - 1]?.id || null;
         });
         setError(null);
+        setLegacyChecked(true);
         return data;
       } catch (err) {
-        if (!silent) setError(err instanceof Error ? err.message : String(err));
+        if (!silent) {
+          setError(err instanceof Error ? err.message : String(err));
+          setLegacyChecked(true);
+        }
         return null;
       }
     },
-    [loadPaper, flashLiveSync],
+    [loadPaper],
   );
 
   const loadGpu = useCallback(async (force = false, silent = false) => {
@@ -265,11 +333,9 @@ export default function App() {
         if (request !== curveRequest.current) return;
         const sig = JSON.stringify(next);
         if (sig !== curvesSigRef.current || isNodeSwitch) {
-          const hadSameNode = !isNodeSwitch && curvesSigRef.current !== '';
           curvesSigRef.current = sig;
           lastCurvesNodeRef.current = nodeId;
           setCurves(next);
-          if (silent && hadSameNode) flashLiveSync();
         }
       } catch {
         if (request === curveRequest.current && !silent) {
@@ -280,7 +346,7 @@ export default function App() {
         if (request === curveRequest.current) setCurvesLoading(false);
       }
     },
-    [flashLiveSync],
+    [],
   );
 
   const [smoothOverrides, setSmoothOverrides] = useState<Record<string, boolean>>({});
@@ -342,7 +408,7 @@ export default function App() {
       const [projList, st] = await Promise.all([loadProjects(), loadState(false)]);
       if (!active) return;
       const wantedSlug = initialRouteRef.current.projectSlug;
-      if (wantedSlug && !projectSlugSwitchedRef.current && st && projList.length > 0) {
+      if (wantedSlug && wantedSlug !== 'example' && !projectSlugSwitchedRef.current && st && projList.length > 0) {
         projectSlugSwitchedRef.current = true;
         const curSlug = toProjectSlug(st.config.name);
         if (curSlug !== wantedSlug) {
@@ -352,6 +418,7 @@ export default function App() {
               toProjectSlug(p.path.split('/').pop() || '') === wantedSlug,
           );
           if (match && match.path !== st.repo_root) {
+            autonomy.resetOnProjectSwitch();
             const res = await switchProject(match.path);
             if (!active) return;
             setProjects(res.projects || []);
@@ -364,7 +431,10 @@ export default function App() {
           }
         }
       }
-      loadGpu(false, false);
+      if (!initialExample) {
+        void autonomy.restoreTab();
+        loadGpu(false, false);
+      }
     })();
     return () => {
       active = false;
@@ -373,7 +443,7 @@ export default function App() {
 
   // Keep browser URL normalized to /<projectSlug>/<tab>?node=...&chart=...
   useEffect(() => {
-    if (!state?.config?.name) return;
+    if (!state?.config?.name || demo || showLauncher || (!state.nodes.length && !autonomy.hasToken && nav==='pulse')) return;
     pushOrReplaceUrl(
       {
         projectName: state.config.name,
@@ -383,21 +453,31 @@ export default function App() {
       },
       'replace',
     );
-  }, [state?.config?.name, nav, selectedId, expandedChartKey, pushOrReplaceUrl]);
+  }, [state?.config?.name, nav, selectedId, expandedChartKey, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
 
   // Persist tab & node selection per project
   useEffect(() => {
-    if (!state?.config?.name) return;
+    if (!state?.config?.name || demo || showLauncher || (!state.nodes.length && !autonomy.hasToken && nav==='pulse')) return;
     patchProjectUiState(state.config.name, {
-      lastTab: nav,
+      ...(!formPages.includes(nav) && { lastTab: nav }),
       ...(selectedId ? { lastNodeId: selectedId } : {}),
     });
-  }, [state?.config?.name, nav, selectedId]);
+  }, [state?.config?.name, nav, selectedId, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
 
   // Support browser Back / Forward across tabs, nodes, lightboxes, and projects
   useEffect(() => {
     const onPopState = async () => {
       const parsed = parseLocation();
+      if (parsed.projectSlug === 'example') {
+        const id = new URLSearchParams(location.search).get('sample')==='science'?'mission-demo-sci':'mission-demo-bird';
+        if(!demo || id!==autonomy.activeMissionId) autonomy.enterDemo(id);
+        setShowLauncher(false);
+        setNav(parsed.tab || 'pulse');
+        setDemoNode(parsed.nodeId);
+        return;
+      }
+      if(demo) autonomy.resetOnProjectSwitch();
+      setShowLauncher(location.pathname==='/');
       if (parsed.tab) setNav(parsed.tab);
       if (parsed.nodeId) setSelectedId(parsed.nodeId);
       setExpandedChartKey(parsed.chartKey);
@@ -410,6 +490,7 @@ export default function App() {
               toProjectSlug(p.path.split('/').pop() || '') === parsed.projectSlug,
           );
           if (match && match.path !== state.repo_root) {
+            autonomy.resetOnProjectSwitch();
             const res = await switchProject(match.path);
             setProjects(res.projects || []);
             stateSigRef.current = '';
@@ -424,24 +505,17 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [state?.config?.name, state?.repo_root, projects, loadState, loadGpu]);
+  }, [state?.config?.name, state?.repo_root, projects, loadState, loadGpu, demo, autonomy.enterDemo, autonomy.resetOnProjectSwitch, autonomy.activeMissionId]);
 
   useEffect(() => {
+    if (demo || !state?.config.gpu_probe) return;
     const t = window.setInterval(() => loadGpu(false, true), gpuIntervalMs);
     return () => window.clearInterval(t);
-  }, [loadGpu, gpuIntervalMs]);
-
-  useEffect(() => {
-    if (state?.config?.name) {
-      document.title = `${state.config.name} · labtree`;
-    } else {
-      document.title = 'labtree';
-    }
-  }, [state?.config?.name]);
+  }, [loadGpu, gpuIntervalMs, demo, state?.config.gpu_probe]);
 
   // Real-time SSE live reload: silent in-place diffing (zero loading flash, smooth curve morph)
   useEffect(() => {
-    if (!prefs.sseEnabled || window.location.search.includes('nosse=1')) return;
+    if (demo || !prefs.sseEnabled || window.location.search.includes('nosse=1')) return;
     const es = new EventSource('/api/events');
     es.onmessage = (ev) => {
       try {
@@ -459,13 +533,13 @@ export default function App() {
       }
     };
     return () => es.close();
-  }, [loadState, loadCurves, loadGpu, selectedId, prefs.sseEnabled]);
+  }, [loadState, loadCurves, loadGpu, selectedId, prefs.sseEnabled, demo]);
 
   useEffect(() => {
     setHoveredId(null);
     publishHoverReadout(null);
-    loadCurves(selectedId, false);
-  }, [selectedId, loadCurves, state?.repo_root]);
+    if (!demo) loadCurves(selectedId, false);
+  }, [selectedId, loadCurves, state?.repo_root, demo]);
 
   useEffect(() => {
     setFocusedIds(null);
@@ -619,14 +693,22 @@ export default function App() {
 
   const handleToggleSidebar = useCallback(() => {
     setSidebarOpen((v) => {
-      if (window.innerWidth >= 640) saveSidebarOpen(!v);
+      saveSidebarOpen(!v);
       return !v;
     });
   }, []);
 
   const handleSelectTab = useCallback(
     (nextTab: NavView) => {
+      setShowLauncher(false);
+      if (formPages.includes(nextTab) && !formPages.includes(nav)) returnTab.current = nav;
       setNav(nextTab);
+      if(demo) {
+        const sample=autonomy.activeMissionId?.startsWith('mission-demo-sci')?'science':'bird';
+        const target=buildRouteUrl({projectName:'example',tab:nextTab,nodeId:demoNode});
+        window.history.pushState(null,'',target+(target.includes('?')?'&':'?')+'sample='+sample);
+        return;
+      }
       if (nextTab !== 'charts') setExpandedChartKey(null);
       if (state?.config?.name) {
         pushOrReplaceUrl(
@@ -640,7 +722,7 @@ export default function App() {
         );
       }
     },
-    [state?.config?.name, selectedId, expandedChartKey, pushOrReplaceUrl],
+    [state?.config?.name, selectedId, expandedChartKey, pushOrReplaceUrl,demo,demoNode,autonomy.activeMissionId,nav],
   );
 
   const handleSelectNode = useCallback(
@@ -719,7 +801,14 @@ export default function App() {
 
   const handleSwitchProject = useCallback(
     async (path: string) => {
+      if (!demo && path === state?.repo_root && autonomy.hasToken) {
+        setShowLauncher(false);
+        setNav('pulse');
+        return;
+      }
       const res = await switchProject(path);
+      autonomy.resetOnProjectSwitch();
+      setShowLauncher(false);
       setProjects(res.projects || []);
       stateSigRef.current = '';
       curvesSigRef.current = '';
@@ -732,12 +821,13 @@ export default function App() {
       const nextState = await loadState();
       if (nextState) {
         const savedUi = loadProjectUiState(nextState.config.name);
-        const nextTab = savedUi.lastTab || nav;
+        const nextTab = savedUi.lastTab || (nextState.nodes.length?'overview':'pulse');
         const nextNode =
           (savedUi.lastNodeId && nextState.nodes.some((n) => n.id === savedUi.lastNodeId)
             ? savedUi.lastNodeId
             : nextState.active_node_id || nextState.nodes[nextState.nodes.length - 1]?.id) || null;
         setNav(nextTab);
+        if (!nextState.nodes.length && nextTab === 'pulse') setConnectOpen(true);
         setSelectedId(nextNode);
         if (savedUi.seriesMode) setSeriesMode(savedUi.seriesMode);
         pushOrReplaceUrl(
@@ -747,7 +837,7 @@ export default function App() {
       }
       await loadGpu(true);
     },
-    [loadState, loadGpu, nav, pushOrReplaceUrl],
+    [loadState, loadGpu, autonomy.resetOnProjectSwitch, pushOrReplaceUrl, state?.repo_root, demo, autonomy.hasToken],
   );
 
   const handleOpenNewProject = useCallback(() => setNewProjectOpen(true), []);
@@ -764,10 +854,14 @@ export default function App() {
     with_agents_md?: boolean;
   }) => {
     const res = await createProject(payload);
+    autonomy.resetOnProjectSwitch();
+    setShowLauncher(false);
+    setNav('pulse');
     setProjects(res.projects || []);
     setSelectedId(null);
     setCurves(null);
     await loadState();
+    setConnectOpen(true);
     await loadGpu(true);
   };
 
@@ -831,39 +925,153 @@ export default function App() {
     );
   }, [curves?.available_metrics, node?.effective_metrics, state?.config.metrics, smoothOverrides]);
 
-  if (error) {
-    return <div className="flex h-screen items-center justify-center text-rose-600">{error}</div>;
-  }
-  if (!state) {
-    return <div className="flex h-screen items-center justify-center text-[#9CA3AF]">Loading...</div>;
-  }
+  const formPage = formPages.includes(nav);
+  const isAutonomyView = formPage || nav === 'conversation' || nav === 'pulse' || nav === 'explore' || nav === 'compare' || nav === 'logs' || nav === 'tasks';
 
-  const stalePaperCount = paper?.stale_count || 0;
-  const topTabs: { key: NavView; label: string; icon: typeof LayoutGrid; dot?: boolean }[] = [
-    { key: 'overview', label: '概览', icon: LayoutGrid },
-    { key: 'charts', label: '图表', icon: BarChart2 },
-    { key: 'storyline', label: '主线与论文', icon: GitBranch, dot: stalePaperCount > 0 },
-    {
-      key: 'notes',
-      label: '协作',
-      icon: Users,
-    },
-  ];
+  const handleRequestControl = (
+    action: ControlAction,
+    scope?: { node?: string | null; task?: string | null },
+  ) => {
+    if (!autonomy.snapshot) return;
+    const preview = previewControlBlastRadius(action, autonomy.snapshot, scope);
+    setControlError(null);
+    setControlReceipt(null);
+    setPendingControl({ action, scope, preview });
+  };
 
+  const handleConfirmControl = async (note: string) => {
+    if (!pendingControl) return;
+    setControlBusy(true);
+    setControlError(null);
+    try {
+      const res = await autonomy.executeAction({
+        op: 'control',
+        action: pendingControl.action,
+        node: pendingControl.scope?.node ?? null,
+        task: pendingControl.scope?.task ?? null,
+        note,
+      });
+      setControlReceipt({
+        id: res.id,
+        summary: `已向 ${pendingControl.preview.scopeLabel} 发送 ${pendingControl.action} 指令并记录回执。`,
+      });
+    } catch (err) {
+      setControlError(err instanceof Error ? err.message : '执行控制指令失败');
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
+  const handleJumpToAutonomyNode = (nodeId: string) => {
+    pickNode(nodeId);
+    handleSelectTab('explore');
+  };
+
+  const handleJumpToCompare = (leftId: string, rightId: string, blind = false) => {
+    if(autonomy.index.nodes.some(n=>n.id===leftId)) pickNode(leftId);
+    setCompareInit({ left: leftId, right: rightId, blind });
+    handleSelectTab('compare');
+  };
+
+  const handleHighlightFeedbackInTree = (feedbackId: string) => {
+    setHighlightedFeedbackId(feedbackId);
+    handleSelectTab('explore');
+  };
+
+  const handlePaletteSelect = (item: PaletteItem) => {
+    if (item.page) {
+      handleSelectTab(item.page);
+    } else if (item.kind === 'decision') {
+      handleSelectTab('pulse');
+    } else if (item.kind === 'node') {
+      if(autonomy.hasToken || demo) handleJumpToAutonomyNode(item.id); else {setSelectedId(item.id);handleSelectTab('overview');}
+    } else if (item.kind === 'feedback') {
+      handleHighlightFeedbackInTree(item.id);
+    } else if (item.kind === 'artifact') {
+      setCompareInit((prev) => ({ left: item.id, right: prev.right, blind: false }));
+      handleSelectTab('compare');
+    } else if (item.kind === 'task') {
+      setInitialTask(item.id);
+      handleSelectTab('tasks');
+    }
+  };
+
+  function enterExample(id:string) {
+    autonomy.enterDemo(id);
+    setNav('pulse');
+    setDemoNode(null);
+    setShowLauncher(false);
+    window.history.pushState(null,'','/example/pulse?sample='+(id==='mission-demo-sci'?'science':'bird'));
+  }
+  function home() {
+    if(demo) autonomy.resetOnProjectSwitch();
+    setShowLauncher(true);
+    setNav('pulse');
+    window.history.pushState(null,'','/');
+  }
+  function createExploration(selected: ExplorationScope = {nodes:[],ideas:[]}) {
+    setScope(selected);
+    if(!autonomy.hasToken && !demo) setConnectOpen(true);
+    else handleSelectTab('new-mission');
+  }
+  const openSettings = (tab: SettingsTab = 'mission') => {
+    setSettingsTab(tab);
+    handleSelectTab('settings');
+  };
+  const openConversation = (task?: string) => {
+    setInitialTask(task ?? null);
+    handleSelectTab('conversation');
+  };
+  const openDispatch = (preset: OrchestratePreset = {}) => {
+    setOrchestrate(preset);
+    handleSelectTab('dispatch');
+  };
+  const start=async(id:string)=>{
+    setStartError('');
+    try { await autonomy.startMission(id); } catch(err){setStartError((err as Error).message)}
+  };
+  const canBrowse = (nav === 'explore' || nav === 'compare') && !!state?.nodes.length;
+  const needsConnection = nav !== 'settings' && isAutonomyView && !canBrowse && !demo && !autonomy.hasToken;
+  const welcome = showLauncher || needsConnection;
+  const currentSection = !autonomy.snapshot && (settingsTab==='mission'||settingsTab==='protocols') ? 'project' : settingsTab;
+  const workspaceNodes = demo||autonomy.hasToken ? autonomy.index.nodes : state?.nodes??[];
+  const workerRunning = !!autonomy.index.worker?.running;
+  const inResearch = !!state && !isAutonomyView && !welcome;
+  const landing = welcome && (showLauncher || !state?.nodes.length);
+  const hasDock = isAutonomyView && !welcome && !!autonomy.snapshot && autonomy.snapshot.mission.state !== 'draft';
+  useEffect(() => {
+    setLeadOpen(false);
+    if (nav !== 'tasks' && nav !== 'conversation') setInitialTask(null);
+    if (nav !== 'logs') previousPage.current = nav;
+    if (nav !== 'dispatch') setOrchestrate(null);
+    if (nav !== 'new-mission') setScope(undefined);
+  }, [nav]);
+  useEffect(()=>{
+    if(!demo) return;
+    const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode});
+    window.history.replaceState(null,'',target+(target.includes('?')?'&':'?')+'sample='+(autonomy.activeMissionId?.startsWith('mission-demo-sci')?'science':'bird'));
+  },[demo,nav,demoNode,autonomy.activeMissionId]);
+  useEffect(()=>{
+    setCompareInit({left:null,right:null});
+    setHighlightedFeedbackId(null);
+    setPendingControl(null);
+    setOrchestrate(null);
+    setMessageTask(null);
+    setAttachOpen(false);
+    setInitialTask(null);
+    setLeadOpen(false);
+    setStartError('');
+  },[autonomy.activeMissionId,state?.repo_root]);
+  useEffect(()=>{document.title=(!landing&&projectTitle?projectTitle+' · ':'')+'LabTree'},[projectTitle,landing]);
+  if (!demo && !legacyChecked && !state) return <div className="grid h-dvh place-items-center text-ink-3">正在打开项目…</div>;
   return (
-    <div className={cn('flex h-screen overflow-hidden bg-white', !prefs.animationsEnabled && 'no-motion')}>
-      {sidebarOpen && (
-        <Sidebar
-          projectName={state.config.name}
-          projectSubtitle={state.config.subtitle}
-          currentRepoPath={state.repo_root}
-          projects={projects}
-          onSwitchProject={handleSwitchProject}
-          onOpenNewProject={handleOpenNewProject}
-          onOpenNewNode={handleOpenNewNode}
-          nodes={state.nodes}
-          selectedNodeId={selectedId}
-          onSelectNode={handleSelectNode}
+    <div data-compact={inResearch ? !sidebarOpen : compact} data-research={inResearch} className={cn('relative flex h-dvh min-w-0 flex-col overflow-hidden bg-page', !landing&&'lt-shell', !prefs.animationsEnabled && 'no-motion')}>
+      <WorkspaceHeader
+        current={landing?'':projectTitle} path={state?.repo_root} projects={projects} view={nav}
+        welcome={landing} autonomy={autonomy}
+        filterRef={setFilterHost} onBack={()=>handleSelectTab(previousPage.current)}
+        compact={inResearch ? !sidebarOpen : compact} onCollapse={inResearch ? handleToggleSidebar : ()=>setCompact(v=>!v)}
+        researchPanel={inResearch&&<SidebarSeriesSection
           seriesMode={seriesMode}
           onSeriesModeChange={handleSeriesModeChange}
           series={activeSeries}
@@ -876,121 +1084,177 @@ export default function App() {
           customColors={customColors}
           onChangeSeriesColor={handleChangeSeriesColor}
           aliases={state.config.aliases}
-        />
-      )}
-
-      <div className={cn('flex min-w-0 flex-1 flex-col bg-white', (nav === 'overview' || nav === 'notes') && '@container/overview')}>
-        {/* Single Clean Top Bar: Tabs on Left, Controls on Right (pure white SwanLab style) */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#E5E8EB] bg-white px-5 @max-[980px]/overview:h-auto @max-[980px]/overview:flex-wrap @max-[980px]/overview:gap-y-0 @max-[980px]/overview:px-3">
-          <div className="flex h-full items-center gap-1 min-w-0 @max-[980px]/overview:h-11">
-            <button
-              type="button"
-              onClick={handleToggleSidebar}
-              className="mr-2 rounded-md p-1.5 text-[#555555] hover:bg-[#F3F4F6] cursor-pointer"
-              title="切换侧边栏"
-            >
-              <PanelLeft className="h-[18px] w-[18px]" />
-            </button>
-
-            <nav className="flex h-full items-center gap-5 @max-[480px]/overview:gap-3 @max-[480px]/overview:overflow-x-auto @max-[480px]/overview:[&_svg]:hidden">
-              {topTabs.map(({ key, label, icon: Icon, dot }) => {
-                const active = nav === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => handleSelectTab(key)}
-                    className={cn(
-                      'relative inline-flex h-full items-center gap-2 text-[14px] transition-colors cursor-pointer whitespace-nowrap',
-                      active
-                        ? 'font-semibold text-ink'
-                        : 'font-normal text-ink-2 hover:text-ink',
-                    )}
-                  >
-                    <Icon className={cn('h-4 w-4 transition-colors', active ? 'text-accent' : 'text-ink-3')} />
-                    <span>{label}</span>
-                    {dot && <span className="size-1.5 rounded-full bg-orange animate-pulse" />}
-                    {active && (
-                      <motion.span
-                        layoutId="top-nav-indicator"
-                        transition={{ type: 'spring', stiffness: 480, damping: 36 }}
-                        className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-accent"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0 @max-[980px]/overview:w-full @max-[980px]/overview:flex-wrap @max-[980px]/overview:py-2">
-            <AnimatePresence>
-              {liveSyncPulse > 0 && (
-                <motion.span
-                  key="live-sync-pill"
-                  initial={{ opacity: 0, x: 8, scale: 0.94 }}
-                  animate={{ opacity: 1, x: 0, scale: 1 }}
-                  exit={{ opacity: 0, x: -4, scale: 0.96 }}
-                  transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-                  className="inline-flex h-6 items-center gap-1.5 rounded-full bg-green-tint px-2.5 text-[12px] font-medium text-green"
-                >
-                  <span className="size-1.5 rounded-full bg-green" />
-                  已实时同步
-                </motion.span>
+        />}
+        version={inResearch&&<NodePicker nodes={state.nodes} selectedNodeId={selectedId}
+          onSelectNode={handleSelectNode} onOpenNewNode={handleOpenNewNode}/>}
+        nodeActions={inResearch&&node&&<>
+          <button className="lt-menu-item" onClick={()=>createExploration({nodes:[node.id],ideas:[]})}><Plus size={15}/>从这里探索</button>
+          <button className="lt-menu-item" onClick={()=>handleBrief('work',true)}>
+            {copiedKey==='brief'?<Check size={15}/>:<Copy size={15}/>}{copiedKey==='brief'?'已复制':'复制交接'}
+          </button>
+          <button className="lt-menu-item" onClick={()=>handleBrief('work')}><Eye size={15}/>预览交接</button>
+          <button className="lt-menu-item" onClick={()=>setStatusModalOpen(true)}><SlidersHorizontal size={15}/>更新信号与状态</button>
+        </>}
+        onExplore={()=>createExploration()} onOrchestrate={openDispatch}
+        onAttach={!welcome&&autonomy.snapshot?()=>setAttachOpen(true):undefined}
+        leadOpen={leadOpen} onLead={hasDock && !formPage ? ()=>setLeadOpen(v=>!v) : undefined}
+        onNew={handleOpenNewProject} onOpen={()=>setOpenProject(true)} onConnect={()=>setConnectOpen(true)}
+        onProject={handleSwitchProject} onHome={home} onTab={handleSelectTab}
+        onSearch={()=>setPaletteOpen(true)} onSettings={()=>openSettings()}
+        hasResearch={!!state}
+        tools={state&&!demo&&state.config.gpu_probe?
+              <GpuPopover
+                gpu={gpu}
+                aliases={state.config.aliases}
+                loading={gpuLoading}
+                windowMin={prefs.sparklineWindowMin}
+                timezone={prefs.timezone}
+                onRefresh={() => loadGpu(true)}
+                onRsync={handleRsync}
+                rsyncBusy={rsyncBusy}
+                rsyncMsg={rsyncMsg}
+              />
+          :undefined}
+      />
+      {startError&&<button className="bg-red-tint px-4 py-2 text-red" onClick={()=>setStartError('')}>{startError} ×</button>}
+      <div className="relative flex min-h-0 flex-1">
+        <div className={cn('flex min-w-0 flex-1 flex-col', (nav==='overview'||nav==='notes')&&'@container/overview')}>
+        <main id="workspace" tabIndex={-1} key={nav} className={cn('flex-1 min-h-0 outline-none', (nav === 'explore' || nav === 'pulse' || nav === 'logs')&&!welcome ? 'overflow-hidden' : 'overflow-y-auto')}>
+          {welcome&&<Welcome projects={projects} onSelect={handleSwitchProject} onNew={handleOpenNewProject} onOpen={()=>setOpenProject(true)} onExample={enterExample}
+            canManage={!!state} project={showLauncher?undefined:state?.nodes.length?projectTitle:undefined}
+            onConnect={()=>setConnectOpen(true)} onResearch={state?.nodes.length?()=>handleSelectTab('overview'):undefined}/>}
+          {formPage && !welcome && (
+            <div className="mx-auto w-full max-w-[860px] px-4 pb-8 sm:px-7">
+              {nav === 'settings' && (
+                <nav aria-label="设置分类" className="mb-5 flex gap-5 overflow-x-auto border-b border-line pt-2 sm:gap-7">
+                  {(Object.keys(sections) as SettingsTab[]).map(tab => (
+                    (tab === 'mission' || tab === 'protocols' ? autonomy.snapshot : !demo && state) &&
+                    <button key={tab} className="lt-section-tab" aria-pressed={tab === currentSection}
+                      onClick={() => setSettingsTab(tab)}>{sections[tab]}</button>
+                  ))}
+                </nav>
               )}
-            </AnimatePresence>
-
-            <GpuPopover
-              gpu={gpu}
-              aliases={state.config.aliases}
-              loading={gpuLoading}
-              windowMin={prefs.sparklineWindowMin}
-              timezone={prefs.timezone}
-              onRefresh={() => loadGpu(true)}
-              onRsync={handleRsync}
-              rsyncBusy={rsyncBusy}
-              rsyncMsg={rsyncMsg}
+              {nav !== 'settings' && <div className="h-6" />}
+              {(nav === 'new-mission' || (nav === 'settings' && currentSection === 'mission' && autonomy.snapshot)) && (
+                <MissionForm client={autonomy.client} onNew={()=>createExploration()} key={autonomy.activeMissionId ?? 'new'} mission={nav === 'settings' ? autonomy.snapshot?.mission : undefined}
+                  scope={scope} index={autonomy.index} ideas={autonomy.snapshot?.ideas} onPreviewBudget={autonomy.previewBudget}
+                  availableProviders={autonomy.index.providers} isDemo={demo} onUpdate={autonomy.executeAction}
+                  onCreate={async (payload,background) => { await autonomy.createMission(payload, background); }}
+                  onClose={() => handleSelectTab('pulse')}/>
+              )}
+              {nav === 'settings' && currentSection === 'protocols' && autonomy.snapshot &&
+                <ProtocolSettings key={autonomy.activeMissionId} snapshot={autonomy.snapshot} index={autonomy.index}
+                  isDemo={demo} onExecuteAction={autonomy.executeAction} onBack={() => setSettingsTab('mission')}/>}
+              {nav === 'settings' && currentSection !== 'mission' && currentSection !== 'protocols' && !demo && state &&
+                <ProjectSettings key={state.repo_root} tab={currentSection} prefs={prefs} onChangePrefs={handleChangePrefs}
+                  onClose={() => handleSelectTab(returnTab.current)}
+                  onSaved={async () => {await loadState(); await loadProjects(); await loadGpu(true);}}/>}
+              {nav === 'dispatch' && (autonomy.snapshot ?
+                <OrchestratePanel client={autonomy.client} key={autonomy.activeMissionId} index={autonomy.index} snapshot={autonomy.snapshot}
+                  preset={orchestrate} onClose={()=>handleSelectTab(returnTab.current)} isDemo={demo}
+                  onSettings={openSettings} onExecuteAction={autonomy.executeAction}/>
+                : <Button onClick={()=>createExploration()}>新建探索</Button>)}
+            </div>
+          )}
+          {nav === 'logs' && !welcome && (
+            <LogView snapshot={autonomy.snapshot} isDemo={demo} filterHost={filterHost} timezone={prefs.timezone}
+              connected={autonomy.sseStatus==='connected'&&!autonomy.connectionError}
+              onJumpToNode={handleJumpToAutonomyNode} onBack={()=>handleSelectTab('pulse')}/>
+          )}
+          {nav === 'conversation' && !welcome && (autonomy.snapshot ?
+            <ConversationView key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot} initialTask={initialTask}
+              timezone={prefs.timezone} onNode={handleJumpToAutonomyNode}
+              onTask={id=>{setInitialTask(id);handleSelectTab('tasks')}}/>
+            : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择探索</Button></div>)}
+          {nav === 'tasks' && !welcome && (autonomy.snapshot ? (
+            <TaskView key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot}
+              isDemo={demo} leases={autonomy.index.leases} workerRunning={workerRunning}
+              initialTask={initialTask} onConversation={openConversation} onOpenLogs={()=>handleSelectTab('logs')}
+              onJumpToNode={handleJumpToAutonomyNode} onInspectContext={autonomy.inspectTaskContext}
+              onRequestControl={handleRequestControl} onOrchestrate={openDispatch}
+              onMessage={task=>{setLeadOpen(false);setMessageTask(task)}}/>
+          ) : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择探索</Button></div>)}
+          {nav === 'pulse' && !welcome && (
+            <PulseView
+              missions={autonomy.index.missions}
+              activeMissionId={autonomy.activeMissionId}
+              onSelectMission={autonomy.selectMission}
+              project={autonomy.index.project}
+              workerRunning={workerRunning}
+              onStart={start}
+              onResume={()=>handleRequestControl('resume')}
+              onSelectNode={pickNode}
+              onOpenNewMission={() => createExploration()}
+              onOpenLogs={()=>handleSelectTab('logs')}
+              snapshot={autonomy.snapshot}
+              insights={autonomy.insights}
+              nodes={autonomy.index.nodes}
+              onSettings={openSettings}
+              client={autonomy.client}
+              isDemo={autonomy.mode === 'demo'}
+              lastVisitedSec={autonomy.lastVisitedSec}
+              onMarkVisitedNow={autonomy.markVisitedNow}
+              onExecuteAction={autonomy.executeAction}
+              onFetchReport={autonomy.fetchReport}
+              onJumpToNode={handleJumpToAutonomyNode}
+              onJumpToCompare={handleJumpToCompare}
+              onHighlightFeedbackInTree={handleHighlightFeedbackInTree}
             />
+          )}
 
-            {node && (
-              <>
-                <Button variant="outline" size="sm" onClick={() => handleBrief('work', true)}>
-                  {copiedKey === 'brief' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span aria-live="polite">{copiedKey === 'brief' ? '已复制' : '复制交接'}</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => handleBrief('work')}
-                  title="预览交接" aria-label="预览交接"
-                >
-                  <Eye className="h-4 w-4 text-[#555555]" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setStatusModalOpen(true)}
-                  title="更新信号与状态"
-                >
-                  <SlidersHorizontal className="h-4 w-4 text-[#555555]" />
-                </Button>
-              </>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setSettingsOpen(true)}
-              title="项目设置"
-            >
-              <Settings className="h-4 w-4 text-[#555555]" />
-            </Button>
-          </div>
-        </header>
+          {nav === 'explore' && !welcome && (
+            <CausalTreeView
+              nodes={workspaceNodes}
+              snapshot={autonomy.snapshot}
+              client={autonomy.client}
+              isDemo={autonomy.mode === 'demo'}
+              lastVisitedSec={autonomy.lastVisitedSec}
+              selectedNodeId={workspaceNodes.find(n=>n.id===activeNodeId)?.id || workspaceNodes[0]?.id || null}
+              onSelectNode={pickNode}
+              onConversation={openConversation}
+              onExplore={createExploration}
+              onOrchestrate={openDispatch}
+              highlightedFeedbackId={highlightedFeedbackId}
+              onHighlightFeedback={setHighlightedFeedbackId}
+              onJumpToCompare={handleJumpToCompare}
+              onExecuteAction={autonomy.executeAction}
+            />
+          )}
 
-        {/* Main Content Canvas */}
-        <main className="flex-1 overflow-y-auto bg-white">
-          {node && (
-            <div key={JSON.stringify([state.repo_root, node.id])} hidden={nav !== 'overview'} className="h-full overflow-y-auto">
+          {nav === 'compare' && !welcome && (
+            <CompareStudio
+              key={autonomy.activeMissionId}
+              onChooseNode={pickNode}
+              onOpenTree={()=>handleSelectTab('explore')}
+              nodes={workspaceNodes}
+              snapshot={autonomy.snapshot}
+              client={autonomy.client}
+              isDemo={autonomy.mode === 'demo'}
+              initialLeftId={compareInit.left ?? activeNodeId}
+              initialRightId={compareInit.right}
+              initialBlind={compareInit.blind}
+              onExecuteAction={autonomy.executeAction}
+              onHighlightFeedbackInTree={handleHighlightFeedbackInTree}
+              onJumpToNode={handleJumpToAutonomyNode}
+            />
+          )}
+
+          {!isAutonomyView && !state && (
+            <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-20 text-center">
+              <div className="text-[15px] font-medium text-ink">
+                当前未连接到科研版后端（/api/state）
+              </div>
+              <p className="max-w-md text-[12.5px] text-ink-2">
+                {error || '若你启动的是独立自主探索服务（./examples/preview autonomy serve），请使用顶栏「简报 / 图谱与想法 / 对照台」；如需科研视图共存，请运行 ./examples/preview ui --port 8876 --no-open。'}
+              </p>
+              <Button size="sm" onClick={() => handleSelectTab('pulse')}>
+                返回自主探索简报
+              </Button>
+            </div>
+          )}
+
+          {!isAutonomyView && state && node && (
+            <div key={JSON.stringify([state.repo_root, node.id])} hidden={nav !== 'overview'} className="h-full overflow-y-auto bg-white">
               <SwanOverview
                 node={node}
                 tableMetrics={tableMetrics}
@@ -1004,7 +1268,7 @@ export default function App() {
               />
             </div>
           )}
-          {nav === 'storyline' ? (
+          {!isAutonomyView && state && (nav === 'storyline' ? (
             <StorylinePaperView
               projectName={state.config.name}
               nodes={state.nodes}
@@ -1017,7 +1281,7 @@ export default function App() {
                 loadPaper();
                 loadState();
               }}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => openSettings('project')}
               onOpenPaperBrief={() => handleBrief('paper')}
               onSelectNode={handleSelectNode}
               onOpenOverview={(nid) => {
@@ -1071,7 +1335,7 @@ export default function App() {
               onToggleMetricSmooth={handleToggleMetricSmooth}
             />
           ) : nav === 'overview' ? null : (
-            <div className="mx-auto w-full max-w-6xl space-y-7 px-4 py-6 sm:px-8">
+            <div className="mx-auto w-full max-w-6xl space-y-7 bg-white px-4 py-6 sm:px-8">
               <CollaborationPanel key={node.id} node={node} repo={state.repo_root} onCopy={copyText} copiedKey={copiedKey} />
               <SessionsPanel node={node} onLinked={async () => { await loadState(); }} />
 
@@ -1109,28 +1373,67 @@ export default function App() {
                 </section>
               )}
             </div>
-          )}
+          ))}
         </main>
+
+        </div>
       </div>
+        {/* Persistent Real-State Execution & Resource Dock (Autonomy Views) */}
+        {hasDock && autonomy.snapshot && (
+          <ExecutionBar
+            key={autonomy.snapshot.mission.id}
+            nodes={autonomy.index.nodes}
+            onStart={start}
+            workerRunning={workerRunning}
+            onExecuteAction={autonomy.executeAction}
+            onOrchestrate={openDispatch} onConversation={()=>openConversation()} onSettings={()=>openSettings()}
+            snapshot={autonomy.snapshot}
+            leadOpen={leadOpen} setLeadOpen={setLeadOpen}
+            message={messageTask} setMessage={setMessageTask}
+            hidden={formPage || (nav==='logs'&&!leadOpen)}
+            isDemo={autonomy.mode === 'demo'}
+            onRequestControl={handleRequestControl}
+            onSendMessage={async (targets, text) => {
+              await autonomy.executeAction({ op: 'message', targets, text });
+            }}
+          />
+        )}
+
+      {attachOpen&&autonomy.snapshot&&<AgentLink snapshot={autonomy.snapshot} demo={demo}
+        path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>setAttachOpen(false)}/>}
+      {connectOpen&&<ConnectDialog onClose={()=>{setConnectOpen(false);setScope(undefined)}} path={state?.repo_root||''} onboarding={onboarding}
+        onConnect={async token=>{
+          await autonomy.connectWithToken(token);
+          setConnectOpen(false);
+          setShowLauncher(false);
+          handleSelectTab(scope ? 'new-mission' : 'pulse');
+        }}/>}
+      {openProject&&<OpenProject projects={projects} onClose={()=>setOpenProject(false)} onOpen={handleSwitchProject}/>}
+      {pendingControl && (
+        <ControlConfirmModal
+          preview={pendingControl.preview}
+          busy={controlBusy}
+          error={controlError}
+          confirmedReceipt={controlReceipt}
+          onConfirm={handleConfirmControl}
+          onClose={() => setPendingControl(null)}
+        />
+      )}
+
+      <CommandPalette
+        open={paletteOpen}
+        research={!!state&&!demo}
+        nodes={workspaceNodes}
+        snapshot={autonomy.snapshot}
+        onSelect={handlePaletteSelect}
+        onClose={() => setPaletteOpen(false)}
+      />
 
       {statusModalOpen && node && (
         <StatusModal
           node={node}
           onClose={() => setStatusModalOpen(false)}
           onSave={handleSaveStatus}
-        />
-      )}
-
-      {settingsOpen && (
-        <SettingsModal
-          prefs={prefs}
-          onChangePrefs={handleChangePrefs}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={async () => {
-            await loadState();
-            await loadProjects();
-            await loadGpu(true);
-          }}
         />
       )}
 
@@ -1141,7 +1444,7 @@ export default function App() {
         />
       )}
 
-      {newNodeOpen && (
+      {newNodeOpen && state && (
         <NewNodeModal
           nodes={state.nodes}
           defaultParentId={newNodeParentId ?? selectedId}

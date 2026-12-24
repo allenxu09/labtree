@@ -16,7 +16,11 @@ curl -fsS -H "Authorization: Bearer $LT_TOKEN" "$LT_API"
 
 服务只监听回环地址。接口列表见 [Swagger](http://127.0.0.1:8876/docs)，机器可读版本在 `/openapi.json`。独立服务只提供下述自主探索 API，不托管旧 SPA。React 开发时可从 `http://localhost:5173` 或 `http://127.0.0.1:5173` 直连 8876。**旧 Vite 代理默认指向 8765**。联调时把旧 API 请求也隔离开，若需要旧页面与新 API 共存，使用同一预览项目的 `./examples/preview ui --port 8876 --no-open` 代替独立服务。旧功能沿用原有 `/api/*`，新增路由独立鉴权。
 
-所有新接口均要求 `Authorization: Bearer <项目令牌>`。令牌来自本地操作员授权，切换项目后换令牌并重连。只在内存持有，不放在 URL、打包环境变量、浏览器长期存储或日志中。请求体使用 `application/json`。时间均为 Unix 秒。
+API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地操作员授权，切换项目后换令牌并重连。只在内存持有，不放在 URL、打包环境变量、浏览器长期存储或日志中。请求体使用 `application/json`。时间均为 Unix 秒。
+
+同源工作台用 Bearer 调用 `POST /api/autonomy/session`，换取标签页 ID 与配套的 HttpOnly、SameSite=Strict 会话 Cookie。刷新时浏览器同时发送 Cookie 和 `Authorization: Session <标签页 ID>`，标签页只记住 ID 和上次选中的探索，不保存项目令牌。会话最长 12 小时，服务重启或项目令牌更换后需要重连。`DELETE /api/autonomy/session` 撤销当前会话。恢复连接只读，不创建或重新启动任务。
+
+完整版另有无需项目令牌的 `GET /api/projects`。返回的 `current` 是当前项目绝对路径，`onboarding.home` 是操作员目录的绝对路径，`onboarding.cli` 是当前虚拟环境的 labtree 或运行中 Python 的模块调用前缀，已做 shell 引用。拼接本地指令时对 home、current 和策略文件路径分别做 shell 引用，cli 原样使用。此接口不提供令牌、策略内容或执行权限。新建已有 .labtree 的项目会收到 409，使用 `POST /api/projects/switch` 打开原项目。
 
 ## 2　读写流程
 
@@ -24,8 +28,10 @@ curl -fsS -H "Authorization: Bearer $LT_TOKEN" "$LT_API"
 
 | 方法及路径 | 输入或返回 |
 |---|---|
-| GET 空路径 | `{missions, providers, handoff_edits, targets, leases, nodes}`。项目任务、许可后端、自动交接编辑任务的开关、执行目标与命令及评测名称、跨项目设备占用、实验树节点 |
+| GET 空路径 | `{project, worker, missions, providers, handoff_edits, targets, leases, nodes}`。项目任务、许可后端、自动交接编辑任务的开关、执行目标与命令及评测名称、跨项目设备占用、实验树节点 |
+| GET /models/{provider} | 已授权工具的可选模型 ID 到支持的 effort 值的映射，来自本机 Codex 缓存、Claude 别名或 agy models。空列表表示没有细分信息，也可以手填模型 ID |
 | POST /missions | 请求见下文，成功 201 返回 `{"id":"mission-…"}`。可显式传 `?background=true` 启动本项目调度器 |
+| POST /missions/{mid}/start | 激活草稿或检查活动探索的调度器，无请求体，返回 `{id,worker}` |
 | POST /budget/preview | 只读预算预览，输入和限制见第 5 节 |
 | GET /missions/{mid}/insights | 机制覆盖、来源归因、待验证想法与可纠正的偏好 |
 | GET /missions/{mid} | 单次探索快照，结构见第 4 节 |
@@ -48,14 +54,16 @@ curl -fsS "$LT_API/missions/$MID/actions" -H "Authorization: Bearer $LT_TOKEN" \
 curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 ```
 
-创建没有幂等键。超时请先检查任务列表。动作重试要复用同一用户操作的键，同键不同请求返回 409。创建与启动是两个动作。没有常驻 worker 时，手动在本地运行 `./examples/preview worker --background`。可以在已有授权的实验项目使用下列自主模式示例，空白预览策略会拒绝。
+创建没有幂等键。超时请先检查任务列表。动作重试要复用同一用户操作的键，同键不同请求返回 409。仅保存时务必传 `draft:true`，详见第 6 节。可以在已有授权的实验项目使用下列自主模式示例，空白预览策略会拒绝。
 
 ```json
 {
   "goal": "比较特征路线，并保留可复现的复验结果",
   "mode": "autonomous",
   "providers": ["codex", "claude", "agy"],
-  "models": {},
+  "models": {"claude": "sonnet"},
+  "efforts": {"codex": "high"},
+  "subagent": {"provider": "claude", "model": "sonnet", "effort": "medium", "instructions": "代码复核用 Claude Code 的 sonnet，effort 用 high。"},
   "strategy": "优先尝试尚未覆盖的机制",
   "ideas_only": false,
   "limits": {"seconds": 3600, "parallel": 3, "turns": 24, "runs": 8, "task_seconds": 600, "gpus": 0}
@@ -63,6 +71,10 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 ```
 
 `manual` 仅记录，`assisted` 由人或外部 Agent 派发，`autonomous` 由 Lead 继续规划。providers 只能在操作员预授权集合中选择，第一项是默认后端。可选 `gpu_hours` 与 `cost_usd`。CLI 无法保证单次调用的金额上限，所以配置严格费用上限并启用模型会被拒绝。预算调整接受局部 limits 对象，未传字段保留。自然语言偏好不能直接授予权限。
+
+新建探索和 change 均支持 `models`、`efforts`、`subagent`。每个工具的默认值按 provider 分开设置。子 Agent 未指定工具时，单次派发默认跟随 Lead，独立批量采样可轮换已选工具。若指定子 Agent 默认工具或模型，则优先按该配置采样。单次 dispatch、sample 和 handoff 的显式 `model` 和 `effort` 优先于同工具的子 Agent 配置与工具默认值，多工具采样要为不同模型分别派发。自动接替时使用接替工具自身的默认值。`provider` 事件记录每次实际传给 CLI 的参数，空值表示使用工具默认配置。
+
+「子 Agent 分工」保存为 `subagent.instructions`，Lead 在每次规划时读取。临时要求也可以通过 Lead 的「执行」发送，具体分工由 Lead 理解，不会自动增加可用工具或修改授权。可从任务详情或调用日志核查实际派发结果。
 
 ## 3　动作与对象
 
@@ -104,7 +116,7 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 
 | 层级 | 状态及界面语义 |
 |---|---|
-| 探索 | active 可派发，waiting 等待输入或结果，paused 不再派发，draining 等在途工作结束，finishing 处理已排队的工作，stopping 等待终止，completed 正常完成，stopped 已停止 |
+| 探索 | draft 仅保存、预算未开始，active 可派发，waiting 等待输入或结果，paused 不再派发，draining 等在途工作结束，finishing 处理已排队的工作，stopping 等待终止，completed 正常完成，stopped 已停止 |
 | 任务 | queued 排队，held 暂缓，starting 已领取，running 执行中，stopping 或 killing 终止请求中，done 成功，failed 执行失败，cancelled 已取消，unknown 失联待核查，interrupted 已确认中断 |
 | 实验节点 | bet、kept、dead、parked 沿用科研版。作业失败不能直接判为 dead |
 | 人类反馈 | working、accepted、deferred、done、resolved 来自后续 reply。保留原消息与处理结果 |
@@ -157,3 +169,43 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 ```
 
 状态事件还包括 provider_blocked、fallback、handoff、lost、reconnected、recovery 和 cancel_request。handoff 和 recovery 的 previous 与 task 关联旧任务及后续任务。原任务 interrupted 时显示续跑去向。失联保持 unknown，等待 worker 观察原作业或人工核查。设备授权、自动交接编辑和断点协议只能由本地操作员配置。
+
+## 6　项目、草稿与 Lead 对话
+
+项目索引返回 `worker: {running, pid}`，由进程持有的项目锁判断在线状态，离线时 pid 为 null。已鉴权仅表示 API 可用。项目视角 `project: {name, path, ideas, artifacts, scores, decisions}` 汇总当前项目各次探索的事件。ideas 排除已替代项，decisions 只包含尚未处理的决策，普通反馈留在单次探索内。事件的 mission 字段可回跳到来源。该视角不合并不同评测协议的排名。
+
+**仅保存**时使用以下创建请求。scope 可省略，或从已有项目节点及想法启动，传入的对象将作为上下文起点。执行权限仍由本地策略和任务预算决定。
+
+```json
+{"goal":"从已有路线验证泛化能力","mode":"autonomous","providers":["codex"],"draft":true,"scope":{"nodes":["baseline"],"ideas":["idea-ID"]}}
+```
+
+- 省略 draft 保留原行为，创建后状态为 active。即使 background 为 false，已在线的 worker 仍可能领取任务。draft 为 true 时禁止同时设置 background=true，调度器会跳过草稿，草稿只接受 change 调整。
+- `POST /missions/{mid}/start` 重新检查引用和本地授权，激活草稿并开始预算计时。此时 created 变为预算起点，初始保存时间在 draft 事件中。再次请求 active 或 waiting 任务仅确保调度器在线，不重置预算。manual 模式不启动调度器。调度器属于项目，启动时也可领取其他已激活任务。暂停的任务使用 resume。
+- CLI 对应 `labtree explore "目标" --draft` 和 `labtree autonomy start MID`。scope 可在 explore 的 --options 中提供。
+
+**Lead 对话**沿用动作端点。常规消息需要 active 或 waiting 的辅助或自主任务，且至少有一个已获授权的 Provider。允许离线排队，发送本身不启动 worker。多个问题按序处理。意图 discuss 只讨论，suggest 只提建议。两者均不采纳模型返回的执行动作。execute 可以在当前权限和预算内编排，项目级阻塞决策未解决前不能执行。三种意图都会消耗模型调用预算。
+
+```json
+{"op":"lead","intent":"discuss","text":"这次提升可能来自数据泄漏吗？","targets":["baseline","score-ID"]}
+```
+
+响应的 id 指向 lead 事件。queued 事件的 source 对应此 id，body.task 是所排任务。完成后读取 lead_reply 事件的 body.target、intent、task 和 text。回执中的文字是负责人回答，实际执行情况应核对后续任务、证据和 rejected 事件。目标可以引用本项目节点、任务或事件，原始会话不跨模型传递。
+
+**探索结束后的只读追问**。已完成的探索可以单独发送 `{"op":"lead","after_completion":true,"intent":"discuss","text":"这次为什么保留这条路线？"}`。仅允许用户主动发起的 discuss 或 suggest，每条单独调用一次已授权的主工具，沿用单次超时，独立于已结束的探索预算。原探索保持 completed，调度器不重启，不派发实验，不自动切换工具，回复中的动作不执行。重复送达时复用同一个 Idempotency-Key。手动停止和没有模型授权的探索不启用此功能。
+
+**上下文与调用**。每次自动规划从已保存的公开记录组装新的 Lead 提示，包含评分、任务、协议、记忆、约束和显式引用。工作台交给 CLI 的提示（包括指令）最多 32,000 个 Unicode 字符。历史超长时按条目精简，必要信息过大时会在调用前报错。这个字符数不包含 CLI 自己加入的系统消息、工具结果或多步推理。任务详情里的 token 数来自工具报告。只读追问走禁用工具的模式。
+
+## 7　在已有 Coding Agent 会话中讨论
+
+在项目顶栏选择「接入 → 复制给 Agent」，将指令贴进有本地项目访问权的会话。指令绑定运行中的 LabTree 安装、操作员目录、项目路径与探索 ID，不含 Bearer 令牌。ID 只用于定位探索。独立 API 服务使用本机的 labtree 命令和当前操作员环境。示例项目仅复制静态摘要。
+
+在已启用自主引擎的项目根目录，可以直接调用以下命令。将 MID 替换为探索 ID。
+
+```sh
+labtree autonomy attach MID
+labtree autonomy attach MID --after 42
+printf '%s\n' '建议先验证基线，再决定是否增加采样。' | labtree autonomy attach MID --post - --key round-3
+```
+
+首次读取返回目标、预算、用量、未处理事项和最近的对话、证据、任务及记忆。返回值中的 cursor 可用于下次增量拉取。只有显式使用 --post 才会写入一条来源为 coding-agent 的 message，按相同 key 重试不会重复写入。草稿只允许读取。讨论记录可在 Lead 对话和日志中查看，后续 Lead 请求会读到最近的讨论。写入不启动 worker，不派发任务，不处理人工决策。外部客户端负责调用命令，工作台不会读取客户端的私人会话。
