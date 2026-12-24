@@ -380,22 +380,41 @@ def resolve_node_metrics(
     return [_normalize_row_values(r, eff_cfg.metrics) for r in rows]
 
 
+def _primary_metric(cfg: ProjectConfig) -> MetricSpec | None:
+    visible = [spec for spec in cfg.metrics if spec.in_table]
+    return next((s for s in visible if s.primary), visible[0] if visible else None)
+
+
+def comparable_parent(node: ResearchNode, parent: ResearchNode, cfg: ProjectConfig) -> bool:
+    if (node.model, node.benchmark) != (parent.model, parent.benchmark):
+        return False
+
+    def signature(n: ResearchNode):
+        metric = _primary_metric(effective_node_config(cfg, n))
+        if not metric:
+            return None
+        return (metric.key, metric.summary_key, metric.unit, metric.scale, metric.higher_is_better)
+
+    return signature(node) == signature(parent)
+
+
 def compute_parent_deltas(
     current: list[MetricRow],
     parent: list[MetricRow],
     cfg: ProjectConfig,
 ) -> list[dict[str, Any]]:
-    parent_by_arm: dict[tuple[str, str], MetricRow] = {(r.regime, r.arm): r for r in parent}
-    parent_ours = next((r for r in parent if r.is_ours), None)
-    table_specs = [s for s in cfg.metrics if s.in_table]
-    primary_key = next((s.key for s in table_specs if s.primary), table_specs[0].key if table_specs else "clean")
+    parent_by_arm: dict[tuple[str, str], MetricRow | None] = {}
+    for r in parent:
+        key = (r.regime, r.arm)
+        # Duplicate reference rows are ambiguous. Never pick one by input order.
+        parent_by_arm[key] = None if key in parent_by_arm else r
+    primary = _primary_metric(cfg)
+    primary_key = primary.key if primary else "clean"
 
     enriched: list[dict[str, Any]] = []
     for row in current:
         item = row.model_dump()
         ref = parent_by_arm.get((row.regime, row.arm))
-        if ref is None and row.is_ours and parent_ours is not None:
-            ref = parent_ours
         cur_p = row.values.get(primary_key)
         ref_p = ref.values.get(primary_key) if ref else None
         if cur_p is not None and ref_p is not None:

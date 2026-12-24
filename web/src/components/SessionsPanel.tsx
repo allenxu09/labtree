@@ -33,7 +33,7 @@ function badgeForRecord(source: string, role: string): { label: string; cls: str
 
 function classifyRole(rec: SessionRecord): 'work' | 'paper' | 'review' {
   if (rec.role === 'paper') return 'paper';
-  if (rec.role === 'review' || rec.source === 'codex') return 'review';
+  if (rec.role === 'review') return 'review';
   return 'work';
 }
 
@@ -67,7 +67,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
     }
     return (node.sessions || []).map((sid) => ({
       id: sid,
-      source: sid.startsWith('codex:') ? 'codex' : 'agy',
+      source: sid.includes(':') ? sid.split(':')[0] : 'other',
       role: 'work',
       title: '',
       created_at: '',
@@ -180,13 +180,13 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
           </div>
 
           {records.length > 0 && (
-            <div className="inline-flex rounded-md border border-[#E5E8EB] bg-[#F8F9FA] p-0.5 text-[12px]">
+            <div className="inline-flex flex-wrap rounded-md border border-[#E5E8EB] bg-[#F8F9FA] p-0.5 text-[12px]">
               {(
                 [
                   ['all', `全部 ${roleCounts.all}`],
                   ['work', `实验 ${roleCounts.work}`],
                   ...(roleCounts.paper > 0 ? [['paper', `论文 ${roleCounts.paper}`]] : []),
-                  ['review', `Codex ${roleCounts.review}`],
+                  ['review', `审查 ${roleCounts.review}`],
                 ] as [RoleFilter, string][]
               ).map(([k, label]) => (
                 <button
@@ -224,12 +224,9 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
 
       {/* Strictly recorded sessions for THIS node ONLY + live running status */}
       {visibleRecords.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-[#E5E8EB] bg-[#FAFAFB] px-5 py-7 text-center text-[13.5px] text-[#8C939D]">
+        <div className="rounded-lg border border-dashed border-line-strong bg-inset p-5 text-center text-[13.5px] text-ink-2">
           {records.length === 0 ? (
-            <>
-              本节点暂未登记会话（Agent 启动新对话或调用 Codex 时会通过{' '}
-              <code className="font-mono text-[12.5px] text-[#555555]">labtree session</code> 自动记录，也可点右上角「补录会话」）
-            </>
+            '本节点还没有关联会话。可用「补录会话」添加已有记录。'
           ) : (
             '当前角色筛选下无会话记录'
           )}
@@ -242,9 +239,9 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
             return (
               <div
                 key={rec.id}
-                className="group flex items-center justify-between gap-4 px-4 py-2.5 hover:bg-[#FAFAFB] transition-colors"
+                className="group flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 hover:bg-[#FAFAFB] transition-colors"
               >
-                <div className="min-w-0 flex-1 flex items-center gap-2.5">
+                <div className="min-w-0 flex-auto flex flex-wrap items-center gap-2.5">
                   <span
                     className={cn(
                       'shrink-0 rounded border px-1.5 py-0.5 text-[11.5px] font-medium leading-none',
@@ -265,7 +262,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
                     </span>
                   )}
                   <span
-                    className="truncate text-[13.5px] font-medium text-[#111827]"
+                    className="wrap-anywhere text-[13.5px] font-medium text-[#111827]"
                     title={rec.title || rec.id}
                   >
                     {rec.title || rec.id}
@@ -291,7 +288,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
                     type="button"
                     disabled={busyId === rec.id}
                     onClick={() => handleRemove(rec.id)}
-                    className="opacity-0 group-hover:opacity-100 text-[#9CA3AF] hover:text-[#c24d46] transition-opacity cursor-pointer"
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-[#9CA3AF] hover:text-[#c24d46] transition-opacity cursor-pointer"
                     title="从本节点移除记录"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -308,23 +305,26 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
         <div className="rounded-lg border border-[#E5E8EB] bg-[#FAFAFB] p-4 space-y-3">
           <form onSubmit={handleManualAdd} className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="会话角色"
               value={manualRole}
               onChange={(e) => setManualRole(e.target.value as 'work' | 'paper' | 'review')}
               className="h-8 rounded-md border border-[#E5E8EB] bg-white px-2 text-[12.5px] text-[#374151] focus:border-[#1C74DD] focus:outline-none"
             >
               <option value="work">实验</option>
               <option value="paper">论文</option>
-              <option value="review">Codex 审查</option>
+              <option value="review">独立审查</option>
             </select>
             <input
               type="text"
+              aria-label="会话 ID"
               value={manualId}
               onChange={(e) => setManualId(e.target.value)}
-              placeholder="粘贴会话 ID（如 codex:01a298... 或 AGY ID）"
+              placeholder="粘贴完整会话 ID"
               className="h-8 flex-1 min-w-[200px] rounded-md border border-[#E5E8EB] bg-white px-2.5 font-mono text-[12.5px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1C74DD] focus:outline-none"
             />
             <input
               type="text"
+              aria-label="会话说明"
               value={manualTitle}
               onChange={(e) => setManualTitle(e.target.value)}
               placeholder="简短说明（可选，留空自动查标题）"
@@ -345,6 +345,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
                 <input
                   type="text"
+                  aria-label="搜索历史会话"
                   value={pickerQuery}
                   onChange={(e) => setPickerQuery(e.target.value)}
                   placeholder="从本机历史挑选补录…"

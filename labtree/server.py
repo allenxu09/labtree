@@ -21,6 +21,7 @@ import yaml
 
 from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
 from labtree.metrics import (
+    comparable_parent,
     compute_parent_deltas,
     effective_node_config,
     load_curves_from_dir,
@@ -303,7 +304,11 @@ def create_app(repo_root: Path) -> FastAPI:
         enriched_nodes: list[dict[str, Any]] = []
         for n in nodes:
             parent_node = by_id.get(n.parent) if n.parent else None
-            parent_metrics = resolved_metrics.get(parent_node.id, []) if parent_node else []
+            parent_metrics = (
+                resolved_metrics[parent_node.id]
+                if parent_node and comparable_parent(n, parent_node, cfg)
+                else []
+            )
             cur_metrics = resolved_metrics[n.id]
             diff_stat = (
                 git_diff_stat(store.root, parent_node.code_sha, n.code_sha)
@@ -712,7 +717,7 @@ def create_app(repo_root: Path) -> FastAPI:
     @app.get("/api/brief/{node_id}")
     def get_brief(
         node_id: str,
-        audience: TargetAudience = Query(default="agy"),
+        audience: TargetAudience = Query(default="work"),
     ) -> dict[str, Any]:
         store = _store()
         if not store.get_node(node_id):

@@ -474,6 +474,8 @@ def inspect_paper(
     reviews: list[dict[str, Any]] = []
     for n in reversed(nodes):
         for d in reversed(n.debates):
+            if d.round_id and (d.role != "review" or d.state != "done"):
+                continue
             reviews.append(
                 {
                     "node_id": n.id,

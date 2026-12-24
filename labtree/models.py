@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 NodeStatus = Literal["bet", "kept", "dead", "parked"]
 SignalKind = Literal["waiting", "good", "bad", "mixed"]
+ReviewRole = Literal["lead", "code", "literature", "idea", "review"]
+ReviewState = Literal["pending", "working", "blocked", "done"]
 
 
 class AssetLink(BaseModel):
@@ -104,16 +106,22 @@ class ProjectConfig(BaseModel):
 
 class DebateNote(BaseModel):
     id: str
-    by: str = "codex"  # codex | agy | human
+    by: str = "agent"
     topic: str
     takeaway: str
     session_id: str | None = None
     created_at: str
+    round_id: str = ""
+    role: ReviewRole | None = None
+    state: ReviewState = "done"
+    evidence: str = ""
+    dissent: str = ""
+    next_step: str = ""
 
 
 class SessionRecord(BaseModel):
     id: str
-    source: str = "agy"  # agy | codex | claude | other
+    source: str = "other"
     role: str = "work"  # work | review | chat | exec
     title: str = ""
     created_at: str = ""
@@ -166,6 +174,14 @@ class ResearchNode(BaseModel):
     sessions: list[str] = Field(default_factory=list)
     session_records: list[SessionRecord] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
+
+    def rounds(self) -> dict[str, dict[str, DebateNote]]:
+        """Latest update per assignment, newest activity first (including same-second writes)."""
+        rounds: dict[str, dict[str, DebateNote]] = {}
+        for note in reversed(self.debates):
+            if note.round_id and note.role:
+                rounds.setdefault(note.round_id, {}).setdefault(note.role, note)
+        return rounds
 
 
 class TreeEvent(BaseModel):

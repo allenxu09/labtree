@@ -1,64 +1,70 @@
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { Button } from './ui/button';
-import type { BriefResponse } from '../types';
+import type { BriefAudience, BriefResponse } from '../types';
 
 interface BriefModalProps {
   brief: BriefResponse;
-  onSwitchAudience: (aud: 'agy' | 'codex' | 'paper') => Promise<void>;
+  onSwitchAudience: (aud: BriefAudience) => Promise<void>;
   onCopy: () => void;
   copied: boolean;
   onClose: () => void;
 }
 
-export function BriefModal({
-  brief,
-  onSwitchAudience,
-  onCopy,
-  copied,
-  onClose,
-}: BriefModalProps) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/35 p-4 backdrop-blur-[1px]">
-      <div className="flex max-h-[84vh] w-full max-w-2xl flex-col rounded-lg border border-zinc-200 bg-white shadow-xl">
-        <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <span className="text-[14px] font-semibold text-zinc-950">Context Capsule</span>
-            <span className="text-[12.5px] text-zinc-400 tabular-nums">~{brief.est_tokens} tokens</span>
-          </div>
+const audiences = [
+  ['work', '继续实验'],
+  ['review', '独立审查'],
+  ['paper', '论文写作'],
+] as const;
 
+export function BriefModal({ brief, onSwitchAudience, onCopy, copied, onClose }: BriefModalProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-label="预览交接"
+      onCancel={onClose}
+      className="m-auto w-[calc(100%-2rem)] max-w-2xl rounded-lg border border-line bg-surface shadow-xl backdrop:bg-black/35"
+    >
+      <div className="flex max-h-[84dvh] flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-3">
+          <div className="flex flex-wrap gap-1">
+            {audiences.map(([aud, label]) => (
+              <Button
+                key={aud}
+                variant={brief.audience === aud ? 'secondary' : 'ghost'}
+                aria-pressed={brief.audience === aud}
+                size="sm"
+                disabled={loading}
+                onClick={async () => {
+                  setLoading(true);
+                  try { await onSwitchAudience(aud); } finally { setLoading(false); }
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
           <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-md border border-zinc-200 bg-zinc-50 p-0.5">
-              {(['agy', 'codex', 'paper'] as const).map((aud) => (
-                <button
-                  key={aud}
-                  type="button"
-                  onClick={() => onSwitchAudience(aud)}
-                  className={`rounded px-2.5 py-1 text-[12.5px] font-medium cursor-pointer ${
-                    brief.audience === aud ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-500'
-                  }`}
-                >
-                  {aud === 'agy' ? 'Antigravity' : aud === 'codex' ? 'Codex' : 'Paper'}
-                </button>
-              ))}
-            </div>
-            <Button size="sm" onClick={onCopy}>
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Copied' : 'Copy'}
+            <span className="text-xs text-ink-2 tabular-nums" role="status">{loading ? '加载中…' : `${brief.chars} 字符`}</span>
+            <Button size="sm" disabled={loading} onClick={onCopy}>
+              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              {copied ? '已复制' : '复制'}
             </Button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <Button variant="ghost" size="icon" onClick={onClose} aria-label="关闭预览"><X className="size-4" /></Button>
           </div>
         </div>
-
-        <pre className="flex-1 overflow-y-auto whitespace-pre-wrap bg-zinc-50/70 p-4 font-mono text-[12.5px] leading-relaxed text-zinc-800">
+        <pre key={brief.audience} tabIndex={0} className="overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-inset p-4 font-mono text-[13px] leading-relaxed text-ink">
           {brief.markdown}
         </pre>
       </div>
-    </div>
+    </dialog>
   );
 }

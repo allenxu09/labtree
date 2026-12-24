@@ -285,7 +285,7 @@ export function GpuPopover({
       </button>
 
       {open && (
-        <div className="absolute right-0 z-40 mt-1.5 w-[460px] max-w-[94vw] rounded-xl border border-[#E5E8EB] bg-white p-4 shadow-lg space-y-3.5">
+        <div className="absolute right-0 z-40 mt-1.5 w-[460px] max-w-[94vw] rounded-xl border border-[#E5E8EB] bg-white p-4 shadow-lg space-y-3.5 @max-[980px]/overview:left-0 @max-[980px]/overview:right-auto @max-[980px]/overview:max-w-[calc(100cqw-24px)]">
           {/* Header */}
           <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#F0F2F5]">
             <div className="min-w-0">

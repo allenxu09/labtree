@@ -6,17 +6,55 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from labtree.brief import compile_brief
-from labtree.metrics import compute_parent_deltas, resolve_node_metrics
-from labtree.models import MetricRow, MetricSpec, ProjectConfig
+from labtree.metrics import comparable_parent, compute_parent_deltas, resolve_node_metrics
+from labtree.models import GpuProbeConfig, MetricRow, MetricSpec, ProjectConfig, ResearchNode
+from labtree.probe import GpuProbeRunner
 from labtree.server import create_app
 from labtree.store import LabTreeStore
 
 
 class LabTreeTests(unittest.TestCase):
+    def test_probe_history_is_scoped_to_node_and_regime(self) -> None:
+        runner = GpuProbeRunner(Path.cwd())
+        cfg = GpuProbeConfig(command="mock-probe", auto_sync=False)
+        waves = [{"arm": "router", "regime": regime} for regime in ("L22", "L27")]
+        workers = [
+            {"name": "router", "regime": "L22", "eval_step": 20, "eval_clean": 69.5},
+            {"name": "router", "regime": "L27", "eval_step": 20, "eval_clean": 75.0},
+        ]
+        with patch("labtree.probe.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = json.dumps({"node_id": "v7", "workers": workers})
+            runner.poll(cfg)
+            run.return_value.stdout = json.dumps({"node_id": "v7", "waves": waves[::-1]})
+            rows = runner.poll(cfg, force=True)["data"]["waves"]
+            self.assertEqual([row["eval_history"][0]["clean"] for row in rows], [75.0, 69.5])
+            run.return_value.stdout = json.dumps({"node_id": "v8", "waves": waves})
+            self.assertEqual(runner.poll(cfg, force=True)["data"]["waves"], waves)
+
+    def test_parent_delta_needs_an_unambiguous_comparable_reference(self) -> None:
+        spec = MetricSpec(key="true", label="True ↑", unit="%", scale=100, primary=True)
+        cfg = ProjectConfig(name="Demo", metrics=[spec])
+        current = MetricRow(arm="router", regime="L27", is_ours=True, values={"true": 75})
+        other_layer = current.model_copy(update={"regime": "L22", "values": {"true": 70}})
+        other_arm = current.model_copy(update={"arm": "other"})
+        matched = current.model_copy(update={"values": {"true": 74}})
+        for refs in ([other_layer], [other_arm], [matched, matched]):
+            self.assertIsNone(compute_parent_deltas([current], refs, cfg)[0].get("delta_primary"))
+        result = compute_parent_deltas([current], [other_layer, matched], cfg)
+        self.assertEqual(result[0]["delta_primary"], 1)
+
+        node = ResearchNode(id="v2", title="V2", model="4B", benchmark="A", created_at="", updated_at="")
+        self.assertTrue(comparable_parent(node, node.model_copy(update={"id": "v1"}), cfg))
+        rescaled = spec.model_copy(update={"scale": 1})
+        for change in ({"model": "8B"}, {"benchmark": "B"}, {"metric_specs": [rescaled]}):
+            self.assertFalse(comparable_parent(node, node.model_copy(update=change), cfg))
+
     def test_append_only_folding_lineage_and_search(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

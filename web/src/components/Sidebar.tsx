@@ -32,6 +32,7 @@ interface SidebarProps {
   series: CurveSeries[];
   hiddenIds: Set<string>;
   onToggleSeries: (id: string) => void;
+  onSolo: (id: string) => void;
   hoveredId: string | null;
   onHoverSeries: (id: string | null) => void;
   colorMap: Map<string, string>;
@@ -101,6 +102,7 @@ interface SeriesListProps {
   series: CurveSeries[];
   hiddenIds: Set<string>;
   onToggleSeries: (id: string) => void;
+  onSolo: (id: string) => void;
   hoveredId: string | null;
   onHoverSeries: (id: string | null) => void;
   colorMap: Map<string, string>;
@@ -115,6 +117,7 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
   series,
   hiddenIds,
   onToggleSeries,
+  onSolo,
   hoveredId,
   onHoverSeries,
   colorMap,
@@ -223,7 +226,7 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                 tabIndex={0}
                 onClick={() => onToggleSeries(s.id)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) {
                     e.preventDefault();
                     onToggleSeries(s.id);
                   }
@@ -232,7 +235,7 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                 onMouseLeave={() => onHoverSeries(null)}
                 title={`${label}${regText ? ` · ${regText}` : ''}`}
                 className={cn(
-                  'flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
+                  'group/series relative flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer',
                   hovered ? 'bg-[#F3F4F6]' : 'hover:bg-[#F9FAFB]',
                   !visible && 'opacity-45',
                 )}
@@ -272,6 +275,15 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                     <div className="truncate text-[12px] text-[#8C939D]">{regText}</div>
                   )}
                 </div>
+                <button
+                  type="button"
+                  title="临时只看此曲线，保留原来的选择"
+                  aria-label={`只看 ${label} ${regText}`.trim()}
+                  onClick={(e) => { e.stopPropagation(); onSolo(s.id); }}
+                  className="absolute right-2 rounded border border-[#D6E8FF] bg-white px-1.5 py-1 text-[12px] text-[#1C74DD] opacity-0 group-hover/series:opacity-100 focus-visible:opacity-100 cursor-pointer"
+                >
+                  只看
+                </button>
                 {liveVal !== undefined && (
                   <span
                     className="shrink-0 font-mono font-semibold tabular-nums text-[12.5px]"
@@ -366,6 +378,7 @@ export const Sidebar = memo(function Sidebar({
   series,
   hiddenIds,
   onToggleSeries,
+  onSolo,
   hoveredId,
   onHoverSeries,
   colorMap,
@@ -535,6 +548,7 @@ export const Sidebar = memo(function Sidebar({
         series={series}
         hiddenIds={hiddenIds}
         onToggleSeries={onToggleSeries}
+        onSolo={onSolo}
         hoveredId={hoveredId}
         onHoverSeries={onHoverSeries}
         colorMap={colorMap}

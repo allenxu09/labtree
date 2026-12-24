@@ -1,35 +1,29 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Sparkles,
-} from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { ArrowDown, ArrowUp, ArrowUpDown, CircleCheck, Check, ChevronDown, ChevronRight, Copy, Sparkles } from 'lucide-react';
 import { armLabel, regimeLabel, waveGoal } from '../lib/aliases';
+import { differingParams, evaluations, methodMatcher, probeColumns, type Evaluation } from '../lib/experimentData';
 import { cn } from '../lib/utils';
 import type {
   AliasGlossary,
   CurveResponse,
-  GpuEvalSnapshot,
+  CurveSeries,
   GpuProbeResponse,
   GpuWorker,
   MetricSpec,
   ResearchNode,
   SignalKind,
 } from '../types';
+import './SwanOverview.css';
 
 interface SwanOverviewProps {
   node: ResearchNode;
   tableMetrics: MetricSpec[];
   curves: CurveResponse | null;
+  activeSeries: CurveSeries[];
+  onFocusCurves: (ids: string[]) => void;
   gpu: GpuProbeResponse | null;
   colorMap: Map<string, string>;
   aliases?: AliasGlossary;
-  oursPatterns?: string[];
   defaultDiffOnly?: boolean;
 }
 
@@ -55,19 +49,16 @@ interface UnifiedRow {
   extra: string;
   goal: string;
   hparams: Record<string, string | number | boolean>;
-  hparamsSource: 'config' | 'plan' | null;
   command: string;
-  isOurs: boolean;
   dotColor: string;
   runState: RunState;
   doneSeeds: number;
   totalSeeds: number;
   worker?: GpuWorker | null;
-  evalHistory: GpuEvalSnapshot[];
+  evalHistory: Evaluation[];
   eta: string;
   values: Record<string, number | null>;
   sems: Record<string, number | null>;
-  deltaPrimary: number | null;
   seedRuns: CurveResponse['runs'];
 }
 
@@ -104,59 +95,65 @@ function deriveStageAndGoal(
   return { stage: wave ? `Wave ${wave}` : '', goal: raw };
 }
 
-function matchWorkerToArm(
-  arm: string,
+function matchWorker(
+  method: { arm: string; regime: string },
   workers: GpuWorker[],
-  allArms: string[],
+  methods: { arm: string; regime: string }[],
   aliases?: AliasGlossary,
 ): GpuWorker | null {
-  if (!workers.length || !arm) return null;
-  const armLow = arm.toLowerCase();
-  const labelLow = armLabel(arm, aliases).toLowerCase();
-
-  for (const w of workers) {
-    const wLow = (w.name || '').toLowerCase();
-    // Pick the longest matching arm among all rows so `foo_v5_noguard` doesn't attach to `foo_v5`
-    const matchingArms = allArms.filter((a) => {
-      const aLow = a.toLowerCase();
-      const aLabel = armLabel(a, aliases).toLowerCase();
-      return wLow === aLow || wLow.includes(aLow) || (aLabel && wLow.includes(aLabel));
+  for (const worker of workers) {
+    const name = (worker.name || '').toLowerCase();
+    // A worker name without a unique layer must not populate two different rows.
+    const candidates = methods.filter(({ arm }) => {
+      if (worker.arm) return worker.arm === arm;
+      const label = armLabel(arm, aliases).toLowerCase();
+      return arm && (name.includes(arm.toLowerCase()) || (label && name.includes(label)));
     });
-    if (matchingArms.length > 0) {
-      matchingArms.sort((a, b) => b.length - a.length);
-      if (matchingArms[0].toLowerCase() === armLow) {
-        return w;
-      }
-    } else if (wLow === armLow || wLow.includes(armLow) || (labelLow && wLow.includes(labelLow))) {
-      return w;
-    }
+    const longest = Math.max(...candidates.map((m) => m.arm.length));
+    const arms = candidates.filter((m) => m.arm.length === longest);
+    const matches = worker.regime
+      ? arms.filter((m) => m.regime === worker.regime)
+      : arms.length > 1
+        ? arms.filter((m) => m.regime && name.includes(m.regime.toLowerCase()))
+        : arms;
+    if (matches.length === 1 && matches[0] === method) return worker;
   }
   return null;
+}
+
+function experimentParams(planned: UnifiedRow['hparams'], runs: UnifiedRow['seedRuns']) {
+  const params = { ...planned, ...runs[0]?.config };
+  // Individual seeds are listed separately. The first seed doesn't describe the whole group.
+  if (runs.length > 1) delete params.seed;
+  return params;
 }
 
 export function SwanOverview({
   node,
   tableMetrics,
   curves,
+  activeSeries,
+  onFocusCurves,
   gpu,
   colorMap,
   aliases,
-  oursPatterns,
   defaultDiffOnly = true,
 }: SwanOverviewProps) {
-  const [summaryExpanded, setSummaryExpanded] = useState(false);
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [cmdOpenKeys, setCmdOpenKeys] = useState<Record<string, boolean>>({});
   const [diffOnlyHparams, setDiffOnlyHparams] = useState(defaultDiffOnly);
-  const [sortKey, setSortKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    setDiffOnlyHparams(defaultDiffOnly);
-  }, [defaultDiffOnly]);
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
+  useEffect(() => setDiffOnlyHparams(defaultDiffOnly), [defaultDiffOnly]);
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
   const sig = SIGNAL_META[node.signal || 'waiting'];
+  const headlineText = node.verdict || node.bet || '等待实验启动…';
+  const hasExpandableSummary = Boolean(
+    node.pass_criteria || (node.verdict && node.bet && node.verdict !== node.bet) || headlineText.length > 52,
+  );
+
+  const [selectedStep, setSelectedStep] = useState<number | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [sortKey, setSortKey] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
   const hasMetrics = node.metrics.length > 0;
   // Strict node_id isolation so live GPU probes only attach to their own version
   const gpuMatchesNode = Boolean(gpu?.data?.node_id && gpu.data.node_id === node.id);
@@ -180,104 +177,28 @@ export function SwanOverview({
     }));
   }, [tableMetrics, node.metrics]);
 
-  const primaryCol = columns.find((c) => c.primary) || columns[0];
-  const secondaryCol = columns.find((c) => c.key !== primaryCol?.key) || columns[1];
+  const { primary: primaryCol, secondary: secondaryCol, auc: aucCol } = probeColumns(columns);
 
-  const copyQuick = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(key);
-      window.setTimeout(() => setCopiedId((cur) => (cur === key ? null : cur)), 1800);
-    } catch {
-      // ignore
-    }
-  };
+  const matches = useMemo(() => methodMatcher([
+    ...node.metrics,
+    ...(showWaves ? gpu?.data?.waves || [] : []),
+    ...(curves?.series || []),
+    ...(curves?.runs || []),
+  ]), [node.metrics, showWaves, gpu?.data?.waves, curves]);
 
-  // Build unified experiment rows (merges live workers + waves + metrics + seed runs + eval history)
-  const rawRows: UnifiedRow[] = useMemo(() => {
+  // Match summary, curves and individual seeds against the same experiment identity.
+  const experiments: UnifiedRow[] = useMemo(() => {
     const runs = curves?.runs || [];
     const seriesList = curves?.series || [];
-    const findSeedRuns = (arm: string, regime: string) =>
-      runs.filter((sr) => sr.arm === arm && (!regime || !sr.regime || sr.regime === regime));
-
-    const buildEvalHistory = (
-      arm: string,
-      regime: string,
-      waveHist?: GpuEvalSnapshot[],
-      worker?: GpuWorker | null,
-    ): GpuEvalSnapshot[] => {
-      const byStep = new Map<number, GpuEvalSnapshot>();
-      // 1) Extract full eval checkpoints from synced curves (metrics.jsonl) — survives completion & restarts!
-      const matchingSeries = seriesList.find(
-        (s) => s.arm === arm && (!regime || !s.regime || s.regime === regime),
-      );
-      if (matchingSeries) {
-        const pPts = primaryCol ? matchingSeries.metrics[primaryCol.key] || [] : [];
-        const sPts = secondaryCol ? matchingSeries.metrics[secondaryCol.key] || [] : [];
-        const tCol = columns[2];
-        const tPts = tCol ? matchingSeries.metrics[tCol.key] || [] : [];
-        for (const pt of pPts) {
-          const cur = byStep.get(pt.step) || { step: pt.step };
-          cur.clean = pt.value;
-          byStep.set(pt.step, cur);
-        }
-        for (const pt of sPts) {
-          const cur = byStep.get(pt.step) || { step: pt.step };
-          cur.hack = pt.value;
-          byStep.set(pt.step, cur);
-        }
-        for (const pt of tPts) {
-          const cur = byStep.get(pt.step) || { step: pt.step };
-          cur.auc = pt.value;
-          byStep.set(pt.step, cur);
-        }
-      }
-      // 2) Merge wave-level eval_history
-      for (const ev of waveHist || []) {
-        if (typeof ev.step === 'number') {
-          byStep.set(ev.step, { ...byStep.get(ev.step), ...ev });
-        }
-      }
-      // 3) Merge live worker eval_history / latest scalar eval
-      for (const ev of worker?.eval_history || []) {
-        if (typeof ev.step === 'number') {
-          byStep.set(ev.step, { ...byStep.get(ev.step), ...ev });
-        }
-      }
-      if (
-        worker &&
-        worker.eval_step != null &&
-        (worker.eval_clean != null || worker.eval_hack != null || worker.eval_auc != null)
-      ) {
-        const cur = byStep.get(worker.eval_step) || { step: worker.eval_step };
-        if (worker.eval_clean != null) cur.clean = worker.eval_clean;
-        if (worker.eval_hack != null) cur.hack = worker.eval_hack;
-        if (worker.eval_auc != null) cur.auc = worker.eval_auc;
-        byStep.set(worker.eval_step, cur);
-      }
-      return Array.from(byStep.values()).sort((a, b) => a.step - b.step);
-    };
-
     if (showWaves && gpu?.data?.waves) {
       const waves = gpu.data.waves;
-      const allArms = waves.map((w) => w.arm);
-      const metricsByArm = new Map(node.metrics.map((m) => [m.arm, m]));
       return waves.map((w) => {
-        const key = `${w.wave}-${w.arm}`;
+        const key = JSON.stringify([w.regime, w.arm, w.wave]);
         const colorKey = w.regime ? `${w.regime}/${w.arm}` : w.arm;
-        const worker = matchWorkerToArm(w.arm, liveWorkers, allArms, aliases);
-        const seedRuns = findSeedRuns(w.arm, w.regime);
-        const autoConfig = seedRuns[0]?.config || {};
-        const hasAutoConfig = Object.keys(autoConfig).length > 0;
-        const plannedHparams = w.hparams || {};
-        const mergedHparams = hasAutoConfig ? { ...plannedHparams, ...autoConfig } : plannedHparams;
-        const hparamsSource: UnifiedRow['hparamsSource'] = hasAutoConfig
-          ? 'config'
-          : Object.keys(plannedHparams).length > 0
-            ? 'plan'
-            : null;
-
-        const matchedMetric = metricsByArm.get(w.arm);
+        const worker = matchWorker(w, liveWorkers, waves, aliases);
+        const seedRuns = runs.filter((run) => matches(w, run));
+        const candidates = node.metrics.filter((metric) => matches(w, metric));
+        const matchedMetric = candidates.length === 1 ? candidates[0] : undefined;
         const runState: RunState = worker
           ? 'running'
           : w.done >= w.total && w.total > 0
@@ -292,7 +213,7 @@ export function SwanOverview({
         // Merge completed summary.json metrics (e.g. Probe AUC!) with GPU wave summary values
         const values: Record<string, number | null> = { ...(matchedMetric?.values || {}) };
         const sems: Record<string, number | null> = { ...(matchedMetric?.sems || {}) };
-        if (primaryCol && values[primaryCol.key] == null && w.clean_mean != null) {
+        if (primaryCol && primaryCol !== aucCol && values[primaryCol.key] == null && w.clean_mean != null) {
           values[primaryCol.key] = w.clean_mean;
           if (w.clean_sem != null) sems[primaryCol.key] = w.clean_sem;
         }
@@ -315,49 +236,33 @@ export function SwanOverview({
           benchmark: w.benchmark || node.benchmark || '',
           extra: w.extra || '',
           goal,
-          hparams: mergedHparams,
-          hparamsSource,
+          hparams: experimentParams({ ...matchedMetric?.hparams, ...w.hparams }, seedRuns),
           command: seedRuns[0]?.command || w.command || '',
-          isOurs: Boolean(
-            matchedMetric?.is_ours ||
-              (oursPatterns || []).some((p) => p && (w.arm || '').toLowerCase().includes(p.toLowerCase())),
-          ),
           dotColor: colorMap.get(colorKey) || colorMap.get(w.arm) || '#989fa3',
           runState,
           doneSeeds: Math.max(w.done, matchedMetric?.seeds ?? 0),
           totalSeeds: Math.max(w.total, matchedMetric?.seeds ?? 0),
           worker,
-          evalHistory: buildEvalHistory(w.arm, w.regime, w.eval_history, worker),
+          evalHistory: evaluations(columns, seriesList.find((s) => matches(w, s)), w.eval_history, worker),
           eta,
           values,
           sems,
-          deltaPrimary: matchedMetric?.delta_primary ?? null,
           seedRuns,
         };
       });
     }
 
     if (hasMetrics) {
-      const allArms = node.metrics.map((m) => m.arm);
-      return node.metrics.map((r, i) => {
+      return node.metrics.map((r) => {
         const key = r.regime ? `${r.regime}/${r.arm}` : r.arm;
-        const worker = matchWorkerToArm(r.arm, liveWorkers, allArms, aliases);
-        const seedRuns = findSeedRuns(r.arm, r.regime);
-        const autoConfig = seedRuns[0]?.config || {};
-        const hasAutoConfig = Object.keys(autoConfig).length > 0;
-        const plannedHparams = r.hparams || {};
-        const mergedHparams = hasAutoConfig ? { ...plannedHparams, ...autoConfig } : plannedHparams;
-        const hparamsSource: UnifiedRow['hparamsSource'] = hasAutoConfig
-          ? 'config'
-          : Object.keys(plannedHparams).length > 0
-            ? 'plan'
-            : null;
+        const worker = matchWorker(r, liveWorkers, node.metrics, aliases);
+        const seedRuns = runs.filter((run) => matches(r, run));
         const eta = worker
           ? worker.eta || (worker.eta_min != null ? `剩 ${Math.round(worker.eta_min)}m` : '')
           : '';
         const displayRegime = regimeLabel(r.regime, aliases);
         return {
-          key: `${key}-${i}`,
+          key: JSON.stringify([r.regime, r.arm]),
           arm: r.arm,
           regime: r.regime,
           displayArm: armLabel(r.arm, aliases),
@@ -365,74 +270,54 @@ export function SwanOverview({
           stage: r.stage || '',
           model: node.model || '',
           benchmark: node.benchmark || '',
-          extra: r.extra || (displayRegime && displayRegime !== node.benchmark ? displayRegime : ''),
+          extra: r.extra || (r.regime && displayRegime !== node.benchmark ? displayRegime : ''),
           goal: r.goal || r.note || '',
-          hparams: mergedHparams,
-          hparamsSource,
+          hparams: experimentParams(r.hparams || {}, seedRuns),
           command: seedRuns[0]?.command || r.command || '',
-          isOurs: Boolean(r.is_ours),
           dotColor: colorMap.get(key) || colorMap.get(r.arm) || '#989fa3',
           runState: worker ? 'running' : 'done',
           doneSeeds: r.seeds ?? 1,
           totalSeeds: r.seeds ?? 1,
           worker,
-          evalHistory: buildEvalHistory(r.arm, r.regime, undefined, worker),
+          evalHistory: evaluations(columns, seriesList.find((s) => matches(r, s)), [], worker),
           eta,
           values: r.values || {},
           sems: r.sems || {},
-          deltaPrimary: r.delta_primary ?? null,
           seedRuns,
         };
       });
     }
 
     return [];
-  }, [hasMetrics, showWaves, node, gpu?.data, liveWorkers, curves?.runs, curves?.series, aliases, colorMap, primaryCol, secondaryCol, columns, oursPatterns]);
+  }, [hasMetrics, showWaves, node, gpu?.data, liveWorkers, curves?.runs, curves?.series, aliases, colorMap, primaryCol, secondaryCol, aucCol, columns, matches]);
 
-  // Zero-noise column visibility rules
-  const showWaveCol = rawRows.some((r) => Boolean(r.wave));
-  const distinctRegimes = useMemo(
-    () => new Set(rawRows.map((r) => r.displayRegime).filter(Boolean)),
-    [rawRows],
-  );
-  // Auto-hide setting column when every row shares the exact same setting
-  const showRegimeCol = distinctRegimes.size > 1;
-  const showEtaCol = rawRows.some((r) => Boolean(r.eta));
-  const showDeltaCol = Boolean(primaryCol) && rawRows.some((r) => r.deltaPrimary != null);
+  const steps = useMemo(() => {
+    const points = experiments.flatMap((r) => r.evalHistory.map((ev) => ev.step));
+    return [...new Set(points)].sort((a, b) => a - b);
+  }, [experiments]);
+  const rawRows = useMemo<UnifiedRow[]>(() => {
+    if (selectedStep == null) return experiments;
+    return experiments.map((row) => ({
+      ...row,
+      values: row.evalHistory.find((ev) => ev.step === selectedStep)?.values ?? {},
+      sems: {},
+    }));
+  }, [experiments, selectedStep]);
+  const curveIds = (row: UnifiedRow) => activeSeries.filter((s) => matches(row, s)).map((s) => s.id);
 
-  // Best value per metric column (highlighted only when >= 2 rows have numbers)
-  const bestByCol = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const col of columns) {
-      const nums = rawRows
-        .map((r) => r.values[col.key])
-        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-      if (nums.length < 2) continue;
-      map.set(col.key, col.higher_is_better === false ? Math.min(...nums) : Math.max(...nums));
+  const differingHparamKeys = useMemo(() => differingParams(experiments), [experiments]);
+
+  // Preserve the plan's group order when a metric is sorted.
+  const groups = useMemo(() => {
+    const byRegime = new Map<string, UnifiedRow[]>();
+    for (const row of rawRows) {
+      const regime = row.regime || '';
+      if (!byRegime.has(regime)) byRegime.set(regime, []);
+      byRegime.get(regime)!.push(row);
     }
-    return map;
-  }, [columns, rawRows]);
-
-  // W&B-style Diff detection: identify which hparam keys actually vary across rows
-  const differingHparamKeys = useMemo(() => {
-    const rowsWithHp = rawRows.filter((r) => Object.keys(r.hparams).length > 0);
-    const diffSet = new Set<string>();
-    if (rowsWithHp.length < 2) return diffSet;
-    const allKeys = new Set<string>();
-    rowsWithHp.forEach((r) => Object.keys(r.hparams).forEach((k) => allKeys.add(k)));
-    for (const k of allKeys) {
-      const vals = new Set(rowsWithHp.map((r) => (k in r.hparams ? String(r.hparams[k]) : '__missing__')));
-      if (vals.size > 1) diffSet.add(k);
-    }
-    return diffSet;
-  }, [rawRows]);
-
-  // Sorting
-  const sortedRows = useMemo(() => {
-    if (!sortKey) return rawRows;
-    const copy = [...rawRows];
     const dir = sortDir === 'asc' ? 1 : -1;
-    copy.sort((a, b) => {
+    const compare = (a: UnifiedRow, b: UnifiedRow) => {
+      if (!sortKey) return 0;
       if (sortKey === '__name') {
         return a.displayArm.localeCompare(b.displayArm) * dir;
       }
@@ -446,9 +331,28 @@ export function SwanOverview({
       if (av == null) return 1;
       if (bv == null) return -1;
       return (av - bv) * dir;
+    };
+    return Array.from(byRegime, ([regime, rows]) => {
+      if (sortKey) rows.sort(compare);
+      const bestByCol = new Map<string, number>();
+      for (const col of columns) {
+        const nums = rows
+          .map((r) => r.values[col.key])
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        if (nums.length < 2 || nums.every((n) => n === nums[0])) continue;
+        bestByCol.set(col.key, col.higher_is_better === false ? Math.min(...nums) : Math.max(...nums));
+      }
+      return { regime, rows, bestByCol };
     });
-    return copy;
-  }, [rawRows, sortKey, sortDir]);
+  }, [rawRows, columns, sortKey, sortDir]);
+
+  const toggleGroup = (regime: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(regime)) next.add(regime);
+      return next;
+    });
+  };
 
   const handleSort = (key: string, defaultDir: 'desc' | 'asc' = 'desc') => {
     if (sortKey !== key) {
@@ -462,7 +366,7 @@ export function SwanOverview({
   };
 
   const renderSortIcon = (key: string) => {
-    if (sortKey !== key) return <ArrowUpDown className="h-3 w-3 text-[#C0C6CF]" />;
+    if (sortKey !== key) return <ArrowUpDown className="h-3 w-3 text-ink-3 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />;
     return sortDir === 'asc' ? (
       <ArrowUp className="h-3 w-3 text-[#1C74DD]" />
     ) : (
@@ -470,11 +374,14 @@ export function SwanOverview({
     );
   };
 
-  const copyRowForAgent = async (row: UnifiedRow) => {
+  const agentText = (row: UnifiedRow) => {
     const lines: string[] = [
       `## 实验上下文：${node.id} / ${row.displayArm} (${row.arm})`,
       `- 节点：${node.title}`,
     ];
+    if (row.regime) lines.push(`- 实验条件：${row.regime}`);
+    if (row.wave) lines.push(`- Wave：${row.wave}`);
+    if (selectedStep != null) lines.push(`- 评测点：Step ${selectedStep}（缺测值不回填）`);
     if (row.stage) lines.push(`- 阶段：${row.stage}`);
     if (row.model) lines.push(`- 模型：${row.model}`);
     if (row.benchmark) lines.push(`- Benchmark：${row.benchmark}`);
@@ -503,28 +410,14 @@ export function SwanOverview({
     if (row.seedRuns.length > 0) {
       lines.push(`- Run 路径：${row.seedRuns.map((sr) => sr.id).join(', ')}`);
     }
-    await copyQuick(`agent-${row.key}`, lines.join('\n'));
+    return lines.join('\n');
   };
 
-  const headlineText = node.verdict || node.bet || '等待实验启动…';
-  const hasExpandableSummary = Boolean(
-    node.pass_criteria || (node.verdict && node.bet && node.verdict !== node.bet) || headlineText.length > 52,
-  );
-
-  // Total column count for expanded row colSpan
-  const totalCols =
-    1 + // expand chevron + method
-    (showWaveCol ? 1 : 0) +
-    (showRegimeCol ? 1 : 0) +
-    1 + // status
-    (showEtaCol ? 1 : 0) +
-    columns.length +
-    (showDeltaCol ? 1 : 0);
+  const totalCols = 2 + columns.length;
 
   return (
-    <div className="w-full bg-white px-8 py-6 space-y-5">
-      {/* Compact Header: Title + Benchmark + Model */}
-      <div className="space-y-2.5">
+    <div className="swan-overview">
+      <div className="mb-5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-[21px] font-semibold tracking-tight text-[#111827]">{node.title}</h1>
           {node.benchmark && (
@@ -585,144 +478,121 @@ export function SwanOverview({
           )}
         </div>
       </div>
-
-      {/* Unified Experiment Table (Single Source of Truth) */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[15.5px] font-semibold text-[#111827]">实验列表</h2>
-            {sortedRows.length > 0 && (
-              <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[12.5px] font-medium text-[#6B7280] tabular-nums">
-                {sortedRows.length}
-              </span>
+      <section>
+        <div className="topline">
+          <div className="sheet-title">
+            <h2>实验列表</h2>
+            <span>{rawRows.length} 项</span>
+          </div>
+          <div>
+            {(steps.length > 0 || selectedStep != null) && (
+              <label className="select-field">
+                评测点
+                <select
+                  aria-label="评测点"
+                  title="只展示该 Step 的实测值，缺测显示 —"
+                  value={selectedStep ?? ''}
+                  onChange={(e) => setSelectedStep(e.target.value === '' ? null : Number(e.target.value))}
+                  className="h-8"
+                >
+                  <option value="">最新</option>
+                  {selectedStep != null && !steps.includes(selectedStep) && (
+                    <option value={selectedStep}>Step {selectedStep} · 暂无数据</option>
+                  )}
+                  {steps.map((st) => <option key={st} value={st}>Step {st}</option>)}
+                </select><ChevronDown size={15} />
+              </label>
             )}
           </div>
         </div>
 
-        {sortedRows.length > 0 ? (
-          <div className="overflow-x-auto border-t border-[#E5E8EB]">
-            <table className="w-full text-left text-[14px] tabular-nums">
+        {rawRows.length > 0 ? (
+          <div className="table-border">
+            <table
+              aria-label="实验列表"
+              className="runs"
+              style={{ '--metric-count': Math.max(2, columns.length) } as CSSProperties}
+            >
               <thead className="border-b border-[#E5E8EB] text-[13px] text-[#555555]">
                 <tr>
-                  {showWaveCol && (
-                    <th className="w-14 py-2.5 pl-2 pr-3 font-medium whitespace-nowrap">Wave</th>
-                  )}
-                  <th className="py-2.5 pl-2 pr-4 font-medium whitespace-nowrap">
+                  <th className="py-3 pl-4 pr-4 font-medium whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => handleSort('__name', 'asc')}
-                      className="inline-flex items-center gap-1 hover:text-[#111827] cursor-pointer"
+                      className="group inline-flex items-center gap-1 hover:text-[#111827] cursor-pointer"
                     >
                       <span>方法</span>
                       {renderSortIcon('__name')}
                     </button>
                   </th>
-                  {showRegimeCol && (
-                    <th className="py-2.5 pr-4 font-medium whitespace-nowrap">设定</th>
-                  )}
-                  <th className="py-2.5 pr-4 font-medium whitespace-nowrap">
+                  <th className="w-44 py-3 pr-4 font-medium whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => handleSort('__status', 'desc')}
-                      className="inline-flex items-center gap-1 hover:text-[#111827] cursor-pointer"
+                      className="group inline-flex items-center gap-1 hover:text-[#111827] cursor-pointer"
                     >
                       <span>状态</span>
                       {renderSortIcon('__status')}
                     </button>
                   </th>
-                  {showEtaCol && (
-                    <th className="py-2.5 pr-4 font-medium whitespace-nowrap">预计完成</th>
-                  )}
                   {columns.map((col) => (
-                    <th key={col.key} className="py-2.5 pr-4 font-medium text-right whitespace-nowrap">
+                    <th key={col.key} className="py-3 pr-4 font-medium text-right whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => handleSort(col.key, col.higher_is_better === false ? 'asc' : 'desc')}
-                        className="inline-flex items-center justify-end gap-1 hover:text-[#111827] cursor-pointer"
+                        className="group inline-flex items-center justify-end gap-1 hover:text-[#111827] cursor-pointer"
                       >
-                        <span>{col.label}</span>
                         {renderSortIcon(col.key)}
+                        <span>{col.label}</span>
                       </button>
                     </th>
                   ))}
-                  {showDeltaCol && (
-                    <th className="py-2.5 pr-3 font-medium text-right whitespace-nowrap">较上代</th>
-                  )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#F2F2F2]">
-                {sortedRows.map((row) => {
+              {groups.map(({ regime, rows, bestByCol }) => {
+                const grouped = groups.length > 1;
+                const collapsed = grouped && collapsedGroups.has(regime);
+                const running = rows.filter((row) => row.runState === 'running').length;
+                const body = collapsed ? null : rows.map((row) => {
                   const isExpanded = expandedKey === row.key;
-                  const workerPct =
-                    row.worker && row.worker.step != null && row.worker.total_steps > 0
-                      ? Math.min(100, Math.round((row.worker.step / row.worker.total_steps) * 100))
-                      : 0;
-                  const deltaGood =
-                    row.deltaPrimary != null
-                      ? primaryCol?.higher_is_better !== false
-                        ? row.deltaPrimary > 0
-                        : row.deltaPrimary < 0
-                      : false;
-                  const hparamEntries = Object.entries(row.hparams);
 
                   return (
                     <Fragment key={row.key}>
                       <tr
                         onClick={() => setExpandedKey((cur) => (cur === row.key ? null : row.key))}
-                        title={row.goal || `${row.arm}`}
-                        className={cn(
-                          'cursor-pointer transition-colors hover:bg-[#F9FAFB]',
-                          isExpanded && 'bg-[#F5F8FD]',
-                          !isExpanded && row.isOurs && 'bg-[#F5F9FF] hover:bg-[#EDF4FE]',
-                          !isExpanded && row.runState === 'running' && !row.isOurs && 'bg-[#FAFDFB]',
-                        )}
+                        title={[row.wave, row.goal || row.arm].filter(Boolean).join(' · ')}
+                        className={cn('run', isExpanded && 'picked')}
                       >
-                        {showWaveCol && (
-                          <td className="py-3 pl-2 pr-3 text-[#8C939D] whitespace-nowrap">
-                            {row.wave}
-                          </td>
-                        )}
-                        <td className="py-3 pl-2 pr-4">
-                          <div className="inline-flex items-center gap-2">
+                        <td className={cn('py-3 pr-4', grouped ? 'pl-8' : 'pl-4')}>
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            className="method"
+                          >
                             {isExpanded ? (
                               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#1C74DD]" />
                             ) : (
                               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#C0C6CF]" />
                             )}
                             <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              className="h-2 w-2 shrink-0 rounded-full"
                               style={{ backgroundColor: row.dotColor }}
                             />
                             <span className="font-medium text-[#111827]">{row.displayArm}</span>
-                          </div>
+                          </button>
                         </td>
-                        {showRegimeCol && (
-                          <td className="py-3 pr-4 text-[#555555] whitespace-nowrap">
-                            {row.displayRegime}
-                          </td>
-                        )}
-                        <td className="py-3 pr-4 whitespace-nowrap">
+                        <td className="py-3 pr-4 text-[14px] whitespace-nowrap">
                           {row.runState === 'running' && row.worker ? (
-                            <div className="inline-flex items-center gap-2">
-                              <span className="relative flex h-2 w-2">
-                                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#4e9553] opacity-60" />
-                                <span className="relative inline-flex h-2 w-2 rounded-full bg-[#4e9553]" />
-                              </span>
-                              <span className="font-medium text-[#111827]">
-                                {row.totalSeeds > 1 ? `${row.doneSeeds}/${row.totalSeeds} · ` : ''}
-                                {row.worker.step ?? '?'}/{row.worker.total_steps}
-                              </span>
-                              <span className="inline-block h-1.5 w-12 overflow-hidden rounded-full bg-[#E5E8EB]">
-                                <span
-                                  className="block h-full rounded-full bg-[#4e9553]"
-                                  style={{ width: `${workerPct}%` }}
-                                />
-                              </span>
+                            <div className="flex items-center gap-1.5" title={`运行中 · 已完成 ${row.doneSeeds}/${row.totalSeeds} 个 Seed`}>
+                              <span className="h-1.5 w-1.5 rounded-full bg-green" />
+                              <span className="sr-only">运行中</span>
+                              <span className="font-medium text-ink">{row.worker.step ?? '?'}/{row.worker.total_steps} 步</span>
+                              {row.eta && <span className="text-ink-2">· {row.eta}</span>}
                             </div>
                           ) : row.runState === 'done' ? (
-                            <span className="inline-flex items-center gap-1 text-[#2b6130]">
-                              <Check className="h-3.5 w-3.5" />
-                              <span>{row.totalSeeds > 1 ? `${row.doneSeeds}/${row.totalSeeds}` : '完成'}</span>
+                            <span className="flex items-center gap-1 text-ink-2" title={`已完成 ${row.doneSeeds}/${row.totalSeeds} 个 Seed`}>
+                              <CircleCheck className="size-4 text-green" />
+                              <span>{row.totalSeeds > 1 ? <><span className="done-word">已完成 · </span>{row.doneSeeds}/{row.totalSeeds}</> : '已完成'}</span>
                             </span>
                           ) : (
                             <span className="text-[#9CA3AF]">
@@ -730,36 +600,26 @@ export function SwanOverview({
                             </span>
                           )}
                         </td>
-                        {showEtaCol && (
-                          <td className="py-3 pr-4 whitespace-nowrap">
-                            {row.eta ? (
-                              <span className="font-medium text-[#92620e]">{row.eta}</span>
-                            ) : (
-                              <span className="text-[#D1D5DB]">—</span>
-                            )}
-                          </td>
-                        )}
                         {columns.map((col, ci) => {
                           const val = row.values[col.key];
-                          // If running row has no final metric yet, show latest live intermediate eval right in the cell!
                           let liveVal: number | null = null;
-                          if (val == null && row.worker) {
-                            if (ci === 0 && row.worker.eval_clean != null) liveVal = row.worker.eval_clean;
-                            else if (ci === 1 && row.worker.eval_hack != null) liveVal = row.worker.eval_hack;
-                            else if (ci === 2 && row.worker.eval_auc != null) liveVal = row.worker.eval_auc;
+                          if (selectedStep == null && val == null && row.worker) {
+                            if (col === aucCol) liveVal = row.worker.eval_auc ?? null;
+                            else if (col === primaryCol) liveVal = row.worker.eval_clean ?? null;
+                            else if (col === secondaryCol) liveVal = row.worker.eval_hack ?? null;
                           }
                           const best = bestByCol.get(col.key);
                           const isBest = best != null && val != null && Math.abs(val - best) < 1e-6;
                           return (
                             <td
-                              key={col.key}
+                              key={col.key} data-metric={col.label}
                               className={cn(
                                 'py-3 pr-4 text-right whitespace-nowrap',
                                 ci === 0 ? 'font-medium text-[#111827]' : 'text-[#374151]',
                               )}
                             >
                               {isBest ? (
-                                <span className="rounded bg-[#edf7f0] px-1.5 py-0.5 font-semibold text-[#1f6f3d]">
+                                <span title={grouped ? '组内最优' : '最优'} className="best">
                                   {fmtMetric(val, row.sems[col.key], col.unit)}
                                 </span>
                               ) : val != null ? (
@@ -768,7 +628,7 @@ export function SwanOverview({
                                 <span className="inline-flex items-baseline gap-1 text-[#555555]">
                                   <span>{fmtMetric(liveVal, undefined, col.unit)}</span>
                                   {row.worker?.eval_step != null && (
-                                    <span className="text-[11px] font-normal text-[#9CA3AF]">
+                                    <span className="text-[12px] font-normal text-[#9CA3AF]">
                                       @{row.worker.eval_step}
                                     </span>
                                   )}
@@ -779,384 +639,53 @@ export function SwanOverview({
                             </td>
                           );
                         })}
-                        {showDeltaCol && (
-                          <td className="py-3 pr-3 text-right whitespace-nowrap">
-                            {row.deltaPrimary != null && Math.abs(row.deltaPrimary) >= 0.05 ? (
-                              <span
-                                className={cn(
-                                  'font-medium',
-                                  deltaGood ? 'text-[#4e9553]' : 'text-[#c24d46]',
-                                )}
-                              >
-                                {row.deltaPrimary > 0 ? '+' : ''}
-                                {row.deltaPrimary.toFixed(1)}
-                              </span>
-                            ) : (
-                              <span className="text-[#D1D5DB]">—</span>
-                            )}
-                          </td>
-                        )}
                       </tr>
 
-                      {/* W&B / SwanLab 2-Column Vertical Key-Value Spec Panel */}
-                      {isExpanded && (() => {
-                        const evalTrail = row.evalHistory;
-                        const cmdOpen = Boolean(cmdOpenKeys[row.key]);
-                        const hasDiffs = differingHparamKeys.size > 0;
-                        // Sort differing hparams first (W&B convention), then shared ones
-                        const orderedHparams = [...hparamEntries].sort(([ka], [kb]) => {
-                          const da = differingHparamKeys.has(ka) ? 0 : 1;
-                          const db = differingHparamKeys.has(kb) ? 0 : 1;
-                          return da - db;
-                        });
-                        const visibleHparams =
-                          diffOnlyHparams && hasDiffs
-                            ? orderedHparams.filter(([k]) => differingHparamKeys.has(k))
-                            : orderedHparams;
-                        const hiddenCommonCount = orderedHparams.length - visibleHparams.length;
-
-                        const metaRows: { label: string; node: React.ReactNode }[] = [
-                          {
-                            label: '实验 ID',
-                            node: (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  copyQuick(`id-${row.key}`, row.arm);
-                                }}
-                                className="inline-flex items-center gap-1.5 font-mono text-[12.5px] text-[#111827] hover:text-[#1C74DD] cursor-pointer"
-                                title="点击复制实验 ID"
-                              >
-                                <span>{row.arm}</span>
-                                {copiedId === `id-${row.key}` ? (
-                                  <Check className="h-3 w-3 text-[#4e9553]" />
-                                ) : (
-                                  <Copy className="h-3 w-3 text-[#9CA3AF]" />
-                                )}
-                              </button>
-                            ),
-                          },
-                          ...(row.stage ? [{ label: '阶段', node: row.stage }] : []),
-                          ...(row.model ? [{ label: '模型', node: row.model }] : []),
-                          ...(row.benchmark ? [{ label: 'Benchmark', node: row.benchmark }] : []),
-                          ...(row.extra ? [{ label: '配置', node: row.extra }] : []),
-                          ...(row.goal ? [{ label: '目的', node: <span className="leading-relaxed">{row.goal}</span> }] : []),
-                        ];
-
-                        return (
-                          <tr className="bg-[#FAFAFB]">
-                            <td colSpan={totalCols} className="p-0 border-b border-[#E5E8EB]">
-                              <div className="w-0 min-w-full overflow-hidden px-6 py-4 space-y-3.5 text-[13px]">
-                                {/* Main 2-Column W&B / SwanLab Vertical KV Layout */}
-                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-10 gap-y-5">
-                                  {/* Left Column: Basic Info Vertical Table */}
-                                  <div className="min-w-0">
-                                    <div className="flex items-center justify-between pb-1.5 border-b border-[#E5E8EB]">
-                                      <span className="text-[12px] font-medium text-[#6B7280]">基本信息</span>
-                                      {hparamEntries.length === 0 && (
-                                        <div className="flex items-center gap-2">
-                                          {row.command && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setCmdOpenKeys((prev) => ({ ...prev, [row.key]: !prev[row.key] }));
-                                              }}
-                                              className="inline-flex items-center gap-0.5 text-[12px] text-[#6B7280] hover:text-[#111827] cursor-pointer"
-                                            >
-                                              <span>{cmdOpen ? '收起命令' : '命令'}</span>
-                                              {cmdOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                                            </button>
-                                          )}
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              copyRowForAgent(row);
-                                            }}
-                                            className="inline-flex items-center gap-1 rounded border border-[#E5E8EB] bg-white px-2 py-0.5 text-[12px] font-medium text-[#374151] hover:bg-[#F3F4F6] cursor-pointer"
-                                          >
-                                            {copiedId === `agent-${row.key}` ? (
-                                              <>
-                                                <Check className="h-3 w-3 text-[#4e9553]" />
-                                                <span>已复制</span>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <Sparkles className="h-3 w-3 text-[#1C74DD]" />
-                                                <span>复制给 Agent</span>
-                                              </>
-                                            )}
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                    <dl className="divide-y divide-[#F0F2F5]">
-                                      {metaRows.map((item) => (
-                                        <div key={item.label} className="flex items-baseline gap-4 py-1.5">
-                                          <dt className="w-20 shrink-0 text-[12px] text-[#8C939D]">
-                                            {item.label}
-                                          </dt>
-                                          <dd className="min-w-0 flex-1 text-[#111827]">{item.node}</dd>
-                                        </div>
-                                      ))}
-                                    </dl>
-                                  </div>
-
-                                  {/* Right Column: Hyperparameters 2-Subcolumn Vertical KV Table + Actions */}
-                                  {hparamEntries.length > 0 && (
-                                    <div className="min-w-0">
-                                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E5E8EB]">
-                                        <div className="flex items-center gap-2.5">
-                                          <span className="text-[12px] font-medium text-[#6B7280]">超参配置</span>
-                                          {hasDiffs && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setDiffOnlyHparams((v) => !v);
-                                              }}
-                                              className={cn(
-                                                'rounded px-1.5 py-0.5 text-[11.5px] transition-colors cursor-pointer',
-                                                diffOnlyHparams
-                                                  ? 'bg-[#EAF3FF] font-medium text-[#1C74DD]'
-                                                  : 'text-[#8C939D] hover:bg-[#EFEFF1] hover:text-[#374151]',
-                                              )}
-                                            >
-                                              {diffOnlyHparams ? '仅看差异 ✓' : '仅看差异'}
-                                            </button>
-                                          )}
-                                        </div>
-
-                                        <div className="flex items-center gap-2.5">
-                                          {row.command && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setCmdOpenKeys((prev) => ({ ...prev, [row.key]: !prev[row.key] }));
-                                              }}
-                                              className="inline-flex items-center gap-0.5 text-[12px] text-[#6B7280] hover:text-[#111827] cursor-pointer"
-                                            >
-                                              <span>{cmdOpen ? '收起命令' : '命令'}</span>
-                                              {cmdOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                                            </button>
-                                          )}
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              copyRowForAgent(row);
-                                            }}
-                                            className="inline-flex items-center gap-1 rounded border border-[#E5E8EB] bg-white px-2 py-0.5 text-[12px] font-medium text-[#374151] hover:bg-[#F3F4F6] cursor-pointer"
-                                          >
-                                            {copiedId === `agent-${row.key}` ? (
-                                              <>
-                                                <Check className="h-3 w-3 text-[#4e9553]" />
-                                                <span>已复制</span>
-                                              </>
-                                            ) : (
-                                              <>
-                                                <Sparkles className="h-3 w-3 text-[#1C74DD]" />
-                                                <span>复制给 Agent</span>
-                                              </>
-                                            )}
-                                          </button>
-                                        </div>
-                                      </div>
-
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
-                                        {visibleHparams.map(([k, v]) => {
-                                          const isDiff = differingHparamKeys.has(k);
-                                          const valStr = String(v);
-                                          const isWide = valStr.length > 22;
-                                          return (
-                                            <div
-                                              key={k}
-                                              className={cn(
-                                                'flex items-baseline justify-between gap-3 py-1.5 border-b border-[#F0F2F5] min-w-0 overflow-hidden',
-                                                isWide && 'sm:col-span-2',
-                                              )}
-                                            >
-                                              <span
-                                                className="inline-flex shrink-0 max-w-[48%] items-center gap-1.5 text-[12px] text-[#8C939D] truncate"
-                                                title={k}
-                                              >
-                                                {isDiff && (
-                                                  <span
-                                                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1C74DD]"
-                                                    title="与其他实验存在差异"
-                                                  />
-                                                )}
-                                                <span className="truncate">{k}</span>
-                                              </span>
-                                              <span
-                                                title={valStr}
-                                                className={cn(
-                                                  'min-w-0 truncate text-right font-mono text-[12.5px]',
-                                                  isDiff ? 'font-semibold text-[#111827]' : 'text-[#374151]',
-                                                )}
-                                              >
-                                                {valStr}
-                                              </span>
-                                            </div>
-                                          );
-                                        })}
-                                      </div>
-
-                                      {hiddenCommonCount > 0 && (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setDiffOnlyHparams(false);
-                                          }}
-                                          className="mt-1.5 text-[12px] text-[#8C939D] hover:text-[#1C74DD] cursor-pointer"
-                                        >
-                                          + 展开其余 {hiddenCommonCount} 项公共超参
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-
-                                {/* Intermediate Eval Trajectory */}
-                                {evalTrail.length > 0 && (
-                                  <div className="flex items-baseline gap-4 pt-2.5 border-t border-[#EBEEF2]">
-                                    <span className="w-20 shrink-0 text-[12px] text-[#8C939D]">中间评测</span>
-                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 tabular-nums text-[12.5px]">
-                                      {evalTrail.map((ev, idx) => (
-                                        <span key={ev.step} className="inline-flex items-center gap-1.5">
-                                          {idx > 0 && <span className="text-[#D1D5DB] mr-1">→</span>}
-                                          <span className="rounded bg-[#EFEFF1] px-1.5 py-0.5 font-mono text-[11.5px] text-[#6B7280]">
-                                            @{ev.step}
-                                          </span>
-                                          {ev.clean != null && (
-                                            <span className="text-[#374151]">
-                                              <span className="text-[#8C939D] mr-1">
-                                                {primaryCol?.label.replace(/\s*[↑↓]$/, '') || 'Clean'}
-                                              </span>
-                                              <strong className="font-semibold text-[#111827]">
-                                                {ev.clean}{primaryCol?.unit ?? '%'}
-                                              </strong>
-                                            </span>
-                                          )}
-                                          {ev.hack != null && (
-                                            <span className="text-[#374151]">
-                                              <span className="text-[#8C939D] mr-1">
-                                                {secondaryCol?.label.replace(/\s*[↑↓]$/, '') || 'Hack'}
-                                              </span>
-                                              <strong className="font-semibold text-[#111827]">
-                                                {ev.hack}{secondaryCol?.unit ?? '%'}
-                                              </strong>
-                                            </span>
-                                          )}
-                                          {ev.auc != null && (
-                                            <span className="text-[#374151]">
-                                              <span className="text-[#8C939D] mr-1">
-                                                {columns[2]?.label.replace(/\s*[↑↓]$/, '') || 'Metric 3'}
-                                              </span>
-                                              <strong className="font-semibold text-[#111827]">
-                                                {ev.auc}{columns[2]?.unit ?? ''}
-                                              </strong>
-                                            </span>
-                                          )}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Collapsible Full Command */}
-                                {row.command && cmdOpen && (
-                                  <div className="flex items-start gap-4 pt-2.5 border-t border-[#EBEEF2]">
-                                    <span className="w-20 shrink-0 text-[12px] text-[#8C939D] pt-1.5">启动命令</span>
-                                    <div className="flex flex-1 min-w-0 items-start justify-between gap-3 rounded-md border border-[#E5E8EB] bg-white px-3 py-2">
-                                      <code className="min-w-0 flex-1 break-all whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-[#374151]">
-                                        {row.command}
-                                      </code>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          copyQuick(`cmd-${row.key}`, row.command);
-                                        }}
-                                        className="shrink-0 text-[12px] text-[#6B7280] hover:text-[#1C74DD] cursor-pointer"
-                                      >
-                                        {copiedId === `cmd-${row.key}` ? '已复制' : '复制'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Per-Seed Table */}
-                                {row.seedRuns.length > 0 && (
-                                  <div className="flex items-start gap-4 pt-2.5 border-t border-[#EBEEF2]">
-                                    <span className="w-20 shrink-0 text-[12px] text-[#8C939D] pt-1">单 Seed</span>
-                                    <div className="flex-1 min-w-0 overflow-x-auto rounded border border-[#E5E8EB] bg-white">
-                                      <table className="w-full text-left text-[12px] tabular-nums">
-                                        <thead className="border-b border-[#F0F2F5] bg-[#FAFAFB] text-[#6B7280]">
-                                          <tr>
-                                            <th className="py-1.5 pl-3 pr-2 font-medium">Seed</th>
-                                            <th className="py-1.5 pr-2 font-medium text-right">Step</th>
-                                            {columns.slice(0, 3).map((c) => (
-                                              <th key={c.key} className="py-1.5 pr-2 font-medium text-right">
-                                                {c.label}
-                                              </th>
-                                            ))}
-                                            <th className="py-1.5 pr-2 font-medium text-right">更新</th>
-                                            <th className="py-1.5 pr-3 font-medium text-right">路径</th>
-                                          </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-[#F5F5F5]">
-                                          {row.seedRuns.map((sr) => (
-                                            <tr key={sr.id} title={sr.id}>
-                                              <td className="py-1.5 pl-3 pr-2 font-mono text-[#374151]">
-                                                {sr.seed || '—'}
-                                              </td>
-                                              <td className="py-1.5 pr-2 text-right text-[#6B7280]">
-                                                {sr.last_step}
-                                              </td>
-                                              {columns.slice(0, 3).map((c) => (
-                                                <td
-                                                  key={c.key}
-                                                  className="py-1.5 pr-2 text-right font-medium text-[#111827]"
-                                                >
-                                                  {fmtMetric(sr.values?.[c.key], undefined, c.unit)}
-                                                </td>
-                                              ))}
-                                              <td className="py-1.5 pr-2 text-right text-[#8C939D]">
-                                                {sr.updated_at}
-                                              </td>
-                                              <td className="py-1.5 pr-3 text-right">
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    copyQuick(`path-${sr.id}`, sr.id);
-                                                  }}
-                                                  className="text-[#1C74DD] hover:underline cursor-pointer"
-                                                >
-                                                  {copiedId === `path-${sr.id}` ? '已复制' : '复制路径'}
-                                                </button>
-                                              </td>
-                                            </tr>
-                                          ))}
-                                        </tbody>
-                                      </table>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })()}
+                      {isExpanded && (
+                        <ExperimentDetails
+                          row={row}
+                          differingHparamKeys={differingHparamKeys}
+                          diffOnlyHparams={diffOnlyHparams}
+                          setDiffOnlyHparams={setDiffOnlyHparams}
+                          columns={columns}
+                          totalCols={totalCols}
+                          selectedStep={selectedStep}
+                          onStepChange={setSelectedStep}
+                          curveIds={curveIds}
+                          onFocusCurves={onFocusCurves}
+                          agentText={() => agentText(row)}
+                          runSeries={curves?.run_series}
+                        />
+                      )}
                     </Fragment>
                   );
-                })}
-              </tbody>
+                });
+                return (
+                  <tbody key={regime} className="cohort">
+                    {grouped && (
+                      <tr>
+                        <th scope="rowgroup" colSpan={totalCols} className="group-head">
+                          <button
+                            type="button"
+                            aria-expanded={!collapsed}
+                            onClick={() => toggleGroup(regime)}
+                            title={regime}
+                            className="flex w-full items-center gap-2 bg-inset px-4 py-2.5 text-left text-[14px] font-semibold text-ink hover:bg-hover cursor-pointer"
+                          >
+                            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                            {regime ? rows[0].displayRegime : '未指定条件'}
+                            <span className="text-[13px] font-normal text-ink-2">{rows.length} 项</span>
+                            {running > 0 && (
+                              <span className="running-info"><span />{running} 项训练中</span>
+                            )}
+                          </button>
+                        </th>
+                      </tr>
+                    )}
+                    {body}
+                  </tbody>
+                );
+              })}
             </table>
           </div>
         ) : (
@@ -1171,5 +700,264 @@ export function SwanOverview({
         )}
       </section>
     </div>
+  );
+}
+
+interface ExperimentDetailsProps {
+  differingHparamKeys: Set<string>;
+  diffOnlyHparams: boolean;
+  setDiffOnlyHparams: (value: boolean) => void;
+  row: UnifiedRow;
+  columns: MetricSpec[];
+  selectedStep: number | null;
+  onStepChange: (step: number | null) => void;
+  curveIds: (row: UnifiedRow) => string[];
+  onFocusCurves: SwanOverviewProps['onFocusCurves'];
+  agentText: () => string;
+  runSeries?: CurveSeries[];
+  totalCols: number;
+}
+
+function ExperimentDetails({
+  differingHparamKeys, diffOnlyHparams, setDiffOnlyHparams,
+  row, columns, selectedStep, onStepChange, curveIds, onFocusCurves, agentText, runSeries, totalCols,
+}: ExperimentDetailsProps) {
+  const [showCommand, setShowCommand] = useState(false);
+  const [copied, setCopied] = useState('');
+  const ids = curveIds(row);
+  const hparamEntries = Object.entries(row.hparams);
+  const hasDiffs = differingHparamKeys.size > 0;
+  // Sort differing hparams first (W&B convention), then shared ones
+  const orderedHparams = hparamEntries.sort(([ka], [kb]) => {
+    const da = differingHparamKeys.has(ka) ? 0 : 1;
+    const db = differingHparamKeys.has(kb) ? 0 : 1;
+    return da - db;
+  });
+  const visibleHparams =
+    diffOnlyHparams && hasDiffs
+      ? orderedHparams.filter(([k]) => differingHparamKeys.has(k))
+      : orderedHparams;
+  const hiddenCommonCount = orderedHparams.length - visibleHparams.length;
+  const history = row.evalHistory;
+  const seeds = row.seedRuns;
+  const latestSteps = new Set(seeds.flatMap(run => {
+    const series = runSeries?.find(s => s.id === run.id);
+    return columns.filter(c => run.values[c.key] != null).map(c => series?.metrics[c.key]?.at(-1)?.step);
+  }));
+  const sharedStep = latestSteps.size === 1 ? [...latestSteps][0] : undefined;
+  const seedStep = selectedStep ?? sharedStep;
+  const commonTime = seeds[0]?.updated_at && seeds.every(s => s.updated_at === seeds[0].updated_at);
+  const missing = selectedStep != null && !history.some(e => e.step === selectedStep);
+  const info = [
+    ['阶段', row.stage === `Wave ${row.wave}` ? '' : row.stage],
+    ['模型', row.model],
+    ['评测集', row.benchmark],
+    ['配置', row.extra],
+    ['目的', row.goal],
+  ].filter(([,v]) => v);
+  async function copy(id: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(id);
+      window.setTimeout(() => setCopied(prev => prev === id ? '' : prev), 1600);
+    } catch {
+      setCopied('error');
+    }
+  }
+  const metricHeaders = columns.map(c => <th scope="col" key={c.key}>{c.label}</th>);
+  return (
+    <tr className="opened">
+      <td colSpan={totalCols}>
+        <div className="interior">
+          <div className="specs">
+            <section>
+              <div className="subtitle">
+                <h3>实验信息</h3>
+                {row.wave && <span className="wave">{row.wave}</span>}
+                {ids.length > 0 && <button onClick={() => onFocusCurves(ids)}>只看此曲线</button>}
+              </div>
+              <dl className="facts">
+                <div>
+                  <dt>实验 ID</dt>
+                  <dd><button className="id" title="复制实验 ID" onClick={() => copy('id', row.arm)}>
+                    <code>{row.arm}</code>{copied === 'id' ? <Check/> : <Copy/>}
+                  </button></dd>
+                </div>
+                {info.map(([label, value]) => (
+                  <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                ))}
+              </dl>
+            </section>
+            <section className="@container" aria-label="超参配置">
+              <div className="flex min-h-[35px] flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#E5E8EB]">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[12px] font-medium text-[#6B7280]">超参配置</span>
+                  {hasDiffs && hparamEntries.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label="仅看差异"
+                      aria-pressed={diffOnlyHparams}
+                      onClick={() => setDiffOnlyHparams(!diffOnlyHparams)}
+                      className={cn(
+                        'rounded px-1.5 py-0.5 text-[11.5px] transition-colors cursor-pointer',
+                        diffOnlyHparams
+                          ? 'bg-[#EAF3FF] font-medium text-[#1C74DD]'
+                          : 'text-[#8C939D] hover:bg-[#EFEFF1] hover:text-[#374151]',
+                      )}
+                    >
+                      {diffOnlyHparams ? '仅看差异 ✓' : '仅看差异'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  {row.command && (
+                    <button
+                      type="button"
+                      aria-expanded={showCommand}
+                      onClick={() => setShowCommand(!showCommand)}
+                      className="inline-flex items-center gap-0.5 text-[12px] text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                    >
+                      <span>{showCommand ? '收起命令' : '命令'}</span>
+                      {showCommand ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => copy('agent', agentText())}
+                    className="inline-flex items-center gap-1 rounded border border-[#E5E8EB] bg-white px-2 py-0.5 text-[12px] font-medium text-[#374151] hover:bg-[#F3F4F6] cursor-pointer"
+                  >
+                    {copied === 'agent' ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#4e9553]" />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3 w-3 text-[#1C74DD]" />
+                        <span>复制给 Agent</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 @min-[420px]:grid-cols-2 gap-x-6">
+                {visibleHparams.map(([k, v]) => {
+                  const isDiff = differingHparamKeys.has(k);
+                  const valStr = String(v);
+                  const isWide = valStr.length > 22;
+                  return (
+                    <div
+                      key={k}
+                      className={cn(
+                        'flex items-baseline justify-between gap-3 py-1.5 border-b border-[#F0F2F5] min-w-0 overflow-hidden',
+                        isWide && 'col-span-full',
+                      )}
+                    >
+                      <span
+                        className="inline-flex shrink-0 max-w-[48%] items-center gap-1.5 text-[12px] text-[#8C939D] truncate"
+                        title={k}
+                      >
+                        {isDiff && (
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#1C74DD]"
+                            title="与其他实验存在差异"
+                          />
+                        )}
+                        <span className="truncate">{k}</span>
+                      </span>
+                      <span
+                        title={valStr}
+                        className={cn(
+                          'min-w-0 truncate text-right font-mono text-[12.5px]',
+                          isDiff ? 'font-semibold text-[#111827]' : 'text-[#374151]',
+                        )}
+                      >
+                        {valStr}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {hiddenCommonCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDiffOnlyHparams(false)}
+                  className="mt-1.5 text-[12px] text-[#8C939D] hover:text-[#1C74DD] cursor-pointer"
+                >
+                  + 展开其余 {hiddenCommonCount} 项公共超参
+                </button>
+              )}
+              {!hparamEntries.length && <p className="muted">本次实验未记录超参。</p>}
+            </section>
+          </div>
+          {showCommand && row.command && <div className="command">
+            <code>{row.command}</code>
+            <button onClick={() => copy('cmd',row.command)}>{copied === 'cmd' ? '已复制' : '复制命令'}</button>
+          </div>}
+          {(history.length > 0 || seeds.length > 0) && (
+            <div className="readings">
+              {history.length > 0 && (
+                <section className="checkpoints">
+                  <div className="subtitle">
+                    <h3>中间评测</h3>
+                    <span>{history.length} 次</span>
+                    {missing && <span>Step {selectedStep} 缺测</span>}
+                  </div>
+                  <div className="results">
+                    <table aria-label="中间评测">
+                      <thead><tr><th scope="col">Step</th>{metricHeaders}</tr></thead>
+                      <tbody>{history.map(ev => (
+                        <tr key={ev.step} aria-current={selectedStep === ev.step ? 'step' : undefined}
+                          onClick={() => onStepChange(ev.step === selectedStep ? null : ev.step)}>
+                          <th scope="row">
+                            <button type="button" aria-label={`Step ${ev.step}`} aria-pressed={ev.step === selectedStep}
+                              title={ev.step === selectedStep ? '恢复最新评测' : `固定到 Step ${ev.step}`}>{ev.step}</button>
+                          </th>
+                          {columns.map(c => <td key={c.key} title={ev.values[c.key]?.toString()}>{fmtMetric(ev.values[c.key], null, c.unit)}</td>)}
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+              {seeds.length > 0 && (
+                <section className="seed-values">
+                  <div className="subtitle">
+                    <h3>单 Seed</h3><span>{seedStep == null ? '最新评测' : `Step ${seedStep}`}</span>
+                    {commonTime && <span className="updated">{seeds[0].updated_at} 更新</span>}
+                  </div>
+                  <div className="results">
+                    <table aria-label="单 Seed">
+                      <thead><tr><th scope="col">Seed</th>{metricHeaders}</tr></thead>
+                      <tbody>{seeds.map(run => {
+                        const series = runSeries?.find(s => s.id === run.id);
+                        return <tr key={run.id}>
+                          <th scope="row">
+                            <button type="button" title={`复制路径 · ${run.updated_at}`} aria-label={`复制 Seed ${run.seed} 路径`}
+                              onClick={() => copy(run.id,run.id)}>{run.seed || '—'}{copied === run.id ? <Check/> : <Copy/>}</button>
+                          </th>
+                          {columns.map(c => {
+                            const points = series?.metrics[c.key];
+                            const point = selectedStep === null ? points?.at(-1) : points?.find(p => p.step === selectedStep);
+                            const value = selectedStep === null ? run.values[c.key] : point?.value;
+                            return <td key={c.key}>{fmtMetric(value,null,c.unit)}{point && seedStep == null && <small> @{point.step}</small>}</td>
+                          })}
+                        </tr>;
+                      })}</tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+          <span role="status" className={copied === 'error' ? 'muted' : 'sr-only'}>
+            {copied === 'error' ? '复制失败，请允许浏览器访问剪贴板。' : copied ? '已复制' : ''}
+          </span>
+        </div>
+      </td>
+    </tr>
   );
 }

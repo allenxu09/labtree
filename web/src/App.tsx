@@ -4,13 +4,12 @@ import {
   Check,
   Copy,
   Eye,
-  FileText,
   GitBranch,
   LayoutGrid,
   PanelLeft,
   Settings,
   SlidersHorizontal,
-  Sparkles,
+  Users,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -38,7 +37,7 @@ import { StatusModal } from './components/StatusModal';
 import { StorylinePaperView } from './components/StorylinePaperView';
 import { SwanCharts } from './components/SwanCharts';
 import { SwanOverview } from './components/SwanOverview';
-import { Badge } from './components/ui/badge';
+import { CollaborationPanel } from './components/CollaborationPanel';
 import { Button } from './components/ui/button';
 import { pickDistinctColor } from './lib/colors';
 import { publishHoverReadout } from './lib/hoverStore';
@@ -58,6 +57,7 @@ import {
 } from './lib/uiState';
 import { cn } from './lib/utils';
 import type {
+  BriefAudience,
   BriefResponse,
   CurveResponse,
   GpuProbeResponse,
@@ -85,7 +85,7 @@ export default function App() {
   const [expandedChartKey, setExpandedChartKey] = useState<string | null>(
     initialRouteRef.current.chartKey,
   );
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => loadSidebarOpen());
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 640 && loadSidebarOpen());
   const [paper, setPaper] = useState<PaperOverviewResponse | null>(null);
   const [paperLoading, setPaperLoading] = useState(false);
   const [newNodeParentId, setNewNodeParentId] = useState<string | null>(null);
@@ -100,6 +100,7 @@ export default function App() {
       setSeriesMode(next.defaultSeriesMode);
     }
   };
+  const [focusedIds, setFocusedIds] = useState<Set<string> | null>(null);
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
@@ -122,6 +123,7 @@ export default function App() {
   const curvesSigRef = useRef<string>('');
   const paperSigRef = useRef<string>('');
   const gpuSigRef = useRef<string>('');
+  const curveRequest = useRef(0);
   const lastCurvesNodeRef = useRef<string | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
 
@@ -243,18 +245,24 @@ export default function App() {
 
   const loadCurves = useCallback(
     async (nodeId: string | null, silent = false) => {
+      const request = ++curveRequest.current;
       if (!nodeId) {
         curvesSigRef.current = '';
         lastCurvesNodeRef.current = null;
         setCurves(null);
+        setCurvesLoading(false);
         return;
       }
       const isNodeSwitch = lastCurvesNodeRef.current !== nodeId;
-      if (!silent && isNodeSwitch) {
+      if (isNodeSwitch) {
+        lastCurvesNodeRef.current = null;
+        curvesSigRef.current = '';
+        setCurves(null);
         setCurvesLoading(true);
       }
       try {
         const next = await fetchNodeCurves(nodeId);
+        if (request !== curveRequest.current) return;
         const sig = JSON.stringify(next);
         if (sig !== curvesSigRef.current || isNodeSwitch) {
           const hadSameNode = !isNodeSwitch && curvesSigRef.current !== '';
@@ -264,9 +272,12 @@ export default function App() {
           if (silent && hadSameNode) flashLiveSync();
         }
       } catch {
-        if (!silent) setCurves(null);
+        if (request === curveRequest.current && !silent) {
+          curvesSigRef.current = '';
+          setCurves(null);
+        }
       } finally {
-        if (!silent && isNodeSwitch) setCurvesLoading(false);
+        if (request === curveRequest.current) setCurvesLoading(false);
       }
     },
     [flashLiveSync],
@@ -454,7 +465,15 @@ export default function App() {
     setHoveredId(null);
     publishHoverReadout(null);
     loadCurves(selectedId, false);
-  }, [selectedId, loadCurves]);
+  }, [selectedId, loadCurves, state?.repo_root]);
+
+  useEffect(() => {
+    setFocusedIds(null);
+  }, [state?.repo_root, selectedId, seriesMode]);
+
+  useEffect(() => {
+    if (nav !== 'charts') setFocusedIds(null);
+  }, [nav]);
 
   const activeSeries = useMemo(() => {
     if (!curves) return [];
@@ -463,6 +482,12 @@ export default function App() {
     }
     return curves.series || [];
   }, [curves, seriesMode]);
+
+  // A temporary solo view never writes to the user's saved visibility settings.
+  const displayedHidden = useMemo(() => {
+    if (!focusedIds) return hiddenIds;
+    return new Set(activeSeries.filter((s) => !focusedIds.has(s.id)).map((s) => s.id));
+  }, [activeSeries, focusedIds, hiddenIds]);
 
   const activeSeriesKey = useMemo(
     () => activeSeries.map((s) => s.id).join('|'),
@@ -565,19 +590,19 @@ export default function App() {
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1800);
     } catch {
-      // ignore
+      window.prompt('无法访问剪贴板，请手动复制下方内容', text);
     }
   }, []);
 
-  const handleCopyBrief = async (aud: 'agy' | 'codex' | 'paper') => {
+  const handleBrief = async (aud: BriefAudience, copy = false) => {
     if (!selectedId) return;
-    const br = await fetchBrief(selectedId, aud);
-    await copyText(`brief-${aud}`, br.markdown);
-  };
-
-  const handlePreviewBrief = async (aud: 'agy' | 'codex' | 'paper') => {
-    if (!selectedId) return;
-    setPreviewBrief(await fetchBrief(selectedId, aud));
+    try {
+      const br = await fetchBrief(selectedId, aud);
+      if (copy) await copyText('brief', br.markdown);
+      else setPreviewBrief(br);
+    } catch {
+      window.alert('交接内容加载失败，请检查本地服务后重试。');
+    }
   };
 
   const handleSaveStatus = async (
@@ -594,7 +619,7 @@ export default function App() {
 
   const handleToggleSidebar = useCallback(() => {
     setSidebarOpen((v) => {
-      saveSidebarOpen(!v);
+      if (window.innerWidth >= 640) saveSidebarOpen(!v);
       return !v;
     });
   }, []);
@@ -666,6 +691,12 @@ export default function App() {
 
   const handleToggleSeries = useCallback(
     (id: string) => {
+      if (focusedIds) {
+        const next = new Set(focusedIds);
+        if (!next.delete(id)) next.add(id);
+        setFocusedIds(next.size ? next : null);
+        return;
+      }
       setHiddenIds((prev) => {
         const next = new Set(prev);
         if (next.has(id)) next.delete(id);
@@ -676,8 +707,15 @@ export default function App() {
         return next;
       });
     },
-    [state?.config?.name, selectedId, seriesMode],
+    [state?.config?.name, selectedId, seriesMode, focusedIds],
   );
+
+  const focusCurves = (ids: string[]) => {
+    if (!ids.length) return;
+    setFocusedIds(new Set(ids));
+    setHoveredId(null);
+    if (nav !== 'charts') handleSelectTab('charts');
+  };
 
   const handleSwitchProject = useCallback(
     async (path: string) => {
@@ -779,6 +817,10 @@ export default function App() {
     setSmoothOverrides(saved ? { ...saved } : {});
   }, [state?.config?.name]);
 
+  const tableMetrics = useMemo(
+    () => (node?.effective_metrics || state?.config.metrics || curves?.available_metrics || []).filter((m) => m.in_table),
+    [node?.effective_metrics, state?.config.metrics, curves?.available_metrics],
+  );
   const chartMetrics = useMemo(() => {
     const base = curves?.available_metrics || node?.effective_metrics || state?.config.metrics || [];
     if (Object.keys(smoothOverrides).length === 0) return base;
@@ -803,8 +845,8 @@ export default function App() {
     { key: 'storyline', label: '主线与论文', icon: GitBranch, dot: stalePaperCount > 0 },
     {
       key: 'notes',
-      label: node?.debates.length ? `会话 (${node.debates.length})` : '会话',
-      icon: FileText,
+      label: '协作',
+      icon: Users,
     },
   ];
 
@@ -825,8 +867,9 @@ export default function App() {
           seriesMode={seriesMode}
           onSeriesModeChange={handleSeriesModeChange}
           series={activeSeries}
-          hiddenIds={hiddenIds}
+          hiddenIds={displayedHidden}
           onToggleSeries={handleToggleSeries}
+          onSolo={(id) => focusCurves([id])}
           hoveredId={hoveredId}
           onHoverSeries={setHoveredId}
           colorMap={colorMap}
@@ -836,10 +879,10 @@ export default function App() {
         />
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col bg-white">
+      <div className={cn('flex min-w-0 flex-1 flex-col bg-white', (nav === 'overview' || nav === 'notes') && '@container/overview')}>
         {/* Single Clean Top Bar: Tabs on Left, Controls on Right (pure white SwanLab style) */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#E5E8EB] bg-white px-5">
-          <div className="flex h-full items-center gap-1 min-w-0">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#E5E8EB] bg-white px-5 @max-[980px]/overview:h-auto @max-[980px]/overview:flex-wrap @max-[980px]/overview:gap-y-0 @max-[980px]/overview:px-3">
+          <div className="flex h-full items-center gap-1 min-w-0 @max-[980px]/overview:h-11">
             <button
               type="button"
               onClick={handleToggleSidebar}
@@ -849,7 +892,7 @@ export default function App() {
               <PanelLeft className="h-[18px] w-[18px]" />
             </button>
 
-            <nav className="flex h-full items-center gap-5">
+            <nav className="flex h-full items-center gap-5 @max-[480px]/overview:gap-3 @max-[480px]/overview:overflow-x-auto @max-[480px]/overview:[&_svg]:hidden">
               {topTabs.map(({ key, label, icon: Icon, dot }) => {
                 const active = nav === key;
                 return (
@@ -880,7 +923,7 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 @max-[980px]/overview:w-full @max-[980px]/overview:flex-wrap @max-[980px]/overview:py-2">
             <AnimatePresence>
               {liveSyncPulse > 0 && (
                 <motion.span
@@ -911,27 +954,15 @@ export default function App() {
 
             {node && (
               <>
-                <Button variant="outline" size="sm" onClick={() => handleCopyBrief('agy')}>
-                  {copiedKey === 'brief-agy' ? (
-                    <Check className="h-3.5 w-3.5 text-[#4e9553]" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5 text-[#1C74DD]" />
-                  )}
-                  {copiedKey === 'brief-agy' ? '已复制' : 'Copy AGY'}
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => handleCopyBrief('codex')}>
-                  {copiedKey === 'brief-codex' ? (
-                    <Check className="h-3.5 w-3.5 text-[#4e9553]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5 text-[#555555]" />
-                  )}
-                  Codex
+                <Button variant="outline" size="sm" onClick={() => handleBrief('work', true)}>
+                  {copiedKey === 'brief' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span aria-live="polite">{copiedKey === 'brief' ? '已复制' : '复制交接'}</span>
                 </Button>
                 <Button
                   variant="ghost"
                   size="icon"
-                  onClick={() => handlePreviewBrief('agy')}
-                  title="预览启动包"
+                  onClick={() => handleBrief('work')}
+                  title="预览交接" aria-label="预览交接"
                 >
                   <Eye className="h-4 w-4 text-[#555555]" />
                 </Button>
@@ -958,6 +989,21 @@ export default function App() {
 
         {/* Main Content Canvas */}
         <main className="flex-1 overflow-y-auto bg-white">
+          {node && (
+            <div key={JSON.stringify([state.repo_root, node.id])} hidden={nav !== 'overview'} className="h-full overflow-y-auto">
+              <SwanOverview
+                node={node}
+                tableMetrics={tableMetrics}
+                curves={lastCurvesNodeRef.current === node.id ? curves : null}
+                activeSeries={activeSeries}
+                onFocusCurves={focusCurves}
+                gpu={gpu}
+                colorMap={colorMap}
+                aliases={state.config.aliases}
+                defaultDiffOnly={prefs.defaultDiffOnly}
+              />
+            </div>
+          )}
           {nav === 'storyline' ? (
             <StorylinePaperView
               projectName={state.config.name}
@@ -972,7 +1018,7 @@ export default function App() {
                 loadState();
               }}
               onOpenSettings={() => setSettingsOpen(true)}
-              onOpenPaperBrief={() => handlePreviewBrief('paper')}
+              onOpenPaperBrief={() => handleBrief('paper')}
               onSelectNode={handleSelectNode}
               onOpenOverview={(nid) => {
                 setSelectedId(nid);
@@ -1012,68 +1058,22 @@ export default function App() {
               projectName={state.config.name}
               metrics={chartMetrics}
               series={activeSeries}
-              hiddenIds={hiddenIds}
+              hiddenIds={displayedHidden}
               hoveredId={hoveredId}
               colorMap={colorMap}
               aliases={state.config.aliases}
               loading={curvesLoading}
+              onRestore={focusedIds ? () => setFocusedIds(null) : undefined}
               defaultSmoothing={prefs.defaultSmoothing}
               chartColumns={prefs.chartColumns}
               expandedChartKey={expandedChartKey}
               onExpandedChartChange={handleExpandedChartChange}
               onToggleMetricSmooth={handleToggleMetricSmooth}
             />
-          ) : nav === 'overview' ? (
-            <SwanOverview
-              node={node}
-              tableMetrics={(node.effective_metrics || state.config.metrics || curves?.available_metrics || []).filter(
-                (m) => m.in_table,
-              )}
-              curves={curves}
-              gpu={gpu}
-              colorMap={colorMap}
-              aliases={state.config.aliases}
-              oursPatterns={state.config.ours_patterns}
-              defaultDiffOnly={prefs.defaultDiffOnly}
-            />
-          ) : (
-            <div className="w-full px-8 py-6 space-y-7">
+          ) : nav === 'overview' ? null : (
+            <div className="mx-auto w-full max-w-6xl space-y-7 px-4 py-6 sm:px-8">
+              <CollaborationPanel key={node.id} node={node} repo={state.repo_root} onCopy={copyText} copiedKey={copiedKey} />
               <SessionsPanel node={node} onLinked={async () => { await loadState(); }} />
-
-              {node.debates.length > 0 && (
-                <section className="space-y-3">
-                  <h2 className="text-[15.5px] font-semibold text-[#111827]">讨论结论</h2>
-                  <div className="divide-y divide-[#F0F2F5] rounded-lg border border-[#E5E8EB]">
-                    {node.debates.map((d) => (
-                      <div key={d.id} className="p-4">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <Badge variant="secondary">{d.by}</Badge>
-                            <span className="text-[14.5px] font-medium text-[#111827]">{d.topic}</span>
-                          </div>
-                          {d.session_id && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => copyText(`deb-${d.id}`, d.session_id!)}
-                            >
-                              {copiedKey === `deb-${d.id}` ? (
-                                <Check className="h-3.5 w-3.5 text-[#4e9553]" />
-                              ) : (
-                                <Copy className="h-3.5 w-3.5" />
-                              )}
-                              复制 ID
-                            </Button>
-                          )}
-                        </div>
-                        <p className="mt-1.5 max-w-[88ch] text-[13.5px] leading-relaxed text-[#555555]">
-                          {d.takeaway}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
 
               {node.key_files.length > 0 && (
                 <section className="space-y-3">
@@ -1153,11 +1153,9 @@ export default function App() {
       {previewBrief && (
         <BriefModal
           brief={previewBrief}
-          onSwitchAudience={async (aud) => {
-            setPreviewBrief(await fetchBrief(previewBrief.node_id, aud));
-          }}
-          onCopy={() => copyText('modal-brief', previewBrief.markdown)}
-          copied={copiedKey === 'modal-brief'}
+          onSwitchAudience={(aud) => handleBrief(aud)}
+          onCopy={() => copyText(`modal-${previewBrief.audience}`, previewBrief.markdown)}
+          copied={copiedKey === `modal-${previewBrief.audience}`}
           onClose={() => setPreviewBrief(null)}
         />
       )}

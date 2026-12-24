@@ -56,7 +56,7 @@ export async function triggerRsync(): Promise<{ ok: boolean; output?: string; er
 
 export async function fetchBrief(
   nodeId: string,
-  audience: 'agy' | 'codex' | 'paper' | 'raw',
+  audience: BriefResponse['audience'],
 ): Promise<BriefResponse> {
   const res = await fetch(`/api/brief/${encodeURIComponent(nodeId)}?audience=${audience}`);
   if (!res.ok) throw new Error(`Failed to compile brief (${res.status})`);

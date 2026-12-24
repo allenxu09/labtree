@@ -34,7 +34,7 @@ class GpuProbeRunner:
         self._cached: dict[str, Any] | None = None
         self._cached_at: float = 0.0
         self._history: deque[dict[str, Any]] = deque(maxlen=120)
-        self._worker_evals: dict[str, dict[int, dict[str, Any]]] = {}
+        self._worker_evals: dict[tuple[str, str, str], dict[int, dict[str, Any]]] = {}
         # Event-driven auto-sync state (strictly triggered on real changes, zero periodic polling!)
         self._prev_signature: dict[str, Any] | None = None
         self._sync_lock = threading.Lock()
@@ -250,6 +250,7 @@ class GpuProbeRunner:
                         else:
                             self._history.append(sample)
                     # Preserve full per-worker intermediate eval trajectory across polls (never overwrite earlier steps!)
+                    node_id = str(parsed.get("node_id") or "")
                     workers = parsed.get("workers")
                     if isinstance(workers, list):
                         for w in workers:
@@ -258,7 +259,8 @@ class GpuProbeRunner:
                             wname = str(w.get("name") or "")
                             if not wname:
                                 continue
-                            bucket = self._worker_evals.setdefault(wname, {})
+                            key = (node_id, str(w.get("regime") or ""), wname)
+                            bucket = self._worker_evals.setdefault(key, {})
                             # Merge probe-provided eval_history array if present
                             raw_hist = w.get("eval_history")
                             if isinstance(raw_hist, list):
@@ -287,7 +289,8 @@ class GpuProbeRunner:
                             arm = str(wv.get("arm") or "")
                             if not arm:
                                 continue
-                            bucket = self._worker_evals.setdefault(arm, {})
+                            key = (node_id, str(wv.get("regime") or ""), arm)
+                            bucket = self._worker_evals.setdefault(key, {})
                             raw_hist = wv.get("eval_history")
                             if isinstance(raw_hist, list):
                                 for item in raw_hist:

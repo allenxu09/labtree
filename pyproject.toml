@@ -22,5 +22,8 @@ labtree = "labtree.cli:main"
 packages = ["labtree"]
 include = ["labtree/static/**"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"skills/labtree" = "labtree/skill"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -26,6 +26,7 @@ interface SwanChartsProps {
   colorMap: Map<string, string>;
   aliases?: AliasGlossary;
   loading: boolean;
+  onRestore?: () => void;
   defaultSmoothing?: number;
   chartColumns?: 2 | 3;
   expandedChartKey?: string | null;
@@ -747,6 +748,7 @@ export const SwanCharts = memo(function SwanCharts({
   colorMap,
   aliases,
   loading,
+  onRestore,
   defaultSmoothing = 0.5,
   chartColumns = 3,
   expandedChartKey: controlledExpandedKey,
@@ -1034,6 +1036,16 @@ export const SwanCharts = memo(function SwanCharts({
           </label>
         </div>
 
+        {onRestore && (
+          <button
+            type="button"
+            onClick={onRestore}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#F0F7FF] px-2.5 py-1.5 text-[12.5px] text-[#1C74DD] hover:bg-[#E2EEFF] cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            聚焦 {visibleSeries.length} 条 · 恢复原选择
+          </button>
+        )}
         <div className="relative w-56">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
           <input

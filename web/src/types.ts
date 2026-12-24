@@ -1,7 +1,15 @@
 export type NodeStatus = 'bet' | 'kept' | 'dead' | 'parked';
 export type SignalKind = 'waiting' | 'good' | 'bad' | 'mixed';
 
+export type ReviewRole = 'lead' | 'code' | 'literature' | 'idea' | 'review';
+
 export interface DebateNote {
+  round_id: string;
+  role: ReviewRole | null;
+  state: 'pending' | 'working' | 'blocked' | 'done';
+  evidence: string;
+  dissent: string;
+  next_step: string;
   id: string;
   by: string;
   topic: string;
@@ -153,6 +161,8 @@ export interface GpuDevice {
 }
 
 export interface GpuWorker {
+  arm?: string;
+  regime?: string;
   pid: string;
   etime: string;
   name: string;
@@ -302,9 +312,11 @@ export interface RepoRunRow {
   updated_at: string;
 }
 
+export type BriefAudience = 'work' | 'review' | 'paper';
+
 export interface BriefResponse {
   node_id: string;
-  audience: 'agy' | 'codex' | 'paper' | 'raw';
+  audience: BriefAudience | 'raw';
   markdown: string;
   chars: number;
   est_tokens: number;

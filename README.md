@@ -15,23 +15,22 @@
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/skill-bundled%20SKILL.md-4E9553?style=flat-square" alt="Bundled Skill" />
-  <img src="https://img.shields.io/badge/agents-Antigravity%20%C2%B7%20Codex%20%C2%B7%20Claude-1C74DD?style=flat-square" alt="Agents" />
   <img src="https://img.shields.io/badge/license-MIT-6B7280?style=flat-square" alt="MIT" />
 </p>
 
 <p align="center">
-  <img src="assets/preview.png" alt="labtree workbench overview" width="100%" />
+  <img src="assets/collaboration.png" alt="Example review round in labtree" width="100%" />
 </p>
 
 ---
 
 ## Why `labtree`?
 
-When you run ML research across multiple Antigravity, Codex, and Claude Code sessions:
+Running several research sessions in parallel creates three recurring problems.
 
 - **Agents lose the plot** — new chats bloat context, forget why earlier ideas died, and re-propose failed paths.
 - **Experiments drift into chaos** — method names mutate, verdicts stay vague, and nobody remembers the pass/fail bar.
-- **You shouldn't maintain a board by hand** — GPU jobs, curves, paper tables, Codex reviews, and chat IDs live everywhere, and manual trackers die in two days.
+- **You shouldn't maintain a board by hand** — GPU jobs, curves, paper tables, peer reviews, and chat IDs live everywhere, and manual trackers die in two days.
 
 `labtree` fixes all three by pairing a **bundled Agent Skill** with a **plain-text `.labtree/` state** and a **live local Web UI**.
 
@@ -45,12 +44,12 @@ The Web UI is only half of `labtree`. The real engine is [`skills/labtree/SKILL.
 labtree install-skill --target agents   # agents | codex | claude | all
 ```
 
-Once installed, your coding agents automatically enforce four rules without you lifting a finger:
+### Handoffs and collaboration
 
-1. **Zero-bloat handoffs** — start every chat with `labtree brief` (`≤ 1.5k` tokens: active goal, pass gate, verified metrics, and a **Graveyard** of dead paths, with `--for agy | codex | paper` presets).
-2. **Traffic-light verdicts & naming freeze** — open every report with `🟢 / 🔴 / 🟡 / 🟠`, lock method names in `aliases`, and pre-register `pass_criteria` before burning GPU.
-3. **Automatic tree & session logging** — agents append nodes, tombstones, Codex conclusions (`labtree debate`), and exact node-scoped session IDs (`labtree session --current` / `codex:<id>`) directly to `.labtree/tree.jsonl`.
-4. **Live UI, zero refresh** — every CLI write or automatic GPU `rsync` hot-reloads the browser over SSE in `< 1s`.
+- **Copy handoff** continues the selected experiment. Preview lets you switch to independent review or paper writing. Standard handoffs are capped at 4,200 characters and include pointers for follow-up. Independent review withholds the current verdict and discussion.
+- **Collaboration** groups assignments by research question. Copy the lead instructions or a role-specific task to another window. Agents report progress and evidence through the CLI. The lead records decisions, objections and next steps. Label solo checks accurately. [Coordination guide](skills/labtree/references/collaboration.md)
+- **Recall** uses `labtree search "terms" --history` to retrieve up to five original excerpts by default, including superseded verdicts across branches. Use `labtree brief <node> --round <key>` for the latest findings per role. Consult a linked session only for missing evidence.
+- **GPU use** starts with a pass criterion, budget and stop conditions. Only the assigned owner launches after checking existing jobs and allocation. Labtree reports telemetry. The scheduler or explicit assignments determine access. [GPU guide](skills/labtree/references/gpu.md)
 
 ---
 
@@ -99,9 +98,9 @@ labtree ui   # http://127.0.0.1:8765
 | Command | Action |
 | :--- | :--- |
 | `labtree install-skill [--target agents\|codex\|claude\|all]` | Install bundled [`SKILL.md`](skills/labtree/SKILL.md) |
-| `labtree brief [--for agy\|codex\|paper]` | Compile deterministic Context Capsule for experiment, review, or paper writing |
+| `labtree brief [node] [--for work\|review\|paper]` | Compile deterministic Context Capsule for experiment, review, or paper writing |
 | `labtree claim add\|set\|ls` / `labtree paper status\|link\|brief` | Maintain Hypothesis ↔ Experiment ↔ Paper graph, detect stale tables, and emit scoped write-back packets |
-| `labtree add` / `signal` / `kill` / `debate` | Evolve hypothesis tree, set verdicts/ETA, log tombstones & Codex reviews |
-| `labtree session <id> --current` / `codex:<tid>` | Record conversation & Codex review IDs on a node |
+| `labtree add` / `signal` / `kill` / `debate` | Evolve hypothesis tree, set verdicts/ETA, record decisions and review rounds |
+| `labtree session <id> --current` / `labtree session <id> <session-id>` | Link a known session to the selected node |
 | `labtree sync` / `gpu` / `metrics` / `doctor` | Pull remote logs, check multi-GPU/ETA, print metrics, or audit setup |
 | `labtree ui [--daemon \| --status \| --stop \| --reload]` | Run or manage the local multi-project Web UI |

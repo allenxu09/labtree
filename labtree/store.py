@@ -18,6 +18,8 @@ from labtree.models import (
     NodeStatus,
     ProjectConfig,
     ResearchNode,
+    ReviewRole,
+    ReviewState,
     SessionRecord,
     SignalKind,
     TreeEvent,
@@ -237,14 +239,10 @@ class LabTreeStore:
                 cur.updated_at = ev.ts
             elif ev.op == "add_debate" and ev.node_id in nodes:
                 cur = nodes[ev.node_id]
-                debate = DebateNote(
-                    id=p.get("id") or f"d-{len(cur.debates) + 1}",
-                    by=p.get("by", "codex"),
-                    topic=p.get("topic", ""),
-                    takeaway=p.get("takeaway", ""),
-                    session_id=p.get("session_id"),
-                    created_at=p.get("created_at") or ev.ts,
-                )
+                debate = DebateNote.model_validate({
+                    **p, "id": p.get("id") or f"d-{len(cur.debates) + 1}",
+                    "created_at": p.get("created_at") or ev.ts,
+                })
                 cur.debates.append(debate)
                 if debate.session_id:
                     if debate.session_id not in cur.sessions:
@@ -253,13 +251,15 @@ class LabTreeStore:
                         cur,
                         SessionRecord(
                             id=debate.session_id,
-                            source="codex" if debate.by == "codex" or debate.session_id.startswith("codex:") else "agy",
-                            role="review",
+                            source=self._session_source(debate.session_id),
+                            role="work" if debate.role == "lead" else "review",
                             title=debate.topic,
                             created_at=debate.created_at,
                         ),
+                        overwrite_meta=False,
                     )
-                cur.updated_at = ev.ts
+                if not debate.round_id:
+                    cur.updated_at = ev.ts
             elif ev.op == "set_metrics" and ev.node_id in nodes:
                 cur = nodes[ev.node_id]
                 if "metrics_source" in p:
@@ -273,20 +273,11 @@ class LabTreeStore:
                 if sid:
                     if sid not in cur.sessions:
                         cur.sessions.append(sid)
-                    inferred_src = (
-                        "codex"
-                        if sid.startswith("codex:")
-                        else "claude"
-                        if sid.startswith("claude:")
-                        else "agy"
-                        if sid.startswith("antigravity:")
-                        else "other"
-                    )
                     self._upsert_session_record(
                         cur,
                         SessionRecord(
                             id=sid,
-                            source=str(p.get("source") or inferred_src),
+                            source=str(p.get("source") or self._session_source(sid)),
                             role=str(p.get("role") or "work"),
                             title=str(p.get("title") or ""),
                             created_at=str(p.get("created_at") or ev.ts),
@@ -304,20 +295,11 @@ class LabTreeStore:
         for nid in order:
             cur = nodes[nid]
             for sid in cur.sessions:
-                inferred_src = (
-                    "codex"
-                    if sid.startswith("codex:")
-                    else "claude"
-                    if sid.startswith("claude:")
-                    else "agy"
-                    if sid.startswith("antigravity:") or len(sid) == 36
-                    else "other"
-                )
                 self._upsert_session_record(
                     cur,
                     SessionRecord(
                         id=sid,
-                        source=inferred_src,
+                        source=self._session_source(sid),
                         role="work",
                         title="",
                         created_at=cur.created_at,
@@ -325,6 +307,11 @@ class LabTreeStore:
                     overwrite_meta=False,
                 )
         return [nodes[nid] for nid in order]
+
+    @staticmethod
+    def _session_source(sid: str) -> str:
+        prefix, sep, _ = sid.partition(":")
+        return {"antigravity": "agy", "codex": "codex", "claude": "claude"}.get(prefix, "other") if sep else "other"
 
     @staticmethod
     def _canonical_sid(sid: str) -> str:
@@ -495,22 +482,41 @@ class LabTreeStore:
         *,
         topic: str,
         takeaway: str,
-        by: str = "codex",
+        by: str = "agent",
         session_id: str | None = None,
+        round_id: str = "",
+        role: ReviewRole | None = None,
+        state: ReviewState = "done",
+        evidence: str = "",
+        dissent: str = "",
+        next_step: str = "",
     ) -> ResearchNode:
-        if not self.get_node(node_id):
+        node = self.get_node(node_id)
+        if not node:
             raise KeyError(f"Node not found: {node_id}")
+        if bool(role) != bool(round_id):
+            raise ValueError("Use --round and --role together.")
+        if round_id:
+            previous = next((d for d in reversed(node.debates) if d.round_id == round_id), None)
+            if previous:
+                if topic and topic != previous.topic:
+                    raise ValueError("This round already has a different question. Use a new --round.")
+                topic = previous.topic
+            elif role != "lead":
+                raise ValueError("Unknown round. Start it with --role lead and --topic first.")
+        if not topic.strip() or not takeaway.strip():
+            raise ValueError("Provide a question (--topic) and a non-empty --takeaway.")
+        note = DebateNote(
+            id="", created_at=now_bj_iso(), by=by, topic=topic, takeaway=takeaway,
+            session_id=session_id, round_id=round_id, role=role, state=state,
+            evidence=evidence, dissent=dissent, next_step=next_step,
+        )
         self.append_event(
             TreeEvent(
                 op="add_debate",
-                ts=now_bj_iso(),
+                ts=note.created_at,
                 node_id=node_id,
-                payload={
-                    "by": by,
-                    "topic": topic,
-                    "takeaway": takeaway,
-                    "session_id": session_id,
-                },
+                payload=note.model_dump(exclude={"id", "created_at"}, exclude_defaults=True),
             )
         )
         node = self.get_node(node_id)
@@ -601,14 +607,49 @@ class LabTreeStore:
                     n.title,
                     n.status,
                     n.bet,
+                    n.benchmark,
+                    n.model,
+                    n.pass_criteria,
                     n.verdict,
                     " ".join(n.key_files),
                     " ".join(n.tags),
                     " ".join(n.sessions),
-                    " ".join(f"{d.topic} {d.takeaway} {d.by}" for d in n.debates),
+                    " ".join(rec.title for rec in n.session_records),
+                    " ".join(f"{d.topic} {d.takeaway} {d.by} {d.round_id} {d.evidence} {d.dissent} {d.next_step}" for d in n.debates),
                     " ".join(f"{m.arm} {m.regime} {m.note}" for m in n.metrics),
                 ]
             ).lower()
             if all(t in haystack for t in terms):
                 hits.append(n)
+        return hits
+
+    def search_history(self, query: str, limit: int = 5) -> list[str]:
+        """Search the original notes and changes, including superseded verdicts."""
+        terms = query.lower().split()
+        if not terms:
+            return []
+        nodes = {n.id: n for n in self.load_nodes()}
+        hits = []
+        events = self.load_events()
+        for number, event in reversed(list(enumerate(events, 1))):
+            if event.op not in ("add_node", "update_node", "add_debate", "link_session"):
+                continue
+            node = nodes.get(event.node_id)
+            if not node:
+                continue
+            p = event.payload
+            fields = ("title", "bet", "pass_criteria", "verdict", "topic", "takeaway",
+                      "evidence", "dissent", "next_step", "key_files", "tags")
+            body = " · ".join(str(p[k]) for k in fields if p.get(k))
+            body = " ".join(body.split())
+            origin = " ".join(str(p[k]) for k in ("round_id", "role", "state", "by", "session_id") if p.get(k))
+            context = f"{node.id} {node.benchmark} {node.model} {origin}".lower()
+            positions = [body.lower().find(t) for t in terms]
+            if not body or not all(pos >= 0 or t in context for t, pos in zip(terms, positions)):
+                continue
+            start = max(0, min((pos for pos in positions if pos >= 0), default=0) - 65)
+            snippet = ("…" if start else "") + body[start:start + 220] + ("…" if len(body) > start + 220 else "")
+            hits.append(f"[{node.id} · {node.status} · event {number} · {event.ts}] {origin[:140]} — {snippet}")
+            if len(hits) == limit:
+                break
         return hits
