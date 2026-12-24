@@ -1,0 +1,239 @@
+{
+  "mission": {
+    "id": "mission-5ecbb364a027486c",
+    "spec": {
+      "goal": "用 200 块积木搭一只小鸟",
+      "mode": "assisted",
+      "providers": [],
+      "models": {},
+      "strategy": "auto",
+      "limits": {
+        "seconds": 3600,
+        "parallel": 2,
+        "runs": 20,
+        "turns": 30,
+        "task_seconds": 900,
+        "gpus": 0,
+        "gpu_hours": null,
+        "cost_usd": null
+      },
+      "ideas_only": false
+    },
+    "state": "waiting",
+    "created": 1798101313.485794,
+    "changed": 1798101313.518733,
+    "wake": null,
+    "reason": "decision-068b759b69f2eac0",
+    "idle": 0
+  },
+  "tasks": [],
+  "events": [
+    {
+      "seq": 1,
+      "id": "start-eafcb69c55429872",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "start",
+      "source": "human",
+      "created": 1798101313.485976,
+      "body": {
+        "goal": "用 200 块积木搭一只小鸟",
+        "mode": "assisted",
+        "providers": [],
+        "models": {},
+        "strategy": "auto",
+        "limits": {
+          "seconds": 3600,
+          "parallel": 2,
+          "runs": 20,
+          "turns": 30,
+          "task_seconds": 900,
+          "gpus": 0,
+          "gpu_hours": null,
+          "cost_usd": null
+        },
+        "ideas_only": false
+      }
+    },
+    {
+      "seq": 2,
+      "id": "idea-d80b0134c8689f5a",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "idea",
+      "source": "human",
+      "created": 1798101313.488091,
+      "body": {
+        "op": "idea",
+        "text": "先拼骨架",
+        "mechanism": "连接图",
+        "prediction": "",
+        "probe": "",
+        "sources": [],
+        "replaces": null,
+        "status": "open"
+      }
+    },
+    {
+      "seq": 3,
+      "id": "fork-a1b0a7315b5ac6fc",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "fork",
+      "source": "human",
+      "created": 1798101313.5005581,
+      "body": {
+        "op": "fork",
+        "title": "短尾鸟",
+        "node": "bird-a",
+        "parent": null,
+        "contributions": {},
+        "idea": "idea-d80b0134c8689f5a",
+        "bet": "",
+        "criteria": "",
+        "revision": null
+      }
+    },
+    {
+      "seq": 4,
+      "id": "fork-190a60b000853a9d",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "fork",
+      "source": "human",
+      "created": 1798101313.5126898,
+      "body": {
+        "op": "fork",
+        "title": "三角支撑",
+        "node": "bird-b",
+        "parent": "bird-a",
+        "contributions": {},
+        "idea": null,
+        "bet": "",
+        "criteria": "",
+        "revision": null
+      }
+    },
+    {
+      "seq": 5,
+      "id": "feedback-295824ef28a940da",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "feedback",
+      "source": "human",
+      "created": 1798101313.515291,
+      "body": {
+        "op": "feedback",
+        "kind": "directive",
+        "targets": [
+          "bird-a",
+          "bird-b"
+        ],
+        "text": "保留短尾巴",
+        "winner": null,
+        "location": {},
+        "scope": "once"
+      }
+    },
+    {
+      "seq": 6,
+      "id": "decision-068b759b69f2eac0",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "decision",
+      "source": "human",
+      "created": 1798101313.517015,
+      "body": {
+        "op": "decision",
+        "text": "要把预算放宽到 220 块吗？",
+        "node": null,
+        "choices": [
+          "保留限制",
+          "改为 220"
+        ],
+        "evidence": [],
+        "blocking": true
+      }
+    },
+    {
+      "seq": 7,
+      "id": "state-426e62dc05b60e1a",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "state",
+      "source": "system",
+      "created": 1798101313.517036,
+      "body": {
+        "state": "waiting",
+        "reason": "decision-068b759b69f2eac0"
+      }
+    },
+    {
+      "seq": 8,
+      "id": "memory-26ed5399006aebeb",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "memory",
+      "source": "human",
+      "created": 1798101313.518722,
+      "body": {
+        "op": "memory",
+        "kind": "preference",
+        "text": "偏好简洁的轮廓",
+        "evidence": [],
+        "applies": "",
+        "node": null,
+        "replaces": null,
+        "withdrawn": false,
+        "scope": "project"
+      }
+    }
+  ],
+  "pending": [
+    "feedback-295824ef28a940da",
+    "decision-068b759b69f2eac0"
+  ],
+  "memory": [
+    {
+      "seq": 8,
+      "id": "memory-26ed5399006aebeb",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "memory",
+      "source": "human",
+      "created": 1798101313.518722,
+      "body": {
+        "op": "memory",
+        "kind": "preference",
+        "text": "偏好简洁的轮廓",
+        "evidence": [],
+        "applies": "",
+        "node": null,
+        "replaces": null,
+        "withdrawn": false,
+        "scope": "project"
+      }
+    }
+  ],
+  "ideas": [
+    {
+      "seq": 2,
+      "id": "idea-d80b0134c8689f5a",
+      "mission": "mission-5ecbb364a027486c",
+      "kind": "idea",
+      "source": "human",
+      "created": 1798101313.488091,
+      "body": {
+        "op": "idea",
+        "text": "先拼骨架",
+        "mechanism": "连接图",
+        "prediction": "",
+        "probe": "",
+        "sources": [],
+        "replaces": null,
+        "status": "open"
+      }
+    }
+  ],
+  "mechanisms": {
+    "连接图": 1
+  },
+  "usage": {
+    "gpu_seconds": 0,
+    "elapsed": 0.034945011138916016,
+    "reported_usd": null,
+    "tasks": {}
+  },
+  "comparisons": {}
+}

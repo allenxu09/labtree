@@ -1,0 +1,1508 @@
+{
+  "start": {
+    "$defs": {
+      "Budget": {
+        "additionalProperties": false,
+        "properties": {
+          "seconds": {
+            "default": 3600,
+            "exclusiveMinimum": 0,
+            "title": "Seconds",
+            "type": "integer"
+          },
+          "parallel": {
+            "default": 2,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Parallel",
+            "type": "integer"
+          },
+          "runs": {
+            "default": 20,
+            "minimum": 0,
+            "title": "Runs",
+            "type": "integer"
+          },
+          "turns": {
+            "default": 30,
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "task_seconds": {
+            "default": 900,
+            "exclusiveMinimum": 0,
+            "title": "Task Seconds",
+            "type": "integer"
+          },
+          "gpus": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Gpus",
+            "type": "integer"
+          },
+          "gpu_hours": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Gpu Hours"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cost Usd"
+          }
+        },
+        "title": "Budget",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "goal": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "title": "Goal",
+        "type": "string"
+      },
+      "mode": {
+        "default": "assisted",
+        "enum": [
+          "manual",
+          "assisted",
+          "autonomous"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "providers": {
+        "default": [],
+        "items": {
+          "enum": [
+            "codex",
+            "claude",
+            "agy"
+          ],
+          "type": "string"
+        },
+        "title": "Providers",
+        "type": "array"
+      },
+      "models": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": {},
+        "propertyNames": {
+          "enum": [
+            "codex",
+            "claude",
+            "agy"
+          ]
+        },
+        "title": "Models",
+        "type": "object"
+      },
+      "strategy": {
+        "default": "auto",
+        "title": "Strategy",
+        "type": "string"
+      },
+      "limits": {
+        "$ref": "#/$defs/Budget",
+        "default": {
+          "seconds": 3600,
+          "parallel": 2,
+          "runs": 20,
+          "turns": 30,
+          "task_seconds": 900,
+          "gpus": 0,
+          "gpu_hours": null,
+          "cost_usd": null
+        }
+      },
+      "ideas_only": {
+        "default": false,
+        "title": "Ideas Only",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "goal"
+    ],
+    "title": "Start",
+    "type": "object"
+  },
+  "actions": {
+    "$defs": {
+      "Artifact": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "artifact",
+            "default": "artifact",
+            "title": "Op",
+            "type": "string"
+          },
+          "run": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Run",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "reference": {
+            "default": false,
+            "title": "Reference",
+            "type": "boolean"
+          },
+          "preview_of": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Preview Of"
+          }
+        },
+        "required": [
+          "run",
+          "path"
+        ],
+        "title": "Artifact",
+        "type": "object"
+      },
+      "Budget": {
+        "additionalProperties": false,
+        "properties": {
+          "seconds": {
+            "default": 3600,
+            "exclusiveMinimum": 0,
+            "title": "Seconds",
+            "type": "integer"
+          },
+          "parallel": {
+            "default": 2,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Parallel",
+            "type": "integer"
+          },
+          "runs": {
+            "default": 20,
+            "minimum": 0,
+            "title": "Runs",
+            "type": "integer"
+          },
+          "turns": {
+            "default": 30,
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "task_seconds": {
+            "default": 900,
+            "exclusiveMinimum": 0,
+            "title": "Task Seconds",
+            "type": "integer"
+          },
+          "gpus": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Gpus",
+            "type": "integer"
+          },
+          "gpu_hours": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Gpu Hours"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cost Usd"
+          }
+        },
+        "title": "Budget",
+        "type": "object"
+      },
+      "Change": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "change",
+            "default": "change",
+            "title": "Op",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 32000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
+          },
+          "strategy": {
+            "anyOf": [
+              {
+                "maxLength": 32000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Strategy"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "manual",
+                  "assisted",
+                  "autonomous"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mode"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Budget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "providers": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "codex",
+                    "claude",
+                    "agy"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Providers"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "codex",
+                    "claude",
+                    "agy"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Models"
+          },
+          "wake_after": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Wake After"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "Change",
+        "type": "object"
+      },
+      "Control": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "control",
+            "default": "control",
+            "title": "Op",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "pause",
+              "drain",
+              "stop",
+              "emergency",
+              "resume",
+              "finish",
+              "reconcile"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "Control",
+        "type": "object"
+      },
+      "Decision": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "decision",
+            "default": "decision",
+            "title": "Op",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node"
+          },
+          "choices": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "blocking": {
+            "default": false,
+            "title": "Blocking",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "Decision",
+        "type": "object"
+      },
+      "Dispatch": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "dispatch",
+            "default": "dispatch",
+            "title": "Op",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "run"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "instruction": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Instruction",
+            "type": "string"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node"
+          },
+          "context": {
+            "default": "informed",
+            "enum": [
+              "fresh",
+              "informed",
+              "focused",
+              "review"
+            ],
+            "title": "Context",
+            "type": "string"
+          },
+          "inputs": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "codex",
+                  "claude",
+                  "agy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "resume": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resume"
+          },
+          "edit": {
+            "default": false,
+            "title": "Edit",
+            "type": "boolean"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protocol"
+          },
+          "idea": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idea"
+          },
+          "gpus": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Gpus",
+            "type": "integer"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout"
+          },
+          "params": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "default": {},
+            "title": "Params",
+            "type": "object"
+          },
+          "after": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "After",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "instruction"
+        ],
+        "title": "Dispatch",
+        "type": "object"
+      },
+      "Feedback": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "feedback",
+            "default": "feedback",
+            "title": "Op",
+            "type": "string"
+          },
+          "kind": {
+            "default": "note",
+            "enum": [
+              "note",
+              "directive",
+              "choice",
+              "favorite",
+              "reply",
+              "correction"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          },
+          "winner": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "both",
+                  "neither",
+                  "skip"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winner"
+          },
+          "location": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Location",
+            "type": "object"
+          },
+          "scope": {
+            "default": "once",
+            "enum": [
+              "once",
+              "branch",
+              "project"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "title": "Feedback",
+        "type": "object"
+      },
+      "Fork": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "fork",
+            "default": "fork",
+            "title": "Op",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "node": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Node",
+            "type": "string"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent"
+          },
+          "contributions": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "maxLength": 32000,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "title": "Contributions",
+            "type": "object"
+          },
+          "idea": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idea"
+          },
+          "bet": {
+            "default": "",
+            "title": "Bet",
+            "type": "string"
+          },
+          "criteria": {
+            "default": "",
+            "title": "Criteria",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revision"
+          }
+        },
+        "required": [
+          "title",
+          "node"
+        ],
+        "title": "Fork",
+        "type": "object"
+      },
+      "Idea": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "idea",
+            "default": "idea",
+            "title": "Op",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "mechanism": {
+            "default": "",
+            "title": "Mechanism",
+            "type": "string"
+          },
+          "prediction": {
+            "default": "",
+            "title": "Prediction",
+            "type": "string"
+          },
+          "probe": {
+            "default": "",
+            "title": "Probe",
+            "type": "string"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replaces"
+          },
+          "status": {
+            "default": "open",
+            "enum": [
+              "open",
+              "testing",
+              "parked",
+              "promoted",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "Idea",
+        "type": "object"
+      },
+      "Memory": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "memory",
+            "default": "memory",
+            "title": "Op",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fact",
+              "hypothesis",
+              "conclusion",
+              "preference",
+              "constraint",
+              "question",
+              "experience",
+              "guide"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "applies": {
+            "default": "",
+            "title": "Applies",
+            "type": "string"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replaces"
+          },
+          "withdrawn": {
+            "default": false,
+            "title": "Withdrawn",
+            "type": "boolean"
+          },
+          "scope": {
+            "default": "project",
+            "enum": [
+              "project",
+              "global"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "Memory",
+        "type": "object"
+      },
+      "Message": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "message",
+            "default": "message",
+            "title": "Op",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "targets": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "Message",
+        "type": "object"
+      },
+      "Protocol": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "protocol",
+            "default": "protocol",
+            "title": "Op",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "directions": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "enum": [
+                  "min",
+                  "max"
+                ],
+                "type": "string"
+              }
+            },
+            "title": "Directions",
+            "type": "object"
+          },
+          "dataset": {
+            "default": "",
+            "title": "Dataset",
+            "type": "string"
+          },
+          "split": {
+            "default": "",
+            "title": "Split",
+            "type": "string"
+          },
+          "conditions": {
+            "default": "",
+            "title": "Conditions",
+            "type": "string"
+          },
+          "evaluator": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evaluator"
+          },
+          "thresholds": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "type": "number"
+              }
+            },
+            "title": "Thresholds",
+            "type": "object"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supersedes"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "Protocol",
+        "type": "object"
+      },
+      "Reply": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "reply",
+            "default": "reply",
+            "title": "Op",
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Target",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "working",
+              "accepted",
+              "deferred",
+              "done",
+              "resolved"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "results": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "target",
+          "text",
+          "state"
+        ],
+        "title": "Reply",
+        "type": "object"
+      },
+      "Score": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "score",
+            "default": "score",
+            "title": "Op",
+            "type": "string"
+          },
+          "run": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Run",
+            "type": "string"
+          },
+          "protocol": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Protocol",
+            "type": "string"
+          },
+          "values": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "type": "number"
+              }
+            },
+            "title": "Values",
+            "type": "object"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "run",
+          "protocol"
+        ],
+        "title": "Score",
+        "type": "object"
+      },
+      "Verdict": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "verdict",
+            "default": "verdict",
+            "title": "Op",
+            "type": "string"
+          },
+          "node": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Node",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "bet",
+              "kept",
+              "dead",
+              "parked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "node",
+          "status",
+          "reason",
+          "evidence"
+        ],
+        "title": "Verdict",
+        "type": "object"
+      }
+    },
+    "discriminator": {
+      "mapping": {
+        "artifact": "#/$defs/Artifact",
+        "change": "#/$defs/Change",
+        "control": "#/$defs/Control",
+        "decision": "#/$defs/Decision",
+        "dispatch": "#/$defs/Dispatch",
+        "feedback": "#/$defs/Feedback",
+        "fork": "#/$defs/Fork",
+        "idea": "#/$defs/Idea",
+        "memory": "#/$defs/Memory",
+        "message": "#/$defs/Message",
+        "protocol": "#/$defs/Protocol",
+        "reply": "#/$defs/Reply",
+        "score": "#/$defs/Score",
+        "verdict": "#/$defs/Verdict"
+      },
+      "propertyName": "op"
+    },
+    "oneOf": [
+      {
+        "$ref": "#/$defs/Idea"
+      },
+      {
+        "$ref": "#/$defs/Fork"
+      },
+      {
+        "$ref": "#/$defs/Memory"
+      },
+      {
+        "$ref": "#/$defs/Dispatch"
+      },
+      {
+        "$ref": "#/$defs/Protocol"
+      },
+      {
+        "$ref": "#/$defs/Score"
+      },
+      {
+        "$ref": "#/$defs/Artifact"
+      },
+      {
+        "$ref": "#/$defs/Feedback"
+      },
+      {
+        "$ref": "#/$defs/Decision"
+      },
+      {
+        "$ref": "#/$defs/Reply"
+      },
+      {
+        "$ref": "#/$defs/Change"
+      },
+      {
+        "$ref": "#/$defs/Control"
+      },
+      {
+        "$ref": "#/$defs/Message"
+      },
+      {
+        "$ref": "#/$defs/Verdict"
+      }
+    ]
+  },
+  "policy": {
+    "$defs": {
+      "Target": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Host"
+          },
+          "devices": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "commands": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "items": {
+                  "maxLength": 32000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "title": "Commands",
+            "type": "object"
+          },
+          "evaluators": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "items": {
+                  "maxLength": 32000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "title": "Evaluators",
+            "type": "object"
+          },
+          "datasets": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "type": "string"
+              }
+            },
+            "title": "Datasets",
+            "type": "object"
+          }
+        },
+        "title": "Target",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "providers": {
+        "default": [],
+        "items": {
+          "enum": [
+            "codex",
+            "claude",
+            "agy"
+          ],
+          "type": "string"
+        },
+        "title": "Providers",
+        "type": "array"
+      },
+      "targets": {
+        "default": {
+          "local": {
+            "commands": {},
+            "datasets": {},
+            "devices": [],
+            "evaluators": {},
+            "host": null
+          }
+        },
+        "patternProperties": {
+          "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+            "$ref": "#/$defs/Target"
+          }
+        },
+        "title": "Targets",
+        "type": "object"
+      },
+      "primary": {
+        "default": "local",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+        "title": "Primary",
+        "type": "string"
+      }
+    },
+    "title": "Access",
+    "type": "object"
+  }
+}

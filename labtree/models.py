@@ -153,6 +153,7 @@ class MetricRow(BaseModel):
 class ResearchNode(BaseModel):
     id: str
     parent: str | None = None
+    contributions: dict[str, str] = Field(default_factory=dict)
     title: str
     status: NodeStatus = "bet"
     signal: SignalKind = "waiting"

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Isolated local demo installation. Never use the installed labtree command.
+set -eu
+cd "$(dirname "$0")/.."
+export LABTREE_HOME="$PWD/.preview/operator"
+project="$PWD/.preview/project"
+mkdir -p "$project"
+if [ ! -x .venv/bin/labtree ]; then
+    uv sync --frozen
+fi
+if [ ! -f "$project/.labtree/config.yaml" ]; then
+    .venv/bin/labtree --repo "$project" init --name "LabTree · Preview" >&2
+    .venv/bin/labtree --repo "$project" autonomy enable >&2
+fi
+exec .venv/bin/labtree --repo "$project" "$@"

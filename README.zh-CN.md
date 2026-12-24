@@ -4,6 +4,8 @@
 
 <h1 align="center">labtree</h1>
 
+**自主探索预览版** · 请从[隔离环境与运行手册](docs/ARCHITECTURE.md)开始。使用本工作区的 `.venv/bin/labtree` 和 8876 端口。保留现有科研环境时，跳过下文的全局安装与 Skill 覆盖。另见[前端需求](docs/FRONTEND_BRIEF.md)和 [API](docs/API.md)。
+
 <p align="center">
   <strong>由 AI Agent 自动维护的科研演化树与本地实验工作台。</strong>
 </p>

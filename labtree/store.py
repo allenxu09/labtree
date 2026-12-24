@@ -183,6 +183,7 @@ class LabTreeStore:
                 node = ResearchNode(
                     id=ev.node_id,
                     parent=p.get("parent"),
+                    contributions=p.get("contributions") or {},
                     title=p.get("title", ev.node_id),
                     status=p.get("status", "bet"),
                     signal=p.get("signal", "waiting"),
@@ -376,6 +377,7 @@ class LabTreeStore:
         node_id: str,
         title: str,
         parent: str | None = None,
+        contributions: dict[str, str] | None = None,
         status: NodeStatus = "bet",
         signal: SignalKind = "waiting",
         eta: str = "",
@@ -402,6 +404,7 @@ class LabTreeStore:
             node_id=node_id,
             payload={
                 "parent": parent,
+                "contributions": contributions or {},
                 "title": title,
                 "status": status,
                 "signal": signal,

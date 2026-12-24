@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import yaml
 
+from labtree.autonomy.api import router as autonomy_router
 from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
 from labtree.metrics import (
     comparable_parent,
@@ -213,13 +214,14 @@ def create_app(repo_root: Path) -> FastAPI:
         return (ctx["project_version"], t_mt, c_mt)
 
     app = FastAPI(title="labtree", version="0.2.0")
+    app.include_router(autonomy_router(_store))
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
             "http://localhost:5173",
             "http://127.0.0.1:5173",
-            "http://localhost:8765",
-            "http://127.0.0.1:8765",
+            "http://localhost:8876",
+            "http://127.0.0.1:8876",
         ],
         allow_methods=["*"],
         allow_headers=["*"],

@@ -56,3 +56,10 @@ disjoint subset from an existing checkpoint before considering retraining.
 - [Delegating independent investigations with explicit task boundaries](https://www.anthropic.com/research/multi-agent-research-system)
 - [Retrieving context on demand](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)
 - [Lost in the Middle, TACL 2024](https://aclanthology.org/2024.tacl-1.9/)
+
+## Scope
+
+This file governs independent review assignments. A separate experimental worker
+can implement an approved change in its own checkout. The operator authorizes
+compute and the managed scheduler starts the actual job. A review assignment never
+implies execution authority.

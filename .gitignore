@@ -5,3 +5,4 @@ web/node_modules/
 labtree/static/
 *.egg-info/
 dist/
+.preview/

@@ -1,0 +1,257 @@
+"""Versioned files, evaluation cohorts and reproducible summaries."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import time
+from collections import Counter
+
+from .storage import atomic, encode, find, history, key, record, rows, tasks
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def evaluator_version(store, argv):
+    # Pin both the invocation and directly referenced files. Dependencies and
+    # datasets are identified separately in the protocol's conditions.
+    checksums = {}
+    for arg in argv:
+        if len(arg) < 256 and not arg.startswith("-") and "\0" not in arg:
+            candidate = store.root / arg
+            if candidate.is_file():
+                checksums[arg] = digest(candidate)
+    return hashlib.sha256(encode([argv, checksums]).encode()).hexdigest()
+
+
+def inside(root, name):
+    base = root.resolve()
+    path = (base / name).resolve()
+    if not path.is_relative_to(base) or not path.is_file():
+        raise ValueError("File must be inside the run output directory")
+    return path
+
+
+def output_dir(store, task):
+    return store.dir / "runs" / task / "output"
+
+
+def attach(store, db, mid, cmd, source):
+    job = find(db, "tasks", cmd.run)
+    if job["mission"] != mid or job["state"] != "done":
+        raise ValueError("Select a completed task in this mission")
+    root = output_dir(store, cmd.run)
+    if root.is_symlink() or not root.resolve().is_relative_to(store.dir.resolve()):
+        raise ValueError("Invalid output location")
+    path = inside(root, cmd.path)
+    if not cmd.reference:
+        if path.stat().st_size > 128 * 1024**2:
+            raise ValueError("Use an external reference for files over 128 MiB")
+        saved = store.dir / "artifacts" / key("file") / path.name
+        saved.parent.mkdir(parents=True)
+        shutil.copyfile(path, saved)
+        path = saved
+    body = cmd.model_dump() | {
+        "path": str(path.relative_to(store.dir)),
+        "name": path.name,
+        "size": path.stat().st_size,
+        "sha256": digest(path),
+        "node": job["node"],
+    }
+    return record(db, mid, "artifact", body, source)
+
+
+def artifact(store, db, ident):
+    row = find(db, "journal", ident)
+    if row["kind"] != "artifact":
+        raise ValueError("Expected artifact")
+    data = json.loads(row["body"])
+    path = inside(store.dir, data["path"])
+    if digest(path) != data["sha256"]:
+        raise ValueError("The referenced version has changed")
+    return path
+
+
+def score(db, mid, cmd, source, origin):
+    run = find(db, "tasks", cmd.run)
+    proto = find(db, "journal", cmd.protocol)
+    if (
+        run["state"] != "done"
+        or run["mission"] != mid
+        or proto["kind"] != "protocol"
+        or proto["mission"] != mid
+    ):
+        raise ValueError("Unknown run or protocol for this mission")
+    protocol = json.loads(proto["body"])
+    directions = protocol["directions"]
+    if not cmd.text and not cmd.values:
+        raise ValueError("Supply measurements or a qualitative evaluation")
+    if cmd.values.keys() - directions.keys():
+        raise ValueError("Metric outside this protocol")
+    gates = protocol["thresholds"]
+    passed = all(
+        k in cmd.values and (cmd.values[k] >= v if directions[k] == "max" else cmd.values[k] <= v)
+        for k, v in gates.items()
+    )
+    return record(
+        db,
+        mid,
+        "score",
+        cmd.model_dump()
+        | {
+            "node": run["node"],
+            "origin": origin,
+            "passes": passed if gates else None,
+        },
+        source,
+    )
+
+
+def frontiers(events):
+    """Only compare complete vectors from the same protocol and evidence source."""
+    groups = {}
+    for e in events:
+        body = e["body"]
+        if e["kind"] == "protocol":
+            groups[e["id"]] = {"directions": body["directions"], "fronts": {}}
+        if e["kind"] != "score":
+            continue
+        group = groups[body["protocol"]]
+        dims = group["directions"]
+        points = group["fronts"].setdefault(body["origin"], {})
+        points.pop(body["run"], None)
+        if body["passes"] is False or not dims or dims.keys() != body["values"].keys():
+            continue
+        values = [body["values"][k] * (1 if v == "max" else -1) for k, v in dims.items()]
+        points[body["run"]] = (e["id"], values)
+
+    def dominates(a, b):
+        return a != b and all(x >= y for x, y in zip(a, b))
+
+    for group in groups.values():
+        for origin, points in group["fronts"].items():
+            group["fronts"][origin] = [
+                ident for ident, v in points.values() if not any(dominates(w, v) for _, w in points.values())
+            ]
+    return groups
+
+
+def active_entries(events, kind):
+    entries = [e for e in events if e["kind"] == kind]
+    replaced = {e["body"].get("replaces") for e in entries}
+    return [e for e in entries if e["id"] not in replaced and not e["body"].get("withdrawn")]
+
+
+def overview(db, mid):
+    current = next(rows(db.execute("SELECT * FROM missions WHERE id=?", (mid,))), None)
+    if not current:
+        raise ValueError("Unknown mission")
+    events = history(db, mid)
+    items = tasks(db, mid)
+    replies = {e["body"]["target"]: e["body"]["state"] for e in events if e["kind"] == "reply"}
+    pending = [
+        e["id"]
+        for e in events
+        if e["kind"] in ("feedback", "decision")
+        and replies.get(e["id"]) not in ("accepted", "deferred", "done", "resolved")
+    ]
+    ideas = active_entries(events, "idea")
+    gpu_seconds = sum(
+        len(r["devices"]) * ((r["ended"] or time.time()) - r["started"]) for r in items if r["started"]
+    )
+    return {
+        "mission": current,
+        "tasks": items,
+        "events": events,
+        "pending": pending,
+        "memory": active_entries(events, "memory"),
+        "ideas": ideas,
+        "mechanisms": dict(Counter(i["body"]["mechanism"] or "未分类" for i in ideas)),
+        "usage": {
+            "gpu_seconds": gpu_seconds,
+            "elapsed": time.time() - current["created"],
+            "reported_usd": sum(t["usage"].get("cost_usd", 0) for t in items)
+            if items and all("cost_usd" in t["usage"] for t in items)
+            else None,
+            "tasks": dict(Counter(t["state"] for t in items)),
+        },
+        "comparisons": frontiers(events),
+    }
+
+
+def report(store, db, mid, node=None, since=0, until=None, save=False):
+    state = overview(db, mid)
+    m = state["mission"]
+    until = until or time.time()
+    jobs = [
+        r
+        for r in state["tasks"]
+        if (not node or r["node"] == node) and since <= (r["ended"] or r["created"]) <= until
+    ]
+    ids = {r["id"] for r in jobs}
+    events = [
+        e
+        for e in state["events"]
+        if since <= e["created"] <= until
+        and (
+            not node
+            or e["body"].get("node") == node
+            or e["body"].get("run") in ids
+            or node in e["body"].get("targets", [])
+            or e["source"] in ids
+        )
+    ]
+    ideas = [i for i in events if i["kind"] == "idea"]
+    routes = {i["body"]["mechanism"] for i in ideas if i["body"]["mechanism"]}
+    runs = [job for job in jobs if job["kind"] == "run"]
+    leads = [job for job in jobs if job["kind"] == "lead" and job["state"] == "done"]
+    lines = [
+        f"# {m['spec']['goal']}",
+        "",
+        f"任务 `{mid}` · {m['state']} · {m['reason']}",
+        f"范围内共 {len(ideas)} 次想法记录，{len(routes)} 类已标注机制，{len(runs)} 次计算，{len(jobs) - len(runs)} 次 Agent 调用。",
+        f"全任务累计 GPU 时间 {state['usage']['gpu_seconds'] / 3600:.3f} 小时。",
+    ]
+    if leads:
+        lines.extend(["", "## 负责人最新判断", leads[-1]["summary"], f"来源 `{leads[-1]['id']}`"])
+    lines.extend(["", "## 候选与证据"])
+    best = {
+        item
+        for group in state["comparisons"].values()
+        for front in group["fronts"].values()
+        for item in front
+    }
+    for e in events:
+        b = e["body"]
+        text = b.get("text", "")
+        if e["kind"] == "score":
+            label = "当前非支配候选" if e["id"] in best else "评测"
+            text = f"{label} · {b['origin']} · {b['protocol']} · {b['run']} · {encode(b['values'])} {text}"
+        elif e["kind"] == "artifact":
+            text = f"{b['label'] or b['name']} · {b['run']}"
+        elif e["kind"] == "verdict":
+            text = f"{b['node']} · {b['status']} · {b['reason']}"
+        elif e["kind"] == "idea":
+            text = f"{b['mechanism']} · {text}"
+        elif e["kind"] == "feedback" and b.get("winner"):
+            text = f"{b['winner']} · {text}"
+        elif e["kind"] not in ("feedback", "memory", "message", "reply"):
+            continue
+        refs = " ".join(b.get("evidence", []))
+        lines.append(f"- {text} {refs} · `{e['id']}`")
+    lines.extend(["", "## 执行记录"])
+    for job in jobs:
+        lines.append(f"- `{job['id']}` · {job['node'] or '项目'} · {job['state']} · {job['summary'][:650]}")
+    waiting = [e for e in events if e["id"] in state["pending"]]
+    if waiting:
+        lines.extend(["", "## 等待处理"])
+        for e in waiting:
+            lines.append(f"- {e['body'].get('text') or encode(e['body'])} · `{e['id']}`")
+    text = "\n".join(lines) + "\n"
+    if save:
+        atomic(store.dir / "reports" / f"{mid}.md", text)
+    return text

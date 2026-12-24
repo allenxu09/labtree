@@ -1,14 +1,15 @@
-"""Global local project registry (~/.labtree/projects.json) for 1-click multi-project switching."""
+"""Global local project registry (LABTREE_HOME/projects.json) for 1-click multi-project switching."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from labtree.store import LABTREE_DIR, LabTreeStore, now_bj_iso
 
-REGISTRY_PATH = Path.home() / ".labtree" / "projects.json"
+REGISTRY_PATH = Path(os.getenv("LABTREE_HOME", Path.home() / ".labtree-autonomy")).expanduser().resolve() / "projects.json"
 
 
 def _load_raw() -> list[dict[str, Any]]:

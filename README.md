@@ -4,6 +4,8 @@
 
 <h1 align="center">labtree</h1>
 
+**Autonomy preview** · Start with the [isolated setup](docs/ARCHITECTURE.md) and [API](docs/API.md). Use this checkout’s `.venv/bin/labtree` and port 8876. Skip the global install and skill replacement below to preserve an existing research setup.
+
 <p align="center">
   <strong>Agent-maintained research evolution tree &amp; local experiment workbench.</strong>
 </p>
