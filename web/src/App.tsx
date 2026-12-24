@@ -40,15 +40,18 @@ import { SwanCharts } from './components/SwanCharts';
 import { SwanOverview } from './components/SwanOverview';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
+import { pickDistinctColor } from './lib/colors';
 import { publishHoverReadout } from './lib/hoverStore';
 import { loadUserPrefs, saveUserPrefs, type UserPrefs } from './lib/prefs';
 import { buildRouteUrl, parseLocation, toProjectSlug } from './lib/router';
 import {
+  loadCustomSeriesColors,
   loadHiddenSeries,
   loadProjectUiState,
   loadSeriesColors,
   loadSidebarOpen,
   patchProjectUiState,
+  saveCustomSeriesColors,
   saveHiddenSeries,
   saveSeriesColors,
   saveSidebarOpen,
@@ -64,35 +67,6 @@ import type {
   ProjectEntry,
   SignalKind,
 } from './types';
-
-/* High-contrast categorical palette: distinct hue families across the first 16 runs (zero near-duplicate greens) */
-const CHART_PALETTE = [
-  '#16A34A', // emerald green
-  '#2563EB', // royal blue
-  '#DC2626', // crimson red
-  '#EA580C', // vivid orange
-  '#7C3AED', // violet
-  '#0891B2', // cyan
-  '#DB2777', // magenta rose
-  '#CA8A04', // warm gold
-  '#4F46E5', // indigo
-  '#92400E', // terracotta brown
-  '#0284C7', // sky blue
-  '#E11D48', // ruby
-  '#65A30D', // lime
-  '#9333EA', // orchid
-  '#475569', // slate
-  '#0F766E', // deep teal
-];
-
-function seriesColorAt(index: number): string {
-  if (index < CHART_PALETTE.length) return CHART_PALETTE[index];
-  // Golden-angle fallback so >16 runs never wrap onto an identical color
-  const hue = Math.round(((index - CHART_PALETTE.length) * 137.508 + 23) % 360);
-  const sat = index % 2 === 0 ? 68 : 56;
-  const light = index % 3 === 0 ? 42 : index % 3 === 1 ? 50 : 36;
-  return `hsl(${hue}, ${sat}%, ${light}%)`;
-}
 
 export default function App() {
   const initialRouteRef = useRef(parseLocation());
@@ -515,40 +489,75 @@ export default function App() {
     }
   }, [state?.config?.name, selectedId, seriesMode, curves?.source, activeSeriesKey]);
 
-  // Sticky per-series color assignment: existing curves NEVER shift color when new runs arrive
+  const [customColors, setCustomColors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!state?.config?.name) return;
+    setCustomColors(loadCustomSeriesColors(state.config.name));
+  }, [state?.config?.name]);
+
+  const handleChangeSeriesColor = useCallback(
+    (seriesId: string, color: string | null) => {
+      const projName = state?.config?.name;
+      setCustomColors((prev) => {
+        const next = { ...prev };
+        if (color) next[seriesId] = color;
+        else delete next[seriesId];
+        if (projName) saveCustomSeriesColors(projName, next);
+        return next;
+      });
+    },
+    [state?.config?.name],
+  );
+
+  // Sticky + perceptually separated color assignment:
+  // 1) User-picked colors win; 2) Existing auto-assigned runs keep their color;
+  // 3) Newly seen runs pick the color with max perceptual distance from adjacent & visible runs.
   const colorMap = useMemo(() => {
     const projName = state?.config?.name || '';
     const saved = projName ? loadSeriesColors(projName) : {};
     const m = new Map<string, string>();
     const used = new Set<string>();
-    const missing: string[] = [];
+    const missingIdx: number[] = [];
 
-    for (const s of activeSeries) {
-      const existing = saved[s.id];
-      if (existing) {
-        m.set(s.id, existing);
-        used.add(existing);
+    activeSeries.forEach((s, idx) => {
+      const chosen = customColors[s.id] || saved[s.id];
+      if (chosen) {
+        m.set(s.id, chosen);
+        used.add(chosen);
       } else {
-        missing.push(s.id);
+        missingIdx.push(idx);
       }
-    }
+    });
 
-    if (missing.length > 0) {
+    if (missingIdx.length > 0) {
       const nextSaved = { ...saved };
-      let cursor = 0;
-      for (const id of missing) {
-        let pick = seriesColorAt(cursor++);
-        while (used.has(pick)) {
-          pick = seriesColorAt(cursor++);
+      for (const idx of missingIdx) {
+        const s = activeSeries[idx];
+        const neighbors: string[] = [];
+        for (const offset of [-1, 1, -2, 2]) {
+          const nb = activeSeries[idx + offset];
+          if (nb) {
+            const c = m.get(nb.id);
+            if (c) neighbors.push(c);
+          }
         }
-        m.set(id, pick);
+        const visibleColors: string[] = [];
+        for (const other of activeSeries) {
+          if (!hiddenIds.has(other.id)) {
+            const c = m.get(other.id);
+            if (c) visibleColors.push(c);
+          }
+        }
+        const pick = pickDistinctColor(used, neighbors, visibleColors);
+        m.set(s.id, pick);
         used.add(pick);
-        nextSaved[id] = pick;
+        nextSaved[s.id] = pick;
       }
       if (projName) saveSeriesColors(projName, nextSaved);
     }
     return m;
-  }, [state?.config?.name, activeSeries]);
+  }, [state?.config?.name, activeSeries, customColors, hiddenIds]);
 
   const copyText = useCallback(async (key: string, text: string) => {
     try {
@@ -821,6 +830,8 @@ export default function App() {
           hoveredId={hoveredId}
           onHoverSeries={setHoveredId}
           colorMap={colorMap}
+          customColors={customColors}
+          onChangeSeriesColor={handleChangeSeriesColor}
           aliases={state.config.aliases}
         />
       )}

@@ -25,7 +25,11 @@ function hiddenKey(projectId: string, nodeId: string, mode: SeriesMode): string 
 }
 
 function colorsKey(projectId: string): string {
-  return `labtree:ui:v1:colors:${toProjectSlug(projectId)}`;
+  return `labtree:ui:v2:colors:${toProjectSlug(projectId)}`;
+}
+
+function customColorsKey(projectId: string): string {
+  return `labtree:ui:v1:custom-colors:${toProjectSlug(projectId)}`;
 }
 
 export function loadSeriesColors(projectId: string): Record<string, string> {
@@ -44,6 +48,27 @@ export function saveSeriesColors(projectId: string, colors: Record<string, strin
   if (!projectId) return;
   try {
     window.localStorage.setItem(colorsKey(projectId), JSON.stringify(colors));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCustomSeriesColors(projectId: string): Record<string, string> {
+  if (!projectId) return {};
+  try {
+    const raw = window.localStorage.getItem(customColorsKey(projectId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCustomSeriesColors(projectId: string, colors: Record<string, string>): void {
+  if (!projectId) return;
+  try {
+    window.localStorage.setItem(customColorsKey(projectId), JSON.stringify(colors));
   } catch {
     // ignore
   }

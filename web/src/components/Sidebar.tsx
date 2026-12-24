@@ -1,6 +1,7 @@
-import { memo, useMemo, useState } from 'react';
-import { Check, ChevronsUpDown, Eye, EyeOff, FolderPlus, Plus, Search } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronsUpDown, Eye, EyeOff, FolderPlus, Plus, RotateCcw, Search } from 'lucide-react';
 import { armLabel, regimeLabel } from '../lib/aliases';
+import { SWATCH_PALETTE } from '../lib/colors';
 import { useHoverReadout } from '../lib/hoverStore';
 import { cn } from '../lib/utils';
 import { LabTreeLogo } from './LabTreeLogo';
@@ -34,6 +35,8 @@ interface SidebarProps {
   hoveredId: string | null;
   onHoverSeries: (id: string | null) => void;
   colorMap: Map<string, string>;
+  customColors?: Record<string, string>;
+  onChangeSeriesColor?: (id: string, color: string | null) => void;
   aliases?: AliasGlossary;
 }
 
@@ -101,6 +104,8 @@ interface SeriesListProps {
   hoveredId: string | null;
   onHoverSeries: (id: string | null) => void;
   colorMap: Map<string, string>;
+  customColors?: Record<string, string>;
+  onChangeSeriesColor?: (id: string, color: string | null) => void;
   aliases?: AliasGlossary;
 }
 
@@ -113,11 +118,35 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
   hoveredId,
   onHoverSeries,
   colorMap,
+  customColors,
+  onChangeSeriesColor,
   aliases,
 }: SeriesListProps) {
   const [search, setSearch] = useState('');
+  const [colorPicker, setColorPicker] = useState<{ id: string; top: number; left: number } | null>(
+    null,
+  );
+  const pickerRef = useRef<HTMLDivElement | null>(null);
   const hoverReadout = useHoverReadout();
   const multiRegime = useMemo(() => new Set(series.map((s) => s.regime)).size > 1, [series]);
+
+  useEffect(() => {
+    if (!colorPicker) return;
+    const onDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setColorPicker(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setColorPicker(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [colorPicker]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -188,10 +217,17 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
             const liveVal = hoverReadout?.values[s.id];
 
             return (
-              <button
+              <div
                 key={s.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => onToggleSeries(s.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onToggleSeries(s.id);
+                  }
+                }}
                 onMouseEnter={() => onHoverSeries(s.id)}
                 onMouseLeave={() => onHoverSeries(null)}
                 title={`${label}${regText ? ` · ${regText}` : ''}`}
@@ -206,10 +242,30 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                 ) : (
                   <EyeOff className="h-4 w-4 shrink-0 text-[#C0C4CC]" />
                 )}
-                <span
-                  className="h-3 w-3 shrink-0 rounded-full"
-                  style={{ backgroundColor: visible ? color : '#D1D5DB' }}
-                />
+                <button
+                  type="button"
+                  title="点击更改曲线颜色"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!onChangeSeriesColor) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setColorPicker((cur) =>
+                      cur?.id === s.id
+                        ? null
+                        : {
+                            id: s.id,
+                            top: Math.min(rect.top - 8, window.innerHeight - 210),
+                            left: Math.min(rect.right + 12, window.innerWidth - 220),
+                          },
+                    );
+                  }}
+                  className="flex h-5 w-5 -mx-1 shrink-0 items-center justify-center rounded-full hover:bg-black/5 cursor-pointer"
+                >
+                  <span
+                    className="h-3 w-3 rounded-full transition-transform hover:scale-125"
+                    style={{ backgroundColor: visible ? color : '#D1D5DB' }}
+                  />
+                </button>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[13.5px] text-[#1F2937]">{label}</div>
                   {regText && (
@@ -224,11 +280,72 @@ const SidebarSeriesSection = memo(function SidebarSeriesSection({
                     {fmtHoverVal(liveVal, hoverReadout?.unit || '')}
                   </span>
                 )}
-              </button>
+              </div>
             );
           })
         )}
       </div>
+
+      {colorPicker && onChangeSeriesColor && (() => {
+        const curColor = colorMap.get(colorPicker.id) || SWATCH_PALETTE[0];
+        const isCustom = Boolean(customColors?.[colorPicker.id]);
+        return (
+          <div
+            ref={pickerRef}
+            style={{ top: Math.max(12, colorPicker.top), left: colorPicker.left }}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed z-[70] w-[196px] rounded-xl border border-[#E5E8EB] bg-white p-2.5 shadow-overlay"
+          >
+            <div className="grid grid-cols-4 gap-2">
+              {SWATCH_PALETTE.map((hex) => {
+                const active = curColor.toLowerCase() === hex.toLowerCase();
+                return (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() => {
+                      onChangeSeriesColor(colorPicker.id, hex);
+                      setColorPicker(null);
+                    }}
+                    className={cn(
+                      'flex h-7 w-7 items-center justify-center rounded-full transition-transform hover:scale-110 cursor-pointer',
+                      active && 'ring-2 ring-offset-2 ring-[#111827]',
+                    )}
+                    style={{ backgroundColor: hex }}
+                    title={hex}
+                  >
+                    {active && <Check className="h-3.5 w-3.5 text-white drop-shadow" />}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2.5 flex items-center justify-between border-t border-[#F0F2F5] pt-2">
+              <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[#6B7280] cursor-pointer hover:text-[#111827]">
+                <input
+                  type="color"
+                  value={curColor.startsWith('#') ? curColor : '#2563EB'}
+                  onChange={(e) => onChangeSeriesColor(colorPicker.id, e.target.value)}
+                  className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                />
+                <span>自定义</span>
+              </label>
+              {isCustom && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeSeriesColor(colorPicker.id, null);
+                    setColorPicker(null);
+                  }}
+                  className="inline-flex items-center gap-1 text-[11.5px] text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  重置
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 });
@@ -252,6 +369,8 @@ export const Sidebar = memo(function Sidebar({
   hoveredId,
   onHoverSeries,
   colorMap,
+  customColors,
+  onChangeSeriesColor,
   aliases,
 }: SidebarProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -419,6 +538,8 @@ export const Sidebar = memo(function Sidebar({
         hoveredId={hoveredId}
         onHoverSeries={onHoverSeries}
         colorMap={colorMap}
+        customColors={customColors}
+        onChangeSeriesColor={onChangeSeriesColor}
         aliases={aliases}
       />
     </aside>
