@@ -73,6 +73,8 @@ def snapshot(root, tmp, *, created=False):
 
 def predecessor(db, task):
     req = json.loads(task["request"])
+    if task["kind"] != "run" and req["edit"] and (task["origin"] or "").startswith("agent-"):
+        return find(db, "tasks", task["origin"])
     if req["resume"]:
         return find(db, "tasks", req["resume"])
     name = task["node"]

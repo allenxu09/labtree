@@ -28,3 +28,16 @@ Don't infer spending permission from a preferred model. Preserve omitted fields
 when updating limits. Keep qualitative stopping preferences in strategy. If the
 requested cap cannot be enforced, keep the affected computation on hold and
 explain the gap. Explore other permitted options meanwhile.
+
+For independent draws, use the optional sample action. Choose count, providers and
+perspectives according to the remaining turns. Use `labtree insights ID` to inspect
+the assumptions covered, untested routes, work that reached validation and the
+evidence behind preferences. Reuse a mechanism label for equivalent proposals.
+Keep explicit idea and contribution IDs when forking or combining. Multiple groups
+can contribute to one result. Do not treat association as evidence of causation.
+
+Use `labtree autonomy budget "..." --mission ID` before translating a budget edit.
+Flag ambiguous fragments. Do not turn a soft preference into a hard deadline.
+Review recovery and handoff events before retrying. A new task may already be
+continuing the original attempt. Only the operator sets eligible providers and
+checkpoint policies. Never infer a right to repeat a lost remote job.

@@ -1,0 +1,211 @@
+"""Attribution is based on recorded lineage, never on similarities between scores."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections import Counter, defaultdict
+
+from .storage import rows
+
+
+def terms(text):
+    words = re.findall(r"[a-z0-9_]+|[\u3400-\u9fff]+", text.casefold())
+    return {
+        part
+        for word in words
+        for part in (
+            [word] if word.isascii() or len(word) < 3 else [word[i : i + 2] for i in range(len(word) - 1)]
+        )
+    }
+
+
+def recall(entries, text, node, limit=12):
+    """Prefer relevant evidence and the assigned branch. Retain a few recent updates."""
+    words = terms(text)
+    ranked = []
+    for pos, item in enumerate(entries):
+        if item["node"] and item["node"] != node:
+            continue
+        overlap = len(terms(item["text"] + " " + item["applies"]) & words)
+        ranked.append(((overlap, bool(item["node"]), pos), item))
+    if not ranked:
+        return []
+    chosen = sorted(ranked, key=lambda x: x[0], reverse=True)[:limit]
+    return [x[1] for x in chosen]
+
+
+def choices(db, node=None, *, lead=False):
+    """Repeated explicit selections only. A skipped vote or an individual note cannot establish a preference."""
+    events = list(rows(db.execute("SELECT id,body FROM journal WHERE kind='feedback' ORDER BY seq")))
+    corrected = {ref for e in events if e["body"]["kind"] == "correction" for ref in e["body"]["targets"]}
+    wins = defaultdict(list)
+    shown = Counter()
+    for e in events:
+        item = e["body"]
+        scope, ids = item["scope"], item["targets"]
+        if e["id"] in corrected or scope == "once" or item["kind"] != "choice":
+            continue
+        if scope == "branch" and not lead and node not in ids:
+            continue
+        if item["winner"] not in ids or item["winner"] in ("both", "neither", "skip"):
+            continue
+        for ident in set(ids):
+            shown[scope, ident] += 1
+        wins[scope, item["winner"]].append(e["id"])
+    return [
+        {
+            "candidate": ident,
+            "scope": scope,
+            "wins": len(votes),
+            "comparisons": shown[scope, ident],
+            "evidence": votes,
+            "provisional": True,
+        }
+        for (scope, ident), votes in wins.items()
+        if len(votes) >= 2 and len(votes) * 2 > shown[scope, ident]
+    ]
+
+
+def strategies(view):
+    """Use multi-touch attribution. A merged run is counted at most once per group."""
+    jobs = {t["id"]: t for t in view["tasks"]}
+    events = view["events"]
+    by_id = {e["id"]: e for e in events}
+    groups = {}
+    task_groups = {}
+    mechanism_groups = defaultdict(list)
+    samples = {}
+    for e in events:
+        if e["kind"] == "sample":
+            for member in e["body"]["members"]:
+                samples[member["task"]] = member["perspective"]
+
+    def group(key):
+        if key not in groups:
+            groups[key] = {
+                k: set()
+                for k in (
+                    "tasks",
+                    "ideas",
+                    "mechanisms",
+                    "nodes",
+                    "runs",
+                    "scored",
+                    "kept",
+                    "rejected",
+                    "frontier_scores",
+                )
+            }
+        return groups[key]
+
+    strategy = "auto"
+    execution = {}
+    for e in events:
+        body = e["body"]
+        if e["kind"] in ("start", "change") and body.get("strategy"):
+            strategy = body["strategy"]
+        if e["kind"] == "provider":
+            execution[body["task"]] = (strategy, body["model"])
+        if e["kind"] == "queued" and body["kind"] != "run":
+            execution[body["task"]] = (strategy, "")
+    for ident, job in jobs.items():
+        if job["kind"] == "run":
+            continue
+        strategy, model = execution.get(ident, ("auto", ""))
+        lens = samples.get(ident, "")
+        key = (
+            strategy,
+            job["provider"] or job["request"]["provider"],
+            model,
+            job["request"]["context"],
+            lens,
+        )
+        task_groups[ident] = key
+        group(key)["tasks"].add(ident)
+
+    def lineage(ident):
+        pending = [ident]
+        visited = set()
+        origins = set()
+        while pending:
+            ref = pending.pop()
+            if ref in visited or ref not in by_id:
+                continue
+            event = by_id[ref]
+            if event["kind"] != "idea":
+                continue
+            visited.add(ref)
+            body = event["body"]
+            pending.extend([*body["sources"], body.get("replaces")])
+            if event["source"] in task_groups:
+                origins.add(task_groups[event["source"]])
+            elif not body.get("replaces"):
+                origins.add(("manual", "human", "", "", ""))
+        return origins
+
+    for idea in view["ideas"]:
+        ident = idea["id"]
+        origins = lineage(ident)
+        label = idea["body"]["mechanism"]
+        normalized = " ".join(unicodedata.normalize("NFKC", label).casefold().split())
+        if normalized:
+            mechanism_groups[normalized].append(ident)
+        for k in origins:
+            group(k)["ideas"].add(ident)
+            if normalized:
+                group(k)["mechanisms"].add(normalized)
+    nodes = {}
+    for event in events:
+        b = event["body"]
+        if event["kind"] == "fork":
+            sources = lineage(b["idea"])
+            for parent in [b["parent"], *b["contributions"]]:
+                sources.update(nodes.get(parent, ()))
+            nodes[b["node"]] = sources
+            for k in sources:
+                group(k)["nodes"].add(b["node"])
+    runs = {}
+    for ident, job in jobs.items():
+        if job["kind"] == "run" and job["started"]:
+            sources = set(nodes.get(job["node"], ())) | lineage(job["request"]["idea"])
+            runs[ident] = sources
+            for k in sources:
+                group(k)["runs"].add(ident)
+    best = {
+        e for cohort in view["comparisons"].values() for front in cohort["fronts"].values() for e in front
+    }
+    for event in events:
+        b = event["body"]
+        if event["kind"] == "score":
+            for k in runs.get(b["run"], ()):
+                group(k)["scored"].add(b["run"])
+                if event["id"] in best:
+                    group(k)["frontier_scores"].add(event["id"])
+        if event["kind"] == "verdict":
+            for k in nodes.get(b["node"], ()):
+                g = group(k)
+                g["kept"].discard(b["node"])
+                g["rejected"].discard(b["node"])
+                if b["status"] in ("kept", "dead"):
+                    g["kept" if b["status"] == "kept" else "rejected"].add(b["node"])
+    result = []
+    for key, g in groups.items():
+        result.append(
+            dict(zip(("strategy", "provider", "model", "context", "perspective"), key))
+            | {
+                "counts": {name: len(ids) for name, ids in g.items()},
+                "refs": {name: sorted(ids) for name, ids in g.items()},
+            }
+        )
+    return {
+        "strategies": result,
+        "mechanisms": dict(mechanism_groups),
+        "unexplored": [
+            i["id"]
+            for i in view["ideas"]
+            if i["body"]["status"] == "open"
+            and not any(i["id"] == e["body"].get("idea") for e in events if e["kind"] == "fork")
+            and not any(t["request"].get("idea") == i["id"] and t["kind"] == "run" for t in jobs.values())
+        ],
+    }

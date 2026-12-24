@@ -8,6 +8,7 @@ import shutil
 import time
 from collections import Counter
 
+from .insights import strategies
 from .storage import atomic, encode, find, history, key, record, rows, tasks
 
 
@@ -160,6 +161,13 @@ def overview(db, mid):
         and replies.get(e["id"]) not in ("accepted", "deferred", "done", "resolved")
     ]
     ideas = active_entries(events, "idea")
+    corrected = {
+        ref
+        for event in events
+        if event["kind"] == "feedback" and event["body"]["kind"] == "correction"
+        for ref in event["body"]["targets"]
+    }
+    pending = [ref for ref in pending if ref not in corrected]
     gpu_seconds = sum(
         len(r["devices"]) * ((r["ended"] or time.time()) - r["started"]) for r in items if r["started"]
     )
@@ -168,7 +176,11 @@ def overview(db, mid):
         "tasks": items,
         "events": events,
         "pending": pending,
-        "memory": active_entries(events, "memory"),
+        "memory": [
+            e
+            for e in active_entries(events, "memory")
+            if not (e["body"].get("provisional") and corrected.intersection(e["body"]["evidence"]))
+        ],
         "ideas": ideas,
         "mechanisms": dict(Counter(i["body"]["mechanism"] or "未分类" for i in ideas)),
         "usage": {
@@ -218,6 +230,22 @@ def report(store, db, mid, node=None, since=0, until=None, save=False):
     ]
     if leads:
         lines.extend(["", "## 负责人最新判断", leads[-1]["summary"], f"来源 `{leads[-1]['id']}`"])
+    if node is None and not since and until >= m["changed"]:
+        stats = strategies(state)
+        lines.extend(["", "## 探索策略", "以下按来源归因。组合实验可以关联多个来源，不能直接相加。"])
+        for group in stats["strategies"]:
+            counts = group["counts"]
+            if not counts["ideas"] and not counts["runs"]:
+                continue
+            name = " · ".join(
+                str(group[k]) for k in ("strategy", "provider", "model", "context", "perspective") if group[k]
+            )
+            lines.append(
+                f"- {name} · {counts['ideas']} 个想法，{counts['mechanisms']} 种机制，"
+                f"{counts['runs']} 次计算，{counts['scored']} 次有评分，{counts['kept']} 个保留节点。"
+            )
+        if stats["unexplored"]:
+            lines.append("待验证的想法 " + "、".join(stats["unexplored"]))
     lines.extend(["", "## 候选与证据"])
     best = {
         item

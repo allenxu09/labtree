@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .evidence import overview
+from .insights import choices, recall, strategies
 from .storage import access_for, encode, find, home
 
 SKILLS = Path(__file__).resolve().parents[1] / "skill"
@@ -26,7 +27,12 @@ Each action has an op. Available examples (omit unused fields):
 Use a decision for human input. Do not invent results or expose hidden reasoning."""
 LEAD = """You coordinate a continuing exploration. Choose the path, roles and number of agents.
 Actions execute in order. Use IDs from evidence or assign a new short node name for a fork.
+When useful, sample independent proposals in one batch, then compare assumptions and failure
+modes. Reuse known mechanism names for equivalent ideas. Link revisions through sources,
+fork with idea IDs and cite the evidence behind preferences. Pay attention to underrated
+mechanisms and untested low-cost probes. Historical frequency is not a proxy for quality.
 Additional examples:
+{"op":"sample","instruction":"Find a falsifiable approach","count":3,"perspectives":["low data","minimal compute","challenge baseline"]}
 {"op":"fork","node":"new-node","title":"...","parent":null,"contributions":{},"bet":"...","criteria":"..."}
 {"op":"dispatch","kind":"agent","instruction":"...","context":"fresh"}
 {"op":"dispatch","kind":"agent","instruction":"...","context":"focused","node":"new-node","edit":true}
@@ -34,7 +40,7 @@ Additional examples:
 {"op":"reply","target":"feedback-id","text":"...","state":"accepted","results":[]}
 {"op":"verdict","node":"new-node","status":"kept","reason":"...","evidence":["score-id"]}
 A dispatch can specify inputs (event IDs), provider, target, gpus, protocol and after (successful task IDs).
-Use a listed command only for kind=run. Code edits happen in an agent task, then wait for the
+Do not duplicate a job with a queued recovery or unknown state. Use a listed command only for kind=run. Code edits happen in an agent task, then wait for the
 change before starting compute on that node. Keep negative results with their conditions.
 Infer preferences from explicit feedback only, mark them provisional and cite feedback IDs.
 Summarize useful lessons as project memory. A plain note is not permission to change limits.
@@ -45,14 +51,27 @@ a new turn, or finish when done. Set wake_after to seconds if needed. If waiting
 open a blocking decision. Report unmet requirements and respect human interventions."""
 
 
-def memories(store):
+def memories(store, db):
+    corrections = {
+        ref
+        for row in db.execute(
+            "SELECT body FROM journal WHERE kind='feedback' AND json_extract(body,'$.kind')='correction'"
+        )
+        for ref in json.loads(row["body"])["targets"]
+    }
     for directory in (home() / "memory", store.dir / "memory"):
         entries = [
             json.loads(p.read_text())
             for p in sorted(directory.glob("memory-*.json"), key=lambda p: p.stat().st_mtime_ns)
         ]
         replaced = {e.get("replaces") for e in entries}
-        yield from (e for e in entries if e["id"] not in replaced and not e.get("withdrawn"))
+        yield from (
+            e
+            for e in entries
+            if e["id"] not in replaced
+            and not e.get("withdrawn")
+            and not (e.get("provisional") and corrections.intersection(e["evidence"]))
+        )
 
 
 def prompt(store, db, task):
@@ -76,20 +95,33 @@ def prompt(store, db, task):
             else "Inspect relevant evidence read-only."
         )
     data = {"goal": spec["goal"], "task": req["instruction"], "context": mode}
-    entries = list(memories(store))
+    entries = list(memories(store, db))
     data["constraints"] = [
         e["text"]
         for e in entries
         if e["kind"] == "constraint" and (not e["node"] or e["node"] == task["node"])
     ]
     if mode != "fresh":
+        # Only explicit handoffs inherit a public summary, never another provider's session.
+        if (task["origin"] or "").startswith(("agent-", "lead-")) and db.execute(
+            "SELECT 1 FROM journal WHERE kind='handoff' AND json_extract(body,'$.task')=?", (task["id"],)
+        ).fetchone():
+            previous = find(db, "tasks", task["origin"])
+            data["handoff"] = {
+                key: previous[key] for key in ("id", "provider", "summary", "final_revision", "state")
+            }
+            if req["edit"]:
+                parts.append(
+                    "Review the inherited checkout before editing. Continue incomplete work without repeating completed operations."
+                )
         if req["idea"]:
             data["idea"] = json.loads(find(db, "journal", req["idea"])["body"])
         data["inputs"] = [e for e in view["events"] if e["id"] in req["inputs"]]
     if mode in ("focused", "informed"):
         node = task["node"]
         data["strategy"] = spec["strategy"]
-        data["memory"] = [e for e in entries if not e["node"] or e["node"] == node][-12:]
+        data["memory"] = recall(entries, spec["goal"] + " " + req["instruction"], node)
+        data["preferences"] = choices(db, node, lead=lead)[:8]
         nodes = store.load_nodes()
         data["nodes"] = [
             {
@@ -132,7 +164,13 @@ def prompt(store, db, task):
         }
         data["usage"] = view["usage"]
         data["ideas"] = view["ideas"][-20:]
-        data["sampling"] = view["mechanisms"]
+        stats = strategies(view)
+        data["sampling"] = {name: len(ids) for name, ids in stats["mechanisms"].items()}
+        data["strategy_history"] = [
+            {k: v for k, v in g.items() if k != "refs"} for g in stats["strategies"][-8:]
+        ]
+        data["untested"] = stats["unexplored"][-12:]
+        data["recovery"] = [e["body"] for e in view["events"] if e["kind"] == "recovery"][-6:]
         data["pending"] = [e for e in view["events"] if e["id"] in view["pending"]][-12:]
         data["protocols"] = [
             {k: v for k, v in e["body"].items() if k != "evaluators"} | {"id": e["id"]}
@@ -156,7 +194,7 @@ def prompt(store, db, task):
     # Drop whole old entries instead of cutting JSON, the assignment or constraints.
     for k in ("recent", "ideas", "nodes", "memory", "jobs"):
         while len(encode(data)) > 32000 and len(data.get(k, [])) > 1:
-            data[k].pop(0)
+            data[k].pop(-1 if k == "memory" else 0)
     return "\n".join([*parts, encode(data)])
 
 
@@ -268,3 +306,70 @@ def read_answer(path):
     except ValueError:
         pass
     return {"summary": answer, "next": "wait"}, session, usage
+
+
+def failure_reason(folder, code):
+    """Classify only provider diagnostics. A model *talking about* a limit isn't a refusal."""
+    with (folder / "stderr").open("rb") as err:
+        err.seek(max(0, (folder / "stderr").stat().st_size - 4096))
+        message = err.read().decode(errors="replace").lower()
+    failed = False
+    with (folder / "stdout").open(errors="replace") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type") or event.get("event")
+            result = event.get("result")
+            if (
+                kind == "result"
+                and not event.get("is_error")
+                and not (isinstance(result, dict) and result.get("status") == "ERROR")
+            ):
+                return None
+            if kind == "turn.completed":
+                return None
+            if kind in ("turn.failed", "error", "result"):
+                failed = True
+                message += (
+                    " " + encode(event.get("error") or result or event.get("message", "")).lower()[:4000]
+                )
+    if not code and not failed:
+        return None
+    if any(
+        h in message
+        for h in (
+            "rate limit",
+            "rate_limit",
+            "quota exceeded",
+            "usage limit",
+            "resource_exhausted",
+            "http 429",
+            "quota_exceeded",
+            "too many requests",
+        )
+    ):
+        return "quota"
+    if any(
+        h in message
+        for h in (
+            "http 503",
+            "http 502",
+            "http 504",
+            "service unavailable",
+            "overloaded_error",
+            "connection refused",
+            "connection reset",
+            "temporarily unavailable",
+        )
+    ):
+        return "unavailable"
+    if any(
+        h in message
+        for h in ("authentication required", "authentication_error", "not logged in", "invalid api key")
+    ):
+        return "authentication"
+    return "failed" if failed else None

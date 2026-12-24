@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 
+from . import budget
 from . import schema as s
 from .evidence import attach, evaluator_version, score
 from .resources import release
@@ -39,14 +40,24 @@ def validate_spec(store, spec):
 
 
 def start(store, db, spec):
-    validate_spec(store, spec)
     mid, now = key("mission"), time.time()
+    if spec.budget_text:
+        resolved = budget.resolve(spec.budget_text, spec.limits, now=now)
+        spec = spec.model_copy(update={"limits": resolved})
+    validate_spec(store, spec)
     db.execute(
         "INSERT INTO missions(id,spec,state,created,changed) VALUES(?,?,'active',?,?)",
         (mid, spec.model_dump_json(), now, now),
     )
     record(db, mid, "start", spec.model_dump())
     return mid
+
+
+def proposed_budget(db, text, mid=None):
+    if not mid:
+        return budget.preview(text)
+    row, spec = mission(db, mid)
+    return budget.preview(text, spec.limits, created=row["created"])
 
 
 def scoped(db, mid, ident, kind=None):
@@ -61,9 +72,18 @@ def project_idea(db, ident):
         raise ValueError("Expected an idea from this project")
 
 
-def queue(store, db, mid, cmd, source, *, lead=False):
+def allocated_count(db, mid, is_run):
+    return db.execute(
+        "SELECT count(*) FROM tasks WHERE mission=? AND (kind='run')=? "
+        "AND (state!='cancelled' OR started IS NOT NULL)",
+        (mid, is_run),
+    ).fetchone()[0]
+
+
+def queue(store, db, mid, cmd, source, *, lead=False, recovery=False):
     m, spec = mission(db, mid)
-    if m["state"] != "active" or spec.mode == "manual":
+    allowed = ("active", "waiting", "finishing", "paused", "draining") if recovery else ("active",)
+    if m["state"] not in allowed or spec.mode == "manual":
         raise ValueError("Activate assisted or autonomous mode before dispatch")
     if time.time() >= m["created"] + spec.limits.seconds:
         raise ValueError("Mission deadline passed")
@@ -117,11 +137,7 @@ def queue(store, db, mid, cmd, source, *, lead=False):
             ):
                 raise ValueError("Can only resume a completed session in the same context")
     is_run = kind == "run"
-    allocated = db.execute(
-        "SELECT count(*) FROM tasks WHERE mission=? AND (kind='run')=? "
-        "AND (state!='cancelled' OR started IS NOT NULL)",
-        (mid, is_run),
-    ).fetchone()[0]
+    allocated = allocated_count(db, mid, is_run)
     if allocated >= (spec.limits.runs if is_run else spec.limits.turns):
         raise ValueError("Run or turn budget exhausted")
     ident = key(kind)
@@ -131,6 +147,87 @@ def queue(store, db, mid, cmd, source, *, lead=False):
     )
     record(db, mid, "queued", {"task": ident, "node": cmd.node, "kind": kind}, source)
     return ident
+
+
+def sample(store, db, mid, cmd, source):
+    _, spec = mission(db, mid)
+    providers = cmd.providers or spec.providers
+    if not providers or not set(providers) <= set(spec.providers):
+        raise ValueError("Select permitted sampling providers")
+    if len(cmd.perspectives) > cmd.count:
+        raise ValueError("Increase sample count to cover all requested perspectives")
+    if allocated_count(db, mid, False) + cmd.count > spec.limits.turns:
+        raise ValueError("Not enough remaining agent turns for this batch")
+    # A lead may submit multiple actions. Never leave half a batch on validation failure.
+    members = []
+    db.execute("SAVEPOINT samples")
+    try:
+        for i in range(cmd.count):
+            lens = cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else ""
+            prompt = cmd.instruction + ("\nPerspective: " + lens if lens else "")
+            req = s.Dispatch(
+                kind="agent",
+                instruction=prompt,
+                node=cmd.node,
+                context=cmd.context,
+                provider=providers[i % len(providers)],
+                inputs=cmd.inputs,
+            )
+            task = queue(store, db, mid, req, source)
+            members.append({"task": task, "perspective": lens})
+    except ValueError:
+        db.execute("ROLLBACK TO samples")
+        raise
+    finally:
+        db.execute("RELEASE samples")
+    return record(db, mid, "sample", cmd.model_dump() | {"members": members}, source)
+
+
+def handoff(store, db, mid, cmd, *, automatic=False):
+    previous = find(db, "tasks", cmd.task)
+    if (
+        previous["mission"] != mid
+        or previous["kind"] == "run"
+        or previous["state"] not in ("failed", "done", "cancelled", "interrupted")
+    ):
+        raise ValueError("Hand off a confirmed, inactive agent task in this mission")
+    m, spec = mission(db, mid)
+    if not automatic and m["state"] not in ("active", "paused"):
+        raise ValueError("Activate or pause this mission before handing off")
+    req = s.Dispatch.model_validate_json(previous["request"])
+    if req.edit and not previous["final_revision"]:
+        raise ValueError("No verified edit snapshot. Inspect the checkout before creating another task")
+    lead = previous["kind"] == "lead"
+    if lead and any(
+        row[0] in OPEN
+        for row in db.execute("SELECT state FROM tasks WHERE mission=? AND kind='lead'", (mid,))
+    ):
+        raise ValueError("A lead is already assigned")
+    req.resume = None
+    req.provider = cmd.provider
+    req.model = cmd.model
+    req.instruction = cmd.instruction
+    new_id = queue(store, db, mid, req, previous["id"], lead=lead, recovery=True)
+    if lead:
+        spec.providers = [cmd.provider] + [p for p in spec.providers if p != cmd.provider]
+        if cmd.model:
+            spec.models[cmd.provider] = cmd.model
+        db.execute("UPDATE missions SET spec=?, idle=0 WHERE id=?", (spec.model_dump_json(), mid))
+    record(
+        db,
+        mid,
+        "handoff",
+        {
+            "previous": cmd.task,
+            "task": new_id,
+            "provider": cmd.provider,
+            "revision": previous["final_revision"],
+            "lead": lead,
+            "automatic": automatic,
+        },
+        "system" if automatic else "human",
+    )
+    return new_id
 
 
 def control(db, mid, cmd, source):
@@ -168,6 +265,13 @@ def control(db, mid, cmd, source):
             [time.time(), *args],
         )
         mode = "killing" if cmd.action == "emergency" else "stopping"
+        for job in db.execute(
+            "SELECT id FROM tasks WHERE "
+            + where
+            + " AND state IN ('starting','running','stopping','unknown')",
+            args,
+        ).fetchall():
+            record(db, mid, "cancel_request", {"task": job["id"], "state": mode}, source)
         db.execute(
             "UPDATE tasks SET state=? WHERE " + where + " AND state IN ('running','starting','stopping')",
             [mode, *args],
@@ -192,6 +296,8 @@ def control(db, mid, cmd, source):
 
 def apply(store, db, mid, cmd, source="human", request_id=None):
     raw = cmd.model_dump()
+    if isinstance(cmd, s.Change) and cmd.limits:
+        raw["limits"] = cmd.limits.model_dump(exclude_unset=True)
     original = encode(raw)
     if request_id:
         saved = db.execute(
@@ -206,7 +312,7 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         task = find(db, "tasks", source)
         valid = {"idea", "memory", "message", "decision", "score"}
         if task["kind"] == "lead":
-            valid |= {"dispatch", "fork", "reply", "verdict"}
+            valid |= {"dispatch", "sample", "fork", "reply", "verdict"}
         if spec.ideas_only:
             valid.discard("verdict")
         if cmd.op not in valid or task["mission"] != mid:
@@ -218,11 +324,48 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         raise ValueError("Unknown node")
     if isinstance(cmd, s.Dispatch):
         ident = queue(store, db, mid, cmd, source)
+    elif isinstance(cmd, s.Handoff):
+        ident = handoff(store, db, mid, cmd)
+    elif isinstance(cmd, s.Sample):
+        ident = sample(store, db, mid, cmd, source)
     elif isinstance(cmd, s.Control):
         ident = control(db, mid, cmd, source)
     elif isinstance(cmd, s.Change):
         delta = cmd.model_dump(exclude_none=True, exclude={"reason", "op", "wake_after"})
+        if cmd.budget_text and cmd.limits:
+            raise ValueError("Supply budget_text or limits, not both")
+        if cmd.budget_text:
+            delta["limits"] = budget.resolve(cmd.budget_text, spec.limits, created=m["created"]).model_dump()
+            raw["limits"] = delta["limits"]
+        elif cmd.limits:
+            # A partial edit must not reset an existing GPU-hour or spending cap.
+            delta["limits"] = spec.limits.model_dump() | cmd.limits.model_dump(exclude_unset=True)
+            delta["budget_text"] = None
+            raw["limits"] = delta["limits"]
         updated = s.Start.model_validate(spec.model_dump() | delta)
+        if "limits" in delta:
+            for is_run, cap in ((True, updated.limits.runs), (False, updated.limits.turns)):
+                used = allocated_count(db, mid, is_run)
+                if used > cap:
+                    raise ValueError(
+                        f"{used} matching tasks already allocated. Cancel waiting work before reducing the cap."
+                    )
+            reserved = db.execute(
+                "SELECT coalesce(sum(json_array_length(devices)),0), "
+                "coalesce(sum(json_array_length(devices)*(coalesce(ended,deadline)-started)),0) "
+                "FROM tasks WHERE mission=? AND ended IS NULL AND started IS NOT NULL",
+                (mid,),
+            ).fetchone()
+            if reserved[0] > updated.limits.gpus:
+                raise ValueError("Stop excess GPU jobs before reducing the device count")
+            if updated.limits.gpu_hours is not None:
+                spent = db.execute(
+                    "SELECT coalesce(sum(json_array_length(devices)*(ended-started)),0) FROM tasks "
+                    "WHERE mission=? AND ended IS NOT NULL",
+                    (mid,),
+                ).fetchone()[0]
+                if reserved[1] + spent > updated.limits.gpu_hours * 3600:
+                    raise ValueError("GPU-hour limit below spent and reserved time")
         validate_spec(store, updated)
         if "providers" in delta or "mode" in delta:
             if db.execute(
@@ -286,6 +429,23 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
             }
             if cmd.evaluator and not raw["evaluators"]:
                 raise ValueError("Evaluator must be approved locally")
+        if isinstance(cmd, s.Feedback) and cmd.kind == "correction":
+            if not cmd.targets:
+                raise ValueError("Reference the feedback being corrected")
+            for ref in cmd.targets:
+                if find(db, "journal", ref)["kind"] != "feedback":
+                    raise ValueError("Expected a feedback ID")
+        if isinstance(cmd, s.Memory) and source != "human" and cmd.kind == "preference":
+            feedback = [find(db, "journal", ref) for ref in cmd.evidence]
+            if not feedback or any(e["kind"] != "feedback" or e["source"] != "human" for e in feedback):
+                raise ValueError("A preference must cite real feedback")
+            for item in feedback:
+                choice = json.loads(item["body"])
+                if choice["scope"] == "once" or (
+                    choice["scope"] == "branch" and cmd.node not in choice["targets"]
+                ):
+                    raise ValueError("A preference cannot expand the scope of a user's feedback")
+            raw["provisional"] = True
         if isinstance(cmd, s.Reply):
             body = scoped(db, mid, cmd.target)
             if body.get("op") not in ("decision", "feedback", "message"):

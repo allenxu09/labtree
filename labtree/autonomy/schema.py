@@ -16,17 +16,25 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
 
 
+class Recovery(Model):
+    # Scripts publish a complete checkpoint via LABTREE_CHECKPOINT before using this exit code.
+    exit_code: int = Field(default=75, ge=1, le=125)
+    retries: int = Field(default=1, ge=1, le=10)
+
+
 class Target(Model):
     # An SSH config alias. Remote paths are derived from opaque job IDs.
     host: ID | None = None
     devices: list[ID] = []
     commands: dict[ID, list[Text]] = {}
     evaluators: dict[ID, list[Text]] = {}
+    recovery: dict[ID, Recovery] = {}
     # Explicitly configured by the operator, never inferred from GPU telemetry.
     datasets: dict[ID, str] = {}
 
 
 class Access(Model):
+    handoff_edits: bool = False
     providers: list[Provider] = []
     targets: dict[ID, Target] = {"local": Target()}
     primary: ID = "local"
@@ -38,6 +46,8 @@ class Access(Model):
         for name, target in self.targets.items():
             if (name == "local") != (target.host is None):
                 raise ValueError("Only local can omit host")
+            if target.recovery.keys() - target.commands.keys():
+                raise ValueError("A recovery policy requires an approved command")
             if any(not v for v in [*target.commands.values(), *target.evaluators.values()]):
                 raise ValueError("Empty approved command")
         return self
@@ -55,6 +65,11 @@ class Budget(Model):
     cost_usd: float | None = Field(default=None, ge=0)
 
 
+class BudgetPreview(Model):
+    text: Text
+    mission: ID | None = None
+
+
 class Start(Model):
     goal: Text
     mode: Literal["manual", "assisted", "autonomous"] = "assisted"
@@ -62,6 +77,7 @@ class Start(Model):
     models: dict[Provider, str] = {}
     strategy: str = "auto"
     limits: Budget = Budget()
+    budget_text: Text | None = None
     ideas_only: bool = False
 
 
@@ -121,6 +137,27 @@ class Dispatch(Model):
     timeout: int | None = Field(default=None, gt=0)
     params: dict[str, str | int | float | bool] = {}
     after: list[ID] = []
+
+
+class Sample(Model):
+    """Queue independent attempts. The caller chooses how many and which perspectives."""
+
+    op: Literal["sample"] = "sample"
+    instruction: Text
+    count: int = Field(default=3, ge=1, le=64)
+    perspectives: list[Text] = []
+    providers: list[Provider] = []
+    node: ID | None = None
+    context: Context = "fresh"
+    inputs: list[ID] = []
+
+
+class Handoff(Model):
+    op: Literal["handoff"] = "handoff"
+    task: ID
+    provider: Provider
+    instruction: Text
+    model: str = ""
 
 
 class Protocol(Model):
@@ -202,6 +239,7 @@ class Change(Model):
     strategy: Text | None = None
     mode: Literal["manual", "assisted", "autonomous"] | None = None
     limits: Budget | None = None
+    budget_text: Text | None = None
     providers: list[Provider] | None = None
     models: dict[Provider, str] | None = None
     wake_after: int | None = Field(default=None, gt=0)
@@ -235,6 +273,8 @@ Command = Annotated[
     | Fork
     | Memory
     | Dispatch
+    | Sample
+    | Handoff
     | Protocol
     | Score
     | Artifact

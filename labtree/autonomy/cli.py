@@ -10,8 +10,8 @@ import click
 
 from labtree.store import LabTreeStore, find_repo_root
 
-from . import agents, evidence, resources, scheduler, service
-from .schema import Access, Control, Start, parse_command
+from . import agents, evidence, insights, resources, scheduler, service
+from .schema import Access, BudgetPreview, Control, Start, parse_command
 from .storage import access_for, authorize, database, find, operator, rows
 
 
@@ -96,11 +96,22 @@ def context(store, task):
         return row["context"] or agents.prompt(store, db, row)
 
 
+@group.command("budget")
+@click.argument("text")
+@click.option("--mission")
+@command
+def budget(store, text, mission):
+    """Preview explicit limits without creating or editing a mission."""
+    with database(store, write=False) as db:
+        return service.proposed_budget(db, text, mission)
+
+
 @group.command("schema")
 @command
 def schema(store):
     return {
         "start": Start.model_json_schema(),
+        "budget_preview": BudgetPreview.model_json_schema(),
         "actions": parse_command.json_schema(),
         "policy": Access.model_json_schema(),
     }
@@ -111,12 +122,15 @@ def schema(store):
 @click.option("--mode", type=click.Choice(["manual", "assisted", "autonomous"]))
 @click.option("--provider", multiple=True, type=click.Choice(["codex", "claude", "agy"]))
 @click.option("--options", help="Start settings as JSON or @filename.")
+@click.option("--budget", "budget_text", help="Explicit limits, e.g. 2h, 4 agents, 12 runs.")
 @click.option("--ideas-only", is_flag=True)
 @click.option("--background", is_flag=True, help="Also start the project worker.")
 @command
-def explore(store, goal, mode, provider, options, ideas_only, background):
+def explore(store, goal, mode, provider, options, ideas_only, background, budget_text):
     """Start a mission and print its ID."""
     data = read_json(options) if options else {}
+    if budget_text:
+        data["budget_text"] = budget_text
     if provider:
         data["providers"] = list(provider)
     if mode:
@@ -184,10 +198,12 @@ def show(name):
             state = evidence.overview(db, mission)
             if name in ("runs", "agents"):
                 return [i for i in state["tasks"] if (i["kind"] == "run") == (name == "runs")]
+            if name == "insights":
+                return insights.strategies(state) | {"preferences": insights.choices(db, lead=True)}
             if name == "resources":
                 return {"usage": state["usage"], "leases": resources.resources()}
             if name == "memory":
-                return list(agents.memories(store))
+                return list(agents.memories(store, db))
             return state[name]
 
     return view
@@ -224,7 +240,7 @@ def toggle(name):
 def install(main):
     for cmd in (group, action, explore, worker, missions, report):
         main.add_command(cmd)
-    for name in ("agents", "runs", "ideas", "memory", "resources"):
+    for name in ("agents", "runs", "ideas", "memory", "resources", "insights"):
         main.add_command(show(name))
     for name in ("pause", "resume", "stop", "drain", "emergency", "finish"):
         main.add_command(toggle(name))

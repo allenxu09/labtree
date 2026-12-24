@@ -136,6 +136,20 @@
           "cost_usd": null
         }
       },
+      "budget_text": {
+        "anyOf": [
+          {
+            "maxLength": 32000,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Budget Text"
+      },
       "ideas_only": {
         "default": false,
         "title": "Ideas Only",
@@ -146,6 +160,35 @@
       "goal"
     ],
     "title": "Start",
+    "type": "object"
+  },
+  "budget_preview": {
+    "additionalProperties": false,
+    "properties": {
+      "text": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "title": "Text",
+        "type": "string"
+      },
+      "mission": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Mission"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "title": "BudgetPreview",
     "type": "object"
   },
   "actions": {
@@ -341,6 +384,20 @@
               }
             ],
             "default": null
+          },
+          "budget_text": {
+            "anyOf": [
+              {
+                "maxLength": 32000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Budget Text"
           },
           "providers": {
             "anyOf": [
@@ -891,6 +948,49 @@
         "title": "Fork",
         "type": "object"
       },
+      "Handoff": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "handoff",
+            "default": "handoff",
+            "title": "Op",
+            "type": "string"
+          },
+          "task": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Task",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "codex",
+              "claude",
+              "agy"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "instruction": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Instruction",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "provider",
+          "instruction"
+        ],
+        "title": "Handoff",
+        "type": "object"
+      },
       "Idea": {
         "additionalProperties": false,
         "properties": {
@@ -1227,6 +1327,92 @@
         "title": "Reply",
         "type": "object"
       },
+      "Sample": {
+        "additionalProperties": false,
+        "description": "Queue independent attempts. The caller chooses how many and which perspectives.",
+        "properties": {
+          "op": {
+            "const": "sample",
+            "default": "sample",
+            "title": "Op",
+            "type": "string"
+          },
+          "instruction": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Instruction",
+            "type": "string"
+          },
+          "count": {
+            "default": 3,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          },
+          "perspectives": {
+            "default": [],
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Perspectives",
+            "type": "array"
+          },
+          "providers": {
+            "default": [],
+            "items": {
+              "enum": [
+                "codex",
+                "claude",
+                "agy"
+              ],
+              "type": "string"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node"
+          },
+          "context": {
+            "default": "fresh",
+            "enum": [
+              "fresh",
+              "informed",
+              "focused",
+              "review"
+            ],
+            "title": "Context",
+            "type": "string"
+          },
+          "inputs": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Inputs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "instruction"
+        ],
+        "title": "Sample",
+        "type": "object"
+      },
       "Score": {
         "additionalProperties": false,
         "properties": {
@@ -1335,11 +1521,13 @@
         "dispatch": "#/$defs/Dispatch",
         "feedback": "#/$defs/Feedback",
         "fork": "#/$defs/Fork",
+        "handoff": "#/$defs/Handoff",
         "idea": "#/$defs/Idea",
         "memory": "#/$defs/Memory",
         "message": "#/$defs/Message",
         "protocol": "#/$defs/Protocol",
         "reply": "#/$defs/Reply",
+        "sample": "#/$defs/Sample",
         "score": "#/$defs/Score",
         "verdict": "#/$defs/Verdict"
       },
@@ -1357,6 +1545,12 @@
       },
       {
         "$ref": "#/$defs/Dispatch"
+      },
+      {
+        "$ref": "#/$defs/Sample"
+      },
+      {
+        "$ref": "#/$defs/Handoff"
       },
       {
         "$ref": "#/$defs/Protocol"
@@ -1392,6 +1586,27 @@
   },
   "policy": {
     "$defs": {
+      "Recovery": {
+        "additionalProperties": false,
+        "properties": {
+          "exit_code": {
+            "default": 75,
+            "maximum": 125,
+            "minimum": 1,
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "retries": {
+            "default": 1,
+            "maximum": 10,
+            "minimum": 1,
+            "title": "Retries",
+            "type": "integer"
+          }
+        },
+        "title": "Recovery",
+        "type": "object"
+      },
       "Target": {
         "additionalProperties": false,
         "properties": {
@@ -1447,6 +1662,16 @@
             "title": "Evaluators",
             "type": "object"
           },
+          "recovery": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "$ref": "#/$defs/Recovery"
+              }
+            },
+            "title": "Recovery",
+            "type": "object"
+          },
           "datasets": {
             "default": {},
             "patternProperties": {
@@ -1464,6 +1689,11 @@
     },
     "additionalProperties": false,
     "properties": {
+      "handoff_edits": {
+        "default": false,
+        "title": "Handoff Edits",
+        "type": "boolean"
+      },
       "providers": {
         "default": [],
         "items": {
@@ -1484,7 +1714,8 @@
             "datasets": {},
             "devices": [],
             "evaluators": {},
-            "host": null
+            "host": null,
+            "recovery": {}
           }
         },
         "patternProperties": {

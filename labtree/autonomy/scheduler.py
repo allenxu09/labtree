@@ -19,6 +19,7 @@ from .storage import (
     database,
     encode,
     find,
+    history,
     key,
     mission,
     record,
@@ -120,7 +121,25 @@ def tick(store, db, mid, now):
     )
     seconds_left = limits.gpu_hours * 3600 - used if limits.gpu_hours is not None else float("inf")
     access = access_for(store)
+    cooldown = {e["body"]["provider"]: e["body"]["until"] for e in history(db, mid, "provider_blocked")}
     claims = []
+    # Resolve chains of resumed attempts without rewriting an original dependency.
+    dependents = {
+        t["origin"]: t["id"] for t in jobs if t["kind"] == "run" and (t["origin"] or "").startswith("run-")
+    }
+    dependents.update(
+        {
+            e["body"]["previous"]: e["body"]["task"]
+            for e in history(db, mid, "handoff")
+            if e["body"].get("automatic")
+        }
+    )
+
+    def latest(ident):
+        while ident in dependents:
+            ident = dependents[ident]
+        return ident
+
     for t in queued:
         if free <= 0:
             break
@@ -128,7 +147,7 @@ def tick(store, db, mid, now):
         if t["node"] in blocked or None in blocked:
             continue
         req = Dispatch.model_validate(t["request"])
-        depends = [find(db, "tasks", i)["state"] for i in req.after]
+        depends = [find(db, "tasks", latest(i))["state"] for i in req.after]
         if any(x in ("failed", "cancelled", "interrupted") for x in depends):
             db.execute(
                 "UPDATE tasks SET state='cancelled',ended=?,summary='Prerequisite failed' WHERE id=?",
@@ -165,7 +184,16 @@ def tick(store, db, mid, now):
             if devices is None:
                 continue
         else:
-            options = [req.provider] if req.resume else [req.provider, *spec.providers]
+            pinned = (
+                req.resume
+                or (t["origin"] or "").startswith("agent-")
+                or db.execute(
+                    "SELECT 1 FROM journal WHERE kind='handoff' AND json_extract(body,'$.task')=?", (ident,)
+                ).fetchone()
+            )
+            options = [req.provider] if pinned else [req.provider, *spec.providers]
+            if not pinned:
+                options.sort(key=lambda p: cooldown.get(p, 0) > now)
             provider = next(
                 (p for p in options if p in access.providers and p in spec.providers and shutil.which(p)),
                 None,
@@ -200,6 +228,27 @@ def launch(store, ident, attempt, reconnect=False):
         )
 
 
+def due_reconnections(store, db, mid, now):
+    """Only reattach to known remote directories. Never run the start step twice."""
+    candidates = db.execute(
+        "SELECT id FROM tasks WHERE mission=? AND state='unknown' AND kind='run'", (mid,)
+    ).fetchall()
+    result = []
+    for row in candidates:
+        ident = row["id"]
+        if not (output_dir(store, ident).parent / "host").is_file():
+            continue
+        last, count = db.execute(
+            "SELECT max(created),sum(kind='reconnected') FROM journal WHERE mission=? "
+            "AND kind IN ('lost','result','reconnected') AND json_extract(body,'$.task')=?",
+            (mid, ident),
+        ).fetchone()
+        delays = (15, 60, 180)
+        if last and count < len(delays) and now - last >= delays[count]:
+            result.append(ident)
+    return result
+
+
 def reconnect(store, ident):
     with database(store) as db:
         job = find(db, "tasks", ident)
@@ -210,6 +259,7 @@ def reconnect(store, ident):
             job["state"] != "unknown"
             or not target
             or not target.host
+            or req.command not in target.commands
             or not host.is_file()
             or host.read_text() != target.host
         ):
@@ -217,7 +267,15 @@ def reconnect(store, ident):
         attempt = key("attempt")
         # The original absolute timeout remains in force.
         (output_dir(store, ident).parent / "owner").touch()
-        db.execute("UPDATE tasks SET state='starting',attempt=?,pid=NULL WHERE id=?", (attempt, ident))
+        stop = db.execute(
+            "SELECT json_extract(body,'$.state') FROM journal WHERE mission=? AND kind='cancel_request' "
+            "AND json_extract(body,'$.task')=? ORDER BY seq DESC LIMIT 1",
+            (job["mission"], ident),
+        ).fetchone()
+        db.execute(
+            "UPDATE tasks SET state=?,attempt=?,pid=NULL WHERE id=?",
+            (stop[0] if stop else "starting", attempt, ident),
+        )
         record(db, job["mission"], "reconnected", {"task": ident})
     return launch(store, ident, attempt, True)
 
@@ -246,6 +304,13 @@ def worker(store, once=False):
             for mid in active:
                 with database(store) as db:
                     claims = tick(store, db, mid, time.time())
+                    reconnects = due_reconnections(store, db, mid, time.time())
+                for ident in reconnects:
+                    try:
+                        children.append(reconnect(store, ident))
+                    except ValueError:
+                        # An operator may have reconciled the job or revoked its host in the meantime.
+                        continue
                 for ident, attempt in claims:
                     children.append(launch(store, ident, attempt))
             if once or not active:

@@ -36,7 +36,13 @@ def execute(host, task_id, workspace, folder, spec, poll, reconnect=False):
             timeout=300,
         )
         subprocess.run(
-            [*sync, str(folder / "job.json"), str(Path(__file__).with_name("remote.py")), f"{host}:{base}/"],
+            [
+                *sync,
+                str(folder / "job.json"),
+                str(Path(__file__).with_name("remote.py")),
+                *([str(folder / "resume.bin")] if spec.get("resume") else []),
+                f"{host}:{base}/",
+            ],
             check=True,
             timeout=45,
         )

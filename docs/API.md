@@ -24,13 +24,15 @@ curl -fsS -H "Authorization: Bearer $LT_TOKEN" "$LT_API"
 
 | 方法及路径 | 输入或返回 |
 |---|---|
-| GET 空路径 | `{missions, providers, targets, leases, nodes}`。项目任务、许可后端、执行目标与命令及评测名称、跨项目设备占用、实验树节点 |
+| GET 空路径 | `{missions, providers, handoff_edits, targets, leases, nodes}`。项目任务、许可后端、自动交接编辑任务的开关、执行目标与命令及评测名称、跨项目设备占用、实验树节点 |
 | POST /missions | 请求见下文，成功 201 返回 `{"id":"mission-…"}`。可显式传 `?background=true` 启动本项目调度器 |
+| POST /budget/preview | 只读预算预览，输入和限制见第 5 节 |
+| GET /missions/{mid}/insights | 机制覆盖、来源归因、待验证想法与可纠正的偏好 |
 | GET /missions/{mid} | 单次探索快照，结构见第 4 节 |
 | POST /missions/{mid}/actions | 一次一条动作。成功 200 返回 `{"id":"…"}`。可传 `Idempotency-Key` 防止重发 |
 | GET /missions/{mid}/report | 可选 `node`、`since`、`until`，返回 `{"markdown":"…"}` |
 | GET /tasks/{ident}/context | `{prompt, sent, revision}`。排队任务为预览，执行后保留实际组装的提示。计算作业的 prompt 为空 |
-| GET /memory | 项目与显式全局的有效知识条目。旧版本在各自任务的事件中 |
+| GET /memory | 支持按 q 和 node 检索，返回匹配度较高的前 12 项。不传参数时返回项目与显式全局的有效知识条目。旧版本在各自任务的事件中 |
 | GET /artifacts/{ident} | 文件字节流。检查版本后以附件返回。使用事件中的 name 选择受控预览器 |
 | GET /events?after=0 | 认证 SSE。只传变更通知，按事件序号增量恢复 |
 
@@ -60,11 +62,11 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 }
 ```
 
-`manual` 仅记录，`assisted` 由人或外部 Agent 派发，`autonomous` 由 Lead 继续规划。providers 只能在操作员预授权集合中选择，第一项是默认后端。可选 `gpu_hours` 与 `cost_usd`。CLI 无法保证单次调用的金额上限，所以配置严格费用上限并启用模型会被拒绝。预算调整使用完整 limits 对象。自然语言偏好不能直接授予权限。
+`manual` 仅记录，`assisted` 由人或外部 Agent 派发，`autonomous` 由 Lead 继续规划。providers 只能在操作员预授权集合中选择，第一项是默认后端。可选 `gpu_hours` 与 `cost_usd`。CLI 无法保证单次调用的金额上限，所以配置严格费用上限并启用模型会被拒绝。预算调整接受局部 limits 对象，未传字段保留。自然语言偏好不能直接授予权限。
 
 ## 3　动作与对象
 
-完整可选字段、默认值和枚举见 [commands.json](commands.json) 的 start、actions 和 policy 三节。每行是单独请求的示意，替换占位 ID。模型不能借动作提高权限。
+完整可选字段、默认值和枚举见 [commands.json](commands.json) 的 start、budget_preview、actions 和 policy 四节。每行是单独请求的示意，替换占位 ID。模型不能借动作提高权限。
 
 ```jsonl
 {"op":"idea","text":"用三角支撑","mechanism":"受力路径","probe":"小型悬臂实验"}
@@ -117,3 +119,41 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 ```
 
 403 表示项目未授权或 token 不匹配。422 表示请求形状错误。409 表示当前状态不支持、引用缺失、版本变更或超出许可，读取 detail。前端应保留输入并显示具体原因。不要把服务端日志、模型原始输出或令牌复制到错误上报。
+
+## 5　预算、独立采样与模型交接
+
+**预算预览**。调用 `POST /budget/preview`，请求体示例如下。可选的 `mission` 传已有任务 ID，此时仅调整提及的字段。预览不会写入或调度。
+
+```json
+{"text":"跑 8 小时，最多 2 张 A100，并发 4 个 Agent，单次 20 分钟，12 次实验，16 GPU-hours"}
+```
+
+返回 `limits` 全量值、`changes` 提取出的字段、`deadline` 时间戳、`strict_cost`、未匹配文本 `unparsed` 和问题列表 `warnings`。展示完整有效预算和未匹配内容。解析相对日期采用控制机本地时间。存在冲突、模糊范围或条件式限制时，写入会被拒绝。时长为自任务创建起的总量，“追加两小时”在已有时长上加两小时。定性偏好写入 strategy。
+
+创建时可提供 `budget_text`，其中识别到的值覆盖 limits 的对应字段。已有任务可提交下列任一种动作，每行单独发。调高或调低额度仍受操作员许可、已分配任务和资源占用约束。严格费用限制与启用模型 CLI 不兼容。
+
+```jsonl
+{"op":"change","reason":"延长观察","budget_text":"追加两小时，并发 3 个 Agent"}
+{"op":"change","reason":"保留现有运行预算","limits":{"parallel":2}}
+```
+
+**独立采样**。下面的动作向已有 actions 端点提交。要求相应 Provider 已获授权。count 取 1 至 64，默认 3。按顺序轮换所选后端和可选视角。默认 fresh，不允许继承输入。预算不足或参数不合规时整批不入队。响应 id 指向 sample 事件，body.members 列出 task 和 perspective。每个任务独立返回，可先查看先完成的结果。
+
+```json
+{"op":"sample","instruction":"提出一个能够用小样本验证的不同机制","count":3,"providers":["codex","claude","agy"],"perspectives":["减少标注依赖","换一个基本假设","只使用 CPU"]}
+```
+
+**来源和效果**。读取 `GET /missions/{mid}/insights` 或 `labtree insights MID`。
+
+- strategies 按 strategy、provider、model、context、perspective 分组。counts 提供 tasks、ideas、mechanisms、nodes、runs、scored、kept、rejected、frontier_scores 的数量。refs 用相同的键给出原始 ID 或机制名。未显式选模型时 model 可为空。
+- mechanisms 将统一大小写、空白和字符宽度的标签映射到候选 ID。机制由人或 Agent 判断。组合方案经 sources、replaces、parent、contributions、idea 回溯，单组内去重。不同组的结果可能重叠。对比只表明关联。unexplored 列出尚未分叉或试跑的开放想法。
+- preferences 是同项目中明确选择的候选。至少两次胜出且占有效比较过半才展示，保留 evidence、scope 和 provisional。一次性偏好、跳过、两者都行或都不行不计入。纠正使用 `{"op":"feedback","kind":"correction","targets":["feedback-ID"],"text":"这次选择作废"}`。依赖该反馈的临时偏好退出后续检索，原始记录保留。
+- `GET /memory?q=小样本&node=branch-a` 以相关度、分支和时间排序。fresh 保持独立，不注入偏好或历史想法。
+
+**模型交接**。以下动作返回新任务 ID。原任务必须属于同一次探索，且已确认退出。原生会话不跨模型传递。已有编辑必须具备有效版本。若探索因错误暂停，提交后还需 resume。换 Lead 时不能另有活动 Lead。
+
+```json
+{"op":"handoff","task":"agent-ID","provider":"agy","instruction":"检查现有改动，接着补齐验证"}
+```
+
+状态事件还包括 provider_blocked、fallback、handoff、lost、reconnected、recovery 和 cancel_request。handoff 和 recovery 的 previous 与 task 关联旧任务及后续任务。原任务 interrupted 时显示续跑去向。失联保持 unknown，等待 worker 观察原作业或人工核查。设备授权、自动交接编辑和断点协议只能由本地操作员配置。

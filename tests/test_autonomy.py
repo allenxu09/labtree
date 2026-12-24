@@ -222,7 +222,7 @@ class AutonomyTest(unittest.TestCase):
         self.send("control", action="reconcile", task=b, note="Confirmed absent in local fixture")
         self.assertFalse(resources.resources())
 
-    def test_remote_reconnect_recovers_outputs_without_relaunch(self):
+    def mock_remote(self):
         # Exercise the real supervisor in a separate directory. The ssh and rsync
         # replacements below have no network transport and cannot reach a cluster.
         host = self.root / "host"
@@ -269,6 +269,10 @@ for name in sys.argv[4:-1]:
         )
         ssh.chmod(0o700)
         rsync.chmod(0o700)
+        return host
+
+    def test_remote_reconnect_recovers_outputs_without_relaunch(self):
+        host = self.mock_remote()
         script = "import pathlib,os;pathlib.Path(os.environ['LABTREE_OUTPUT'],'remote.txt').write_text('ok')"
         policy = Access(
             primary="pool",
@@ -284,6 +288,41 @@ for name in sys.argv[4:-1]:
         self.assertEqual(self.state()["tasks"][0]["state"], "done", self.state())
         self.assertEqual((evidence.output_dir(self.store, ident) / "remote.txt").read_text(), "ok")
         self.assertEqual(len(list(host.rglob("claimed"))), 1)
+
+    def test_remote_checkpoint_resumes_with_original_inputs(self):
+        host = self.mock_remote()
+        script = r"""
+import os, pathlib
+if 'LABTREE_RESUME_FROM' in os.environ:
+    data=pathlib.Path(os.environ['LABTREE_RESUME_FROM']).read_text()
+    pathlib.Path(os.environ['LABTREE_OUTPUT'],'remote.txt').write_text(data+'-continued')
+else:
+    pathlib.Path(os.environ['LABTREE_CHECKPOINT']).write_text('7')
+    raise SystemExit(75)
+"""
+        target = Target(
+            host="test-host", commands={"probe": [sys.executable, "-c", script]}, recovery={"probe": {}}
+        )
+        authorize(self.store, Access(primary="remote", targets={"remote": target}))
+        self.start()
+        idea = self.send("idea", text="continue")
+        ident = self.send("dispatch", kind="run", idea=idea, instruction="remote", command="probe")
+        for index in range(2):
+            self.advance()
+            interrupted = self.state()["tasks"][-1]
+            self.assertEqual(interrupted["state"], "unknown")
+            with database(self.store) as db:
+                self.assertEqual(scheduler.due_reconnections(self.store, db, self.mid, time.time()), [])
+                ready = scheduler.due_reconnections(self.store, db, self.mid, time.time() + 20)
+                self.assertEqual(ready, [interrupted["id"]])
+            self.assertEqual(scheduler.reconnect(self.store, ready[0]).wait(timeout=15), 0)
+        first, second = self.state()["tasks"]
+        self.assertEqual(first["id"], ident)
+        self.assertEqual([first["state"], second["state"]], ["interrupted", "done"])
+        self.assertEqual(
+            (evidence.output_dir(self.store, second["id"]) / "remote.txt").read_text(), "7-continued"
+        )
+        self.assertEqual(len(list(host.rglob("claimed"))), 2)
 
     def test_lead_orders_isolated_edit_then_real_run_and_human_review(self):
         path = self.bin / "codex"
@@ -310,6 +349,235 @@ for name in sys.argv[4:-1]:
         self.advance()
         self.advance()
         self.assertEqual(self.state()["mission"]["state"], "completed")
+
+    def test_natural_budget_preview_and_partial_edits(self):
+        from datetime import datetime
+
+        from labtree.autonomy import budget
+
+        now = datetime(2026, 12, 24, 20, 0).timestamp()  # noqa: DTZ001 - local controller clock
+        phrase = "今晚跑到明早八点，最多用两张 A100，4 个 Agent，单次 20 分钟，12 次实验，16 GPU-hours"
+        result = budget.preview(phrase, now=now)
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(
+            result["changes"],
+            {"seconds": 43200, "gpus": 2, "parallel": 4, "task_seconds": 1200, "runs": 12, "gpu_hours": 16},
+        )
+        self.start(budget_text="4 hours, 3 agents, 6 runs, 8 gpu-hours, no extra cost")
+        self.send("change", budget_text="再跑两小时", reason="extend")
+        self.send("change", limits={"parallel": 1}, reason="reduce")
+        old = self.state()["mission"]["spec"]["limits"]
+        self.assertEqual(
+            (old["cost_usd"], old["parallel"], old["runs"], old["seconds"], old["gpu_hours"]),
+            (0, 1, 6, 21600, 8),
+        )
+        with self.assertRaises(ValueError):
+            self.send("change", budget_text="2小时，3小时", reason="ambiguous")
+        self.assertEqual(old, self.state()["mission"]["spec"]["limits"])
+        client = TestClient(isolated_app(self.store))
+        client.headers["Authorization"] = "Bearer " + (operator(self.store) / "token").read_text()
+        response = client.post("/api/autonomy/budget/preview", json={"text": "10 turns", "mission": self.mid})
+        self.assertEqual(response.json()["changes"], {"turns": 10})
+        self.assertEqual(old, self.state()["mission"]["spec"]["limits"])
+
+    def test_local_resume_keeps_dependency_and_consumes_another_run(self):
+        program = r"""
+import os
+from pathlib import Path
+if 'LABTREE_RESUME_FROM' not in os.environ:
+    Path(os.environ['LABTREE_CHECKPOINT']).write_text('step 7')
+    raise SystemExit(75)
+assert Path(os.environ['LABTREE_RESUME_FROM']).read_text()=='step 7'
+Path(os.environ['LABTREE_OUTPUT'],'result').write_text('step 8')
+"""
+        t = Target(
+            commands={"train": [sys.executable, "-c", program], "check": [sys.executable, "-c", "pass"]},
+            recovery={"train": {"retries": 1}},
+        )
+        authorize(self.store, Access(targets={"local": t}))
+        self.start(limits=Budget(runs=3))
+        self.send("fork", node="a", title="model")
+        ident = self.send("dispatch", kind="run", node="a", instruction="run", command="train")
+        after = self.send(
+            "dispatch", kind="run", node="a", instruction="check", command="check", after=[ident]
+        )
+        self.advance()
+        first, second, resume = self.state()["tasks"]
+        self.assertEqual(
+            (first["state"], second["state"], resume["origin"]), ("interrupted", "queued", ident)
+        )
+        self.assertEqual(self.advance()[0][0], resume["id"])
+        self.assertEqual((evidence.output_dir(self.store, resume["id"]) / "result").read_text(), "step 8")
+        self.assertEqual(self.advance()[0][0], after)
+        self.assertEqual(self.state()["tasks"][1]["state"], "done")
+        with self.assertRaises(ValueError):
+            self.send("dispatch", kind="run", node="a", instruction="excess", command="train")
+
+    def test_bad_checkpoint_and_budget_never_start_from_zero(self):
+        code = "import os,pathlib;pathlib.Path(os.environ['LABTREE_CHECKPOINT']).write_text('x');exit(75)"
+        target = Target(commands={"train": [sys.executable, "-c", code]}, recovery={"train": {}})
+        authorize(self.store, Access(targets={"local": target}))
+        self.start(limits=Budget(runs=3))
+        idea = self.send("idea", text="resumable")
+        first = self.send("dispatch", kind="run", idea=idea, instruction="probe", command="train")
+        self.advance()
+        (evidence.output_dir(self.store, first) / "checkpoint.bin").write_text("altered")
+        self.advance()
+        tasks = self.state()["tasks"]
+        self.assertEqual(len(tasks), 2)
+        self.assertIn("Checkpoint changed", tasks[-1]["summary"])
+        self.send("dispatch", kind="run", idea=idea, instruction="last", command="train")
+        self.advance()
+        self.assertIn("budget exhausted", self.state()["tasks"][-1]["summary"])
+
+    def test_structured_failure_cooldown_and_preserving_an_edit(self):
+        codex = self.bin / "codex"
+        codex.write_text(
+            "#!"
+            + sys.executable
+            + "\n"
+            + r"""
+import sys, pathlib
+if 'workspace-write' in sys.argv:
+    pathlib.Path('progress').write_text("partial")
+print('{"type":"turn.failed","error":{"message":"rate_limit"}}')
+"""
+        )
+        agy = self.bin / "agy"
+        agy.write_text(
+            "#!"
+            + sys.executable
+            + "\n"
+            + r"""
+import sys, pathlib
+if "accept-edits" in sys.argv:
+    assert pathlib.Path("progress").read_text()=="partial"
+    assert "handoff" in sys.argv[-1]
+    pathlib.Path("progress").write_text("completed")
+print('{"event":"result","result":{"status":"OK","response":"ok"}}')
+"""
+        )
+        for p in (codex, agy):
+            p.chmod(0o700)
+        providers = ["codex", "agy"]
+        authorize(self.store, Access(providers=providers))
+        self.start(providers=providers)
+        self.send("fork", node="a", title="candidate")
+        failed = self.send("dispatch", kind="agent", instruction="edit", edit=True, node="a")
+        self.send("dispatch", kind="agent", instruction="read")
+        self.advance()
+        self.assertEqual(
+            [(t["provider"], t["state"]) for t in self.state()["tasks"]],
+            [("codex", "failed"), ("agy", "done")],
+        )
+        new = self.send("handoff", task=failed, provider="agy", instruction="finish")
+        self.send("dispatch", kind="agent", instruction="read")
+        self.advance()
+        with database(self.store) as db:
+            old, _, continued, last = tasks(db, self.mid, private=True)
+            self.assertEqual((continued["id"], continued["state"], last["provider"]), (new, "done", "agy"))
+            self.assertEqual((Path(old["workspace"]) / "progress").read_text(), "partial")
+            self.assertEqual((Path(continued["workspace"]) / "progress").read_text(), "completed")
+
+    def test_opted_in_transfer_redirects_dependent_work(self):
+        for name in ("codex", "claude"):
+            tool = self.bin / name
+            tool.write_text(
+                "#!"
+                + sys.executable
+                + "\n"
+                + r"""
+import sys, pathlib
+if pathlib.Path(sys.argv[0]).name=="codex":
+    pathlib.Path("draft").write_text("v1")
+    print("HTTP 503",file=sys.stderr)
+    sys.exit(1)
+assert pathlib.Path("draft").read_text()=="v1"
+pathlib.Path("draft").write_text("v2")
+print('{"type":"result","result":"ok"}')
+"""
+            )
+            tool.chmod(0o700)
+        providers = ["codex", "claude"]
+        check = "from pathlib import Path; assert Path('draft').read_text()=='v2'"
+        policy = Access(
+            providers=providers,
+            handoff_edits=True,
+            targets={"local": Target(commands={"check": [sys.executable, "-c", check]})},
+        )
+        authorize(self.store, policy)
+        self.start(providers=providers)
+        self.send("fork", node="transfer", title="test")
+        first = self.send("dispatch", kind="agent", node="transfer", edit=True, instruction="prepare")
+        self.send(
+            "dispatch", kind="run", node="transfer", command="check", instruction="use v2", after=[first]
+        )
+        self.advance()
+        self.advance()
+        self.advance()
+        view = self.state()
+        self.assertEqual([job["state"] for job in view["tasks"]], ["interrupted", "done", "done"], view)
+        self.assertEqual(view["tasks"][-1]["provider"], "claude")
+
+    def test_recall_preserves_relevant_memory_and_drops_corrected_preferences(self):
+        from labtree.autonomy import agents
+
+        authorize(self.store, Access(providers=["codex"]))
+        self.start(providers=["codex"])
+        self.send("memory", kind="fact", text="小样本训练需要复验")
+        for i in range(16):
+            self.send("memory", kind="experience", text=f"Other topic {i}")
+        source = self.send("dispatch", kind="agent", instruction="小样本训练")
+        vote = self.send("feedback", kind="choice", targets=["a", "b"], winner="a", scope="project")
+        with database(self.store) as db:
+            cmd = parse_command.validate_python(
+                {"op": "memory", "kind": "preference", "text": "Prefer version A", "evidence": [vote]}
+            )
+            service.apply(self.store, db, self.mid, cmd, source)
+            data = list(agents.memories(self.store, db))
+            self.assertTrue(data[-1]["provisional"])
+            task = db.execute("SELECT * FROM tasks WHERE id=?", (source,)).fetchone()
+            self.assertIn("小样本训练需要复验", agents.prompt(self.store, db, task))
+        self.send("feedback", kind="correction", targets=[vote], text="retract")
+        with database(self.store) as db:
+            self.assertFalse(any(e["kind"] == "preference" for e in agents.memories(self.store, db)))
+
+    def test_sample_attribution_and_feedback_correction(self):
+        for name in ("claude", "agy"):
+            path = self.bin / name
+            path.write_text("#!" + sys.executable + "\n" + FIXTURE)
+            path.chmod(0o700)
+        providers = ["claude", "agy"]
+        authorize(
+            self.store,
+            Access(
+                providers=providers,
+                targets={"local": Target(commands={"probe": [sys.executable, "-c", "pass"]})},
+            ),
+        )
+        self.start(providers=providers, limits=Budget(turns=2))
+        with self.assertRaises(ValueError):
+            self.send("sample", count=3, instruction="fail as a unit")
+        self.assertFalse(self.state()["tasks"])
+        self.send("sample", count=2, instruction="try", perspectives=["speed", "size"])
+        self.advance()
+        left, right = self.state()["ideas"]
+        self.send("fork", node="a", title="left", idea=left["id"])
+        self.send("fork", node="b", title="right", idea=right["id"])
+        self.send("fork", node="ab", title="merged", parent="a", contributions={"b": "structure"})
+        run = self.send("dispatch", kind="run", command="probe", node="ab", instruction="check")
+        self.advance()
+        for _ in range(2):
+            vote = self.send("feedback", kind="choice", targets=["a", "b"], winner="a", scope="project")
+        client = TestClient(isolated_app(self.store))
+        client.headers["Authorization"] = "Bearer " + (operator(self.store) / "token").read_text()
+        url = f"/api/autonomy/missions/{self.mid}/insights"
+        result = client.get(url).json()
+        self.assertEqual({row["perspective"] for row in result["strategies"]}, {"speed", "size"})
+        self.assertTrue(all(row["refs"]["runs"] == [run] for row in result["strategies"]))
+        self.assertEqual(result["preferences"][0]["candidate"], "a")
+        self.send("feedback", kind="correction", targets=[vote], text="ignore my second selection")
+        self.assertFalse(client.get(url).json()["preferences"])
 
     def test_managed_loop_and_fresh_sampling(self):
         # Real process boundaries and synthetic provider envelopes, no paid calls.

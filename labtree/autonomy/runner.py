@@ -15,10 +15,10 @@ from pathlib import Path
 
 from labtree.store import LabTreeStore
 
-from . import agents, resources, ssh, workspace
-from .evidence import attach, evaluator_version, output_dir, score
-from .schema import Artifact, Dispatch, Score, parse_command
-from .service import apply, pending_blockers, scoped
+from . import agents, checkpoints, resources, ssh, workspace
+from .evidence import attach, digest, evaluator_version, output_dir, score
+from .schema import Artifact, Dispatch, Handoff, Score, parse_command
+from .service import apply, handoff, pending_blockers, queue, scoped
 from .storage import access_for, database, encode, find, mission, record, set_state
 
 
@@ -65,7 +65,7 @@ def handle_turn(store, db, job, answer):
         try:
             cmd = parse_command.validate_python(raw)
             apply(store, db, mid, cmd, ident, f"{ident}-{i}")
-            if cmd.op in ("idea", "dispatch", "fork", "decision", "verdict", "reply", "score"):
+            if cmd.op in ("idea", "dispatch", "sample", "fork", "decision", "verdict", "reply", "score"):
                 progress = True
         except (ValueError, KeyError, TypeError) as exc:
             rejected = True
@@ -120,6 +120,29 @@ def execute(store, ident, attempt, reconnect=False):
             finish(store, task, None, f"{type(exc).__name__}: {detail}"[:1000], unknown=uncertain)
 
 
+def recover_edit(store, db, job):
+    access = access_for(store)
+    if not access.handoff_edits:
+        return None
+    _, spec = mission(db, job["mission"])
+    # Never cycle providers or replay a native session. The new task receives
+    # the last saved checkout, the assignment and the public handoff only.
+    attempted = set()
+    old = job
+    while True:
+        attempted.add(old["provider"])
+        if not (old["origin"] or "").startswith("agent-"):
+            break
+        old = find(db, "tasks", old["origin"])
+    for provider in spec.providers:
+        if provider in attempted or provider not in access.providers or not shutil.which(provider):
+            continue
+        assignment = Dispatch.model_validate_json(job["request"]).instruction
+        cmd = Handoff(task=job["id"], provider=provider, instruction=assignment)
+        return handoff(store, db, job["mission"], cmd, automatic=True)
+    return None
+
+
 def finish(
     store,
     task,
@@ -133,6 +156,8 @@ def finish(
     final=None,
     scores=None,
     files=None,
+    checkpoint=None,
+    transfer_edit=False,
 ):
     ident, mid = task["id"], task["mission"]
     with database(store) as db:
@@ -148,6 +173,18 @@ def finish(
                 else ("done" if code == 0 else "failed")
             )
         )
+        recovered = None
+        if checkpoint and state == "failed":
+            try:
+                recovered = checkpoints.schedule(
+                    store, db, row, Dispatch.model_validate_json(row["request"]), checkpoint, queue
+                )
+            except ValueError as exc:
+                summary += f". Recovery withheld: {exc}"
+            if recovered:
+                state = "interrupted"
+                summary = f"Checkpoint saved. Continuing as {recovered}"
+                final = row["revision"]
         db.execute(
             "UPDATE tasks SET state=?,ended=?,summary=?,session=?,usage=?,final_revision=?,exit_code=? "
             "WHERE id=?",
@@ -162,6 +199,15 @@ def finish(
                 ident,
             ),
         )
+        if state == "failed" and transfer_edit and final:
+            try:
+                recovered = recover_edit(store, db, row)
+            except ValueError as exc:
+                summary += f" Handoff withheld: {exc}"
+            if recovered:
+                state = "interrupted"
+                summary += f" Handoff to {recovered}."
+            db.execute("UPDATE tasks SET state=?,summary=? WHERE id=?", (state, summary, ident))
         m, _ = mission(db, mid)
         if state == "done":
             for file in files or []:
@@ -181,6 +227,7 @@ def finish(
             set_state(db, mid, "paused", "Lead failed. Check its run log before resuming.")
         elif (
             task["kind"] != "lead"
+            and not recovered
             and m["state"] == "waiting"
             and not any(not q["node"] for q in pending_blockers(db, mid))
         ):
@@ -204,13 +251,19 @@ def work(store, task, folder, reconnect):
             if current["state"] == "stopping":
                 return "stop"
             m, spec = mission(db, mid)
-            if time.time() >= min(task["deadline"], m["created"] + spec.limits.seconds):
+            if m["state"] == "stopping":
+                return "stop"
+            if time.time() >= min(
+                task["deadline"],
+                m["created"] + spec.limits.seconds,
+                task["started"] + spec.limits.task_seconds,
+            ):
                 return "timeout"
         return ""
 
     with database(store, write=False) as db:
         _, spec = mission(db, mid)
-        base = workspace.predecessor(db, task)
+        base = checkpoints.source(db, task) or workspace.predecessor(db, task)
         text = agents.prompt(store, db, task) if task["kind"] != "run" else None
     if reconnect:
         cwd, revision = Path(task["workspace"]), task["revision"]
@@ -221,6 +274,8 @@ def work(store, task, folder, reconnect):
             "UPDATE tasks SET workspace=?,revision=?,context=? WHERE id=?", (str(cwd), revision, text, ident)
         )
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", LABTREE_OUTPUT=str(out))
+    for name in ("LABTREE_RESUME_FROM", "LABTREE_CHECKPOINT"):
+        env.pop(name, None)
     if poll() and not reconnect:
         finish(store, task, -1, "Stopped before execution")
         return
@@ -230,7 +285,7 @@ def work(store, task, folder, reconnect):
             raise ValueError("Provider no longer authorized")
         session = base["session"] if req.resume else None
         prompt_id = hashlib.sha256(text.encode()).hexdigest()
-        # Only retry a clear quota refusal from a read-only, fresh process.
+        # Restrict automatic cross-provider retries to confirmed read-only refusals.
         # Never replay edits or transfer a native conversation to another runtime.
         alternatives = [
             p
@@ -248,22 +303,35 @@ def work(store, task, folder, reconnect):
                     {"task": ident, "provider": provider, "model": model, "prompt_sha256": prompt_id},
                 )
             code, reason = process(argv, cwd, folder, env, poll, "" if provider == "agy" else text)
-            if not reason and code == 0:
+            failure = agents.failure_reason(folder, code)
+            if not reason and code == 0 and not failure:
                 break
-            error = (folder / "stderr").read_text(errors="replace").lower()[-4000:]
-            quota = any(
-                hint in error
-                for hint in (
-                    "rate limit",
-                    "rate_limit",
-                    "quota exceeded",
-                    "usage limit",
-                    "resource_exhausted",
-                    "http 429",
+            retryable = failure in ("quota", "authentication", "unavailable")
+            if retryable and not reason:
+                with database(store) as db:
+                    record(
+                        db,
+                        mid,
+                        "provider_blocked",
+                        {
+                            "task": ident,
+                            "provider": provider,
+                            "reason": failure,
+                            "until": time.time() + (60 if failure == "unavailable" else 300),
+                        },
+                    )
+            if reason or not alternatives or not retryable or poll():
+                final = workspace.snapshot(cwd, folder, created=True) if req.edit else revision
+                finish(
+                    store,
+                    task,
+                    code or -1,
+                    reason or f"{provider}: {failure or 'exit'} ({code}). See run log.",
+                    final=final,
+                    transfer_edit=bool(
+                        retryable and req.edit and not req.resume and not reason and not poll()
+                    ),
                 )
-            )
-            if reason or not alternatives or not quota or poll():
-                finish(store, task, code or -1, reason or f"{provider} exited with {code}. See stderr")
                 return
             previous, provider = provider, alternatives.pop(0)
             for log in ("stdout", "stderr"):
@@ -279,7 +347,7 @@ def work(store, task, folder, reconnect):
                     db,
                     mid,
                     "fallback",
-                    {"task": ident, "from": previous, "to": provider, "reason": "provider quota"},
+                    {"task": ident, "from": previous, "to": provider, "reason": failure},
                 )
         answer, session, usage = agents.read_answer(folder / "stdout")
         final = workspace.snapshot(cwd, folder, created=True) if req.edit else revision
@@ -304,7 +372,16 @@ def work(store, task, folder, reconnect):
         "datasets": target.datasets,
         "timeout": max(1, int(task["deadline"] - time.time())),
     }
+    recovery = target.recovery.get(req.command)
+    if recovery:
+        if not reconnect:
+            (folder / "recovery-config").write_text(checkpoints.signature(target, req.command))
+        env["LABTREE_CHECKPOINT"] = str(out / checkpoints.NAME)
+        job["checkpoint"] = checkpoints.NAME
     with database(store, write=False) as db:
+        if not reconnect and checkpoints.prepare(store, db, task, folder, target, req):
+            env["LABTREE_RESUME_FROM"] = str(folder / "resume.bin")
+            job["resume"] = True
         protocol = scoped(db, mid, req.protocol, "protocol") if req.protocol else None
     if protocol and protocol["evaluator"]:
         evaluator = target.evaluators[protocol["evaluator"]]
@@ -323,6 +400,17 @@ def work(store, task, folder, reconnect):
             CUDA_VISIBLE_DEVICES=",".join(devices),
         )
         code, reason = process(job["argv"], cwd, folder, env, poll)
+    if recovery and code == recovery.exit_code and not reason:
+        if (folder / "recovery-config").read_text() != checkpoints.signature(target, req.command):
+            raise ValueError("Recovery settings changed. Inspect the original job.")
+        path = checkpoints.checkpoint(store, ident)
+        metadata = {
+            "sha256": digest(path),
+            "config": checkpoints.signature(target, req.command),
+            "retries": recovery.retries,
+        }
+        finish(store, task, code, "Interrupted with checkpoint", checkpoint=metadata)
+        return
     if code or reason:
         finish(store, task, code or -1, reason or f"Job exited with {code}. Check run logs.")
         return
@@ -352,6 +440,8 @@ def work(store, task, folder, reconnect):
         scores = (Score(run=ident, protocol=req.protocol, values=values),)
     files = []
     for p in out.rglob("*"):
+        if recovery and p == out / checkpoints.NAME:
+            continue
         if p.is_file() and not p.is_symlink() and p.stat().st_size <= 128 * 1024**2:
             files.append(str(p.relative_to(out)))
     summary = ("Measured " + encode(scores[0].values) if scores else "Completed") + f", {len(files)} outputs"

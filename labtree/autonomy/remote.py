@@ -20,6 +20,12 @@ def supervise(directory):
         LABTREE_DATASETS=json.dumps(spec["datasets"]),
         CUDA_VISIBLE_DEVICES=",".join(spec["devices"]),
     )
+    for name in ("LABTREE_CHECKPOINT", "LABTREE_RESUME_FROM"):
+        env.pop(name, None)
+    if spec.get("checkpoint"):
+        env["LABTREE_CHECKPOINT"] = str(output / spec["checkpoint"])
+    if spec.get("resume"):
+        env["LABTREE_RESUME_FROM"] = str(directory / "resume.bin")
     limit = time.monotonic() + spec["timeout"]
     code, reason = -1, ""
     with (directory / "stdout").open("wb") as out, (directory / "stderr").open("wb") as err:

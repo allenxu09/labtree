@@ -10,8 +10,8 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import agents, evidence, resources, scheduler, service
-from .schema import Command, Start
+from . import agents, evidence, insights, resources, scheduler, service
+from .schema import BudgetPreview, Command, Start
 from .storage import access_for, database, encode, find, operator, rows
 
 
@@ -42,10 +42,12 @@ def router(current):
         return {
             "missions": list(rows(db.execute("SELECT * FROM missions ORDER BY created DESC"))),
             "providers": access_for(store).providers,
+            "handoff_edits": access_for(store).handoff_edits,
             "leases": resources.resources(),
             "targets": {
                 k: {
                     "commands": list(t.commands),
+                    "recovery": {k: v.model_dump() for k,v in t.recovery.items()},
                     "evaluators": list(t.evaluators),
                     "devices": t.devices,
                     "remote": bool(t.host),
@@ -54,6 +56,10 @@ def router(current):
             },
             "nodes": [n.model_dump() for n in store.load_nodes()],
         }
+
+    @api.post("/budget/preview")
+    def preview(spec: BudgetPreview, db=read):
+        return service.proposed_budget(db, spec.text, spec.mission)
 
     @api.post("/missions", status_code=201)
     def create(spec: Start, background: bool = False, store=auth):
@@ -84,6 +90,12 @@ def router(current):
         except (ValueError, KeyError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @api.get("/missions/{mid}/insights")
+    def analysis(mid: str, db=read):
+        return insights.strategies(evidence.overview(db, mid)) | {
+            "preferences": insights.choices(db, lead=True)
+        }
+
     @api.get("/missions/{mid}/report")
     def report(
         mid: str, node: str | None = None, since: float = 0, until: float | None = None, store=auth, db=read
@@ -100,8 +112,9 @@ def router(current):
         }
 
     @api.get("/memory")
-    def memory(store=auth):
-        return list(agents.memories(store))
+    def memory(q: str | None = None, node: str | None = None, store=auth, db=read):
+        entries = list(agents.memories(store, db))
+        return entries if q is None and node is None else insights.recall(entries, q or "", node)
 
     @api.get("/artifacts/{ident}")
     def download(ident: str, store=auth, db=read):
