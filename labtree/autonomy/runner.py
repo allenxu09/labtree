@@ -11,13 +11,14 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from labtree.store import LabTreeStore
 
-from . import agents, checkpoints, resources, ssh, workspace
+from . import agents, checkpoints, continuity, resources, ssh, workspace
 from .evidence import attach, digest, evaluator_version, output_dir, score
 from .schema import Artifact, Dispatch, Handoff, Score, parse_command
 from .service import apply, handoff, lead_request, pending_blockers, queue, scoped
@@ -281,9 +282,212 @@ def finish(
             and m["state"] == "waiting"
             and not any(not q["node"] for q in pending_blockers(db, mid))
         ):
-            set_state(db, mid, "active", "Evidence available")
+            sibling = db.execute(
+                "SELECT 1 FROM tasks WHERE mission=? AND origin=? AND kind!='lead' "
+                "AND state IN ('queued','starting','running') LIMIT 1",
+                (mid, task["origin"]),
+            ).fetchone()
+            if sibling and (task["origin"] or "").startswith("lead-") and state == "done":
+                # Give a fast batch a single wake-up. Never extend an earlier deadline.
+                wake = time.time() + 2
+                db.execute("UPDATE missions SET wake=min(coalesce(wake,?),?) WHERE id=?", (wake, wake, mid))
+            else:
+                set_state(db, mid, "active", "Evidence available")
     if not unknown:
         resources.release(ident)
+
+
+def agent_work(store, task, folder, req, base, question, spec, poll):
+    ident, mid = task["id"], task["mission"]
+    provider = task["provider"]
+    tool_free = question and question["intent"] != "execute"
+    invocation = req.model_copy(update={"context": "fresh"}) if tool_free else req
+    follow_up = bool(question and question.get("after_completion"))
+    alternatives = [
+        p
+        for p in dict.fromkeys(spec.providers)
+        if p != provider
+        and p in access_for(store).providers
+        and shutil.which(p)
+        and not (req.resume or req.edit or follow_up)
+    ]
+    env = dict(
+        os.environ, CUDA_VISIBLE_DEVICES="", LABTREE_OUTPUT=str(folder / "output")
+    )
+    for name in ("LABTREE_RESUME_FROM", "LABTREE_CHECKPOINT"):
+        env.pop(name, None)
+    reset = ""
+    prepared_root = None
+    while True:
+        if poll():
+            return finish(store, task, -1, "Stopped before execution")
+        model = (
+            req.model
+            if req.provider == provider and req.model
+            else spec.models.get(provider, "")
+        )
+        effort = (
+            req.effort
+            if req.provider == provider and req.effort
+            else spec.efforts.get(provider, "")
+        )
+        transport = agents.transport(provider, invocation, task["kind"] == "lead")
+        with database(store, write=False) as db:
+            access = access_for(store)
+            _, current = mission(db, mid)
+            if provider not in current.providers or provider not in access.providers:
+                raise ValueError("Provider no longer authorized")
+            plan = continuity.select(
+                db,
+                task,
+                req,
+                question,
+                current,
+                access,
+                provider,
+                model,
+                effort,
+                base,
+                transport,
+            )
+            if reset:
+                plan = replace(
+                    plan,
+                    root=ident,
+                    previous=None,
+                    native_id=None,
+                    after=None,
+                    reason=reset,
+                )
+            if req.resume and not plan.native_id:
+                raise ValueError(
+                    "Requested session is incompatible. Submit a new task to rebuild."
+                )
+            try:
+                text = agents.prompt(store, db, task, plan)
+            except agents.PromptTooLarge:
+                if not plan.native_id or req.resume:
+                    raise
+                plan = replace(
+                    plan,
+                    root=ident,
+                    previous=None,
+                    native_id=None,
+                    after=None,
+                    reason="large_delta",
+                )
+                text = agents.prompt(store, db, task)
+        if plan.root != prepared_root:
+            cwd, revision = workspace.prepare(store, task, base, folder, plan)
+            prepared_root = plan.root
+        argv = agents.argv(
+            provider,
+            invocation,
+            text,
+            model,
+            plan.native_id,
+            effort=effort,
+            transport=transport,
+        )
+        with database(store) as db:
+            db.execute(
+                "UPDATE tasks SET workspace=?,revision=?,context=? WHERE id=?",
+                (str(cwd), revision, text, ident),
+            )
+            record(
+                db,
+                mid,
+                "provider",
+                {
+                    "task": ident,
+                    "provider": provider,
+                    "model": model,
+                    "effort": effort,
+                    "transport": transport,
+                    "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                    "estimated_prompt_tokens": continuity.estimate(text),
+                    **plan.event(),
+                },
+            )
+        code, reason = process(
+            argv, cwd, folder, env, poll, "" if provider == "agy" else text
+        )
+        failure = agents.failure_reason(folder, code)
+        if not reason and code == 0 and not failure:
+            break
+        retryable = failure in ("quota", "authentication", "unavailable")
+        if retryable and not reason:
+            with database(store) as db:
+                record(
+                    db,
+                    mid,
+                    "provider_blocked",
+                    {
+                        "task": ident,
+                        "provider": provider,
+                        "reason": failure,
+                        "until": time.time()
+                        + (60 if failure == "unavailable" else 300),
+                    },
+                )
+        # Only a confirmed missing session before inference may be rebuilt automatically.
+        rebuild = (
+            failure == "session_missing"
+            and plan.native_id
+            and not (req.edit or req.resume or reset)
+        )
+        if reason or not (rebuild or (retryable and alternatives)) or poll():
+            final = (
+                workspace.snapshot(cwd, folder, created=True) if req.edit else revision
+            )
+            return finish(
+                store,
+                task,
+                code or -1,
+                reason or f"{provider}: {failure or 'exit'} ({code}). See run log.",
+                final=final,
+                transfer_edit=bool(
+                    retryable
+                    and req.edit
+                    and not req.resume
+                    and not reason
+                    and not poll()
+                ),
+            )
+        previous = provider
+        if not rebuild:
+            provider = alternatives.pop(0)
+        reset = "session_missing" if rebuild else "fallback"
+        for log in ("stdout", "stderr"):
+            (folder / log).rename(folder / f"{previous}-{reset}-{log}")
+        with database(store) as db:
+            db.execute("UPDATE tasks SET provider=? WHERE id=?", (provider, ident))
+            record(
+                db,
+                mid,
+                "fallback",
+                {"task": ident, "from": previous, "to": provider, "reason": failure},
+            )
+    answer, native, usage = agents.read_answer(folder / "stdout")
+    if plan.native_id and native != plan.native_id:
+        raise ValueError(
+            "Provider did not confirm the requested session; actions were not applied"
+        )
+    final = workspace.snapshot(cwd, folder, created=True) if req.edit else revision
+    if req.edit and plan.lane:
+        saved = workspace.archive_editor(store, cwd, task)
+        with database(store) as db:
+            db.execute("UPDATE tasks SET workspace=? WHERE id=?", (str(saved), ident))
+    finish(
+        store,
+        task,
+        0,
+        str(answer.get("summary", "")),
+        answer=answer,
+        session=native,
+        usage=usage,
+        final=final,
+    )
 
 
 def work(store, task, folder, reconnect):
@@ -307,7 +511,7 @@ def work(store, task, folder, reconnect):
                 return "timeout" if time.time() >= task["deadline"] else ""
             if time.time() >= min(
                 task["deadline"],
-                m["created"] + spec.limits.seconds,
+                m["round_started"] + spec.limits.seconds,
                 task["started"] + spec.limits.task_seconds,
             ):
                 return "timeout"
@@ -317,7 +521,9 @@ def work(store, task, folder, reconnect):
         _, spec = mission(db, mid)
         question = lead_request(db, task)
         base = checkpoints.source(db, task) or workspace.predecessor(db, task)
-        text = agents.prompt(store, db, task) if task["kind"] != "run" else None
+    if task["kind"] != "run":
+        return agent_work(store, task, folder, req, base, question, spec, poll)
+    text = None
     if reconnect:
         cwd, revision = Path(task["workspace"]), task["revision"]
     else:
@@ -332,115 +538,6 @@ def work(store, task, folder, reconnect):
     if poll() and not reconnect:
         finish(store, task, -1, "Stopped before execution")
         return
-    if task["kind"] != "run":
-        provider = task["provider"]
-        if provider not in spec.providers or provider not in access.providers:
-            raise ValueError("Provider no longer authorized")
-        session = base["session"] if req.resume else None
-        prompt_id = hashlib.sha256(text.encode()).hexdigest()
-        # Restrict automatic cross-provider retries to confirmed read-only refusals.
-        # Never replay edits or transfer a native conversation to another runtime.
-        alternatives = [
-            p
-            for p in dict.fromkeys(spec.providers)
-            if p != provider and p in access.providers and shutil.which(p) and not (req.resume or req.edit)
-        ]
-        if question and question.get("after_completion"):
-            alternatives = []
-        while True:
-            model = (
-                req.model
-                if req.provider == provider and req.model
-                else spec.models.get(provider, "")
-            )
-            effort = (
-                req.effort
-                if req.provider == provider and req.effort
-                else spec.efforts.get(provider, "")
-            )
-            tool_free = question and question["intent"] != "execute"
-            invocation = (
-                req.model_copy(update={"context": "fresh"}) if tool_free else req
-            )
-            argv = agents.argv(
-                provider, invocation, text, model, session, effort=effort
-            )
-            with database(store) as db:
-                record(
-                    db,
-                    mid,
-                    "provider",
-                    {
-                        "task": ident,
-                        "provider": provider,
-                        "model": model,
-                        "effort": effort,
-                        "prompt_sha256": prompt_id,
-                    },
-                )
-            code, reason = process(
-                argv, cwd, folder, env, poll, "" if provider == "agy" else text
-            )
-            failure = agents.failure_reason(folder, code)
-            if not reason and code == 0 and not failure:
-                break
-            retryable = failure in ("quota", "authentication", "unavailable")
-            if retryable and not reason:
-                with database(store) as db:
-                    record(
-                        db,
-                        mid,
-                        "provider_blocked",
-                        {
-                            "task": ident,
-                            "provider": provider,
-                            "reason": failure,
-                            "until": time.time() + (60 if failure == "unavailable" else 300),
-                        },
-                    )
-            if reason or not alternatives or not retryable or poll():
-                final = workspace.snapshot(cwd, folder, created=True) if req.edit else revision
-                finish(
-                    store,
-                    task,
-                    code or -1,
-                    reason or f"{provider}: {failure or 'exit'} ({code}). See run log.",
-                    final=final,
-                    transfer_edit=bool(
-                        retryable and req.edit and not req.resume and not reason and not poll()
-                    ),
-                )
-                return
-            previous, provider = provider, alternatives.pop(0)
-            for log in ("stdout", "stderr"):
-                (folder / log).rename(folder / f"{previous}-{log}")
-            with database(store) as db:
-                if (
-                    provider not in mission(db, mid)[1].providers
-                    or provider not in access_for(store).providers
-                ):
-                    raise ValueError("Fallback permission changed")
-                db.execute("UPDATE tasks SET provider=? WHERE id=?", (provider, ident))
-                record(
-                    db,
-                    mid,
-                    "fallback",
-                    {"task": ident, "from": previous, "to": provider, "reason": failure},
-                )
-        answer, session, usage = agents.read_answer(folder / "stdout")
-        final = workspace.snapshot(cwd, folder, created=True) if req.edit else revision
-        finish(
-            store,
-            task,
-            0,
-            str(answer.get("summary", "")),
-            answer=answer,
-            session=session,
-            usage=usage,
-            final=final,
-        )
-        return
-
     target = access.targets[req.target]
     devices = json.loads(task["devices"])
     job = {

@@ -283,6 +283,12 @@ class Control(Model):
     note: str = ""
 
 
+class NextRound(Model):
+    op: Literal["next_round"] = "next_round"
+    instruction: Text
+    limits: Budget
+
+
 class Lead(Model):
     op: Literal["lead"] = "lead"
     after_completion: bool = False
@@ -323,6 +329,7 @@ Command = Annotated[
     | Control
     | Message
     | Lead
+    | NextRound
     | Verdict,
     Field(discriminator="op"),
 ]

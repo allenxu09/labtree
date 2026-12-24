@@ -19,7 +19,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import agents, evidence, insights, resources, scheduler, service
+from . import agents, continuity, evidence, insights, resources, scheduler, service
 from .schema import BudgetPreview, Command, Provider, Start
 from .storage import access_for, database, encode, find, operator, rows
 
@@ -132,12 +132,12 @@ def router(current):
         return service.proposed_budget(db, spec.text, spec.mission)
 
     @api.post("/missions", status_code=201)
-    def create(spec: Start, background: bool = False, store=auth):
+    def create(spec: Start, background: bool = False, discussion: bool = False, store=auth):
         try:
-            if spec.draft and background:
+            if (spec.draft or discussion) and background:
                 raise ValueError("Drafts cannot start a worker")
             with database(store) as db:
-                mid = service.start(store, db, spec)
+                mid = service.start(store, db, spec, discussion=discussion)
             if background and spec.mode != "manual":
                 scheduler.ensure_worker(store)
             return {"id": mid}
@@ -167,6 +167,8 @@ def router(current):
     ):
         try:
             ident = scheduler.submit_action(store, mid, command, idempotency_key)
+            if command.op == "next_round":
+                scheduler.ensure_worker(store)
             return {"id": ident}
         except (ValueError, KeyError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -186,8 +188,10 @@ def router(current):
     @api.get("/tasks/{ident}/context")
     def context(ident: str, store=auth, db=read):
         job = find(db, "tasks", ident)
+        prompt = job["context"] or (agents.prompt(store, db, job) if job["kind"] != "run" else None)
         return {
-            "prompt": job["context"] or (agents.prompt(store, db, job) if job["kind"] != "run" else None),
+            "prompt": prompt,
+            "estimated_prompt_tokens": continuity.estimate(prompt) if prompt else None,
             "sent": bool(job["context"]),
             "revision": job["revision"],
         }

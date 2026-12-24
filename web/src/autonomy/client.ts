@@ -111,8 +111,9 @@ export class AutonomyClient {
   async createMission(
     payload: StartMissionPayload,
     background = false,
+    discussion = false,
   ): Promise<{ id: string }> {
-    const qs = background ? '?background=true' : '';
+    const qs = discussion ? '?discussion=true' : background ? '?background=true' : '';
     const res = await fetch(`${this.baseUrl}/missions${qs}`, {
       method: 'POST',
       headers: buildHeaders(this.token, { 'Content-Type': 'application/json' }),

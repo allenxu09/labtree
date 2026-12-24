@@ -451,7 +451,7 @@ export function CausalTreeView({
     }
   };
 
-  const writable = !!snapshot && snapshot.mission.state !== 'draft';
+  const writable = !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
   const mechanisms = snapshot?.mechanisms || {};
   const totalIdeas = snapshot?.ideas.length || 0;
   const mechCount = Object.keys(mechanisms).length;
@@ -463,7 +463,7 @@ export function CausalTreeView({
     <div className="flex h-full flex-col items-center justify-center gap-4">
       <h1 className="text-heading-16">还没有实验节点</h1>
       {snapshot ? <p className="text-ink-2">在简报中启动探索后，可以从这里分叉。</p> :
-        <Button onClick={()=>onExplore({nodes:[],ideas:[]})}>新建探索</Button>}
+        <Button onClick={()=>onExplore({nodes:[],ideas:[]})}>新建目标</Button>}
     </div>
   );
 

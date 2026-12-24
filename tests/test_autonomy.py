@@ -30,7 +30,7 @@ class AutonomyTest(unittest.TestCase):
         self.bin.mkdir()
         # The only providers visible to the subprocesses are fixtures.
         env = patch.dict(
-            os.environ, LABTREE_HOME=str(self.root / "operator"), PATH=f"{self.bin}:/usr/bin:/bin"
+            os.environ, LABTREE_HOME=str(self.root / "operator"), LABTREE_CODEX_TRANSPORT="exec", PATH=f"{self.bin}:/usr/bin:/bin"
         )
         env.start()
         self.addCleanup(env.stop)
@@ -147,14 +147,14 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
         with database(self.store, write=False) as db:
             job = find(db, "tasks", self.state()["tasks"][-1]["id"])
             prompt = agents.prompt(self.store, db, job)
-        self.assertLessEqual(len(prompt), 32000)
+        self.assertLessEqual(agents.continuity.estimate(prompt), 16000)
         data = json.loads(prompt.splitlines()[-1])
         self.assertTrue(data["context_compacted"])
         self.assertEqual(data["request"]["text"], "Which change helped?")
         self.assertEqual(data["references"][0]["id"], "anchor")
         self.assertIn("Never submit", data["constraints"])
-        with self.assertRaisesRegex(ValueError, "32,000"):
-            agents.bounded_prompt(["system"], {"goal": "x" * 32000})
+        with self.assertRaisesRegex(ValueError, "16,000"):
+            agents.bounded_prompt(["system"], {"goal": "不可丢失的约束 " * 5200})
 
     def test_tab_session_requires_cookie_and_same_origin_and_can_disconnect(self):
         client = self.project_client()

@@ -103,12 +103,19 @@ def predecessor(db, task):
     return None
 
 
-def prepare(store, task, base, run_dir):
+def prepare(store, task, base, run_dir, session=None):
     req = json.loads(task["request"])
     workspace = home() / "workspaces" / task["mission"] / task["id"]
+    if session and session.lane:
+        # Native runtimes can bind a conversation to its original working directory.
+        workspace = workspace.with_name("live-" + session.root)
+        if session.lane.startswith("edit:") and workspace.exists():
+            raise ValueError("An editor checkout is already active")
     workspace.parent.mkdir(parents=True, exist_ok=True)
     if req["context"] == "fresh" or task["kind"] == "lead":
-        workspace.mkdir()
+        if workspace.is_symlink():
+            raise ValueError("Invalid agent workspace")
+        workspace.mkdir(exist_ok=bool(session and session.previous))
         return workspace, None
     if git_root(store.root) and (base or git(store.root, "rev-list", "--all", "--max-count=1")):
         revision = base["final_revision"] if base else snapshot(store.root, run_dir)
@@ -129,3 +136,12 @@ def prepare(store, task, base, run_dir):
     if base and revision != base["final_revision"]:
         raise ValueError("Source version has changed")
     return workspace, revision
+
+def archive_editor(store, cwd, task):
+    """Archive a completed checkout before the session pathname can be used again."""
+    saved = cwd.with_name(task["id"])
+    if git_root(store.root):
+        git(store.root, "worktree", "move", str(cwd), str(saved))
+    else:
+        cwd.rename(saved)
+    return saved

@@ -30,7 +30,7 @@ API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地�
 |---|---|
 | GET 空路径 | `{project, worker, missions, providers, handoff_edits, targets, leases, nodes}`。项目任务、许可后端、自动交接编辑任务的开关、执行目标与命令及评测名称、跨项目设备占用、实验树节点 |
 | GET /models/{provider} | 已授权工具的可选模型 ID 到支持的 effort 值的映射，来自本机 Codex 缓存、Claude 别名或 agy models。空列表表示没有细分信息，也可以手填模型 ID |
-| POST /missions | 请求见下文，成功 201 返回 `{"id":"mission-…"}`。可显式传 `?background=true` 启动本项目调度器 |
+| POST /missions | 请求见下文，成功 201 返回 `{"id":"mission-…"}`。可传 `?background=true` 启动本项目调度器，或单独使用 `?discussion=true` 只创建可讨论的长期目标 |
 | POST /missions/{mid}/start | 激活草稿或检查活动探索的调度器，无请求体，返回 `{id,worker}` |
 | POST /budget/preview | 只读预算预览，输入和限制见第 5 节 |
 | GET /missions/{mid}/insights | 机制覆盖、来源归因、待验证想法与可纠正的偏好 |
@@ -194,7 +194,22 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 
 **探索结束后的只读追问**。已完成的探索可以单独发送 `{"op":"lead","after_completion":true,"intent":"discuss","text":"这次为什么保留这条路线？"}`。仅允许用户主动发起的 discuss 或 suggest，每条单独调用一次已授权的主工具，沿用单次超时，独立于已结束的探索预算。原探索保持 completed，调度器不重启，不派发实验，不自动切换工具，回复中的动作不执行。重复送达时复用同一个 Idempotency-Key。手动停止和没有模型授权的探索不启用此功能。
 
-**上下文与调用**。每次自动规划从已保存的公开记录组装新的 Lead 提示，包含评分、任务、协议、记忆、约束和显式引用。工作台交给 CLI 的提示（包括指令）最多 32,000 个 Unicode 字符。历史超长时按条目精简，必要信息过大时会在调用前报错。这个字符数不包含 CLI 自己加入的系统消息、工具结果或多步推理。任务详情里的 token 数来自工具报告。只读追问走禁用工具的模式。
+### 长期目标与多轮运行
+
+项目共享代码、数据、授权和实验树。每个 `mission` 代表一个长期目标，有独立的对话、节点引用、评测协议和预算。已有的 mission ID 沿用原值。创建 `discussion` 目标不会启动调度器，也不会开始计时。可使用上面的只读追问功能。
+
+用户可对 discussion、completed、stopped 状态的目标提交 `next_round`。此动作在同一目标中启动新一轮并沿用工具、协议与授权。先检查所有旧任务是否已退出。新一轮的时间、实验和调用限额独立计算，GPU 和费用上限沿用原授权。列表仍保留旧轮次的任务。通过 `mission.round`、`mission.round_started` 和日志中的 `round` 事件定位边界。相同请求重试需复用 Idempotency-Key。
+
+```json
+{"op":"next_round","instruction":"基于上轮结果，独立复验最优方案。","limits":{"seconds":1800,"task_seconds":600,"parallel":2,"runs":4,"turns":8,"gpus":0}}
+```
+
+### 会话与 token
+
+- 每个目标分别保留执行 Lead 和只读讨论会话，编辑任务按分支续接。独立采样和评审每次重新开始。切换模型、权限、工作版本或工具时，从当前目标的公开证据重建。跨工具交接不传原生会话。
+- 首轮发送完整的必要上下文，后续从上轮**输入快照**的序号追加新事件，包含推理期间到达的结果。并行任务完成后最多合并等待两秒。只在确认找不到原生会话且尚未推理时允许只读任务重建一次，编辑任务不自动重放。
+- Codex 的规划和分支编辑优先走本机 App Server 的 stdio 和持久线程。设置 `LABTREE_CODEX_TRANSPORT=exec` 可使用 CLI。无工具讨论、独立提案使用 CLI。Claude Code 使用 `--resume`，agy 使用 `--conversation`。运行时自己管理历史压缩，收到真实窗口且上次请求接近上限时会从证据重建。
+- 工作台按 o200k_base 估算每次附加提示的 token，最多 16,000。首用 tiktoken 时需要缓存词表。该估算不包含工具自己的系统消息和历史。任务的 `usage` 保留报告值并统一输入口径（Claude 输入加缓存读写）。最近请求、窗口、首请求缓存与压缩次数仅在工具报告时显示。缺失值不参与对应比率。会话续接不承诺命中缓存。
 
 ## 7　在已有 Coding Agent 会话中讨论
 

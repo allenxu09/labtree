@@ -289,7 +289,7 @@ export function useAutonomy(initialDemo: string | null = null) {
   );
 
   const createMission = useCallback(
-    async (payload: StartMissionPayload, background: boolean) => {
+    async (payload: StartMissionPayload, background: boolean, discussion = false) => {
       if (mode === 'demo') {
         const { next, id } = createDemoMission(demoBundle, payload, !!activeMissionId?.startsWith('mission-demo-sci'));
         setDemoBundle(next);
@@ -298,7 +298,7 @@ export function useAutonomy(initialDemo: string | null = null) {
       }
       if (!client) throw new Error('请先输入本地项目令牌以连接隔离后端 :8876');
       const version = generation.current;
-      const res = await client.createMission({...payload, draft: payload.draft ?? !background}, background);
+      const res = await client.createMission({...payload, draft: payload.draft ?? !(background || discussion)}, background, discussion);
       if (version === generation.current) await refreshLive(client, res.id);
       return res;
     },

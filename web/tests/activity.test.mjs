@@ -49,3 +49,23 @@ test('an evaluated open hypothesis does not show as running on a closed mission'
   snap.mission.state = 'active';
   assert.equal(buildNodeSummaries([node],snap,0).get(node.id).status.label,'探索中');
 });
+
+test('cache coverage counts only measured requests and isolates first requests', async () => {
+  const { runtimeTotals } = await import('../src/autonomy/usage.ts');
+  const task = { provider:'codex', session:'a', kind:'lead', started:1 };
+  const totals = runtimeTotals({
+    tasks: [
+      {...task,id:'one',usage:{input_tokens:500,cached_input_tokens:400,first_input_tokens:100,first_cached_tokens:20}},
+      {...task,id:'two',usage:{input_tokens:100,cached_input_tokens:80,context_tokens:95,model_context_window:1000}},
+      {id:'three',kind:'agent',started:2,usage:{input_tokens:300}},
+    ],
+    events: [{ kind:'provider', body:{task:'two',continued_from:'one'}}],
+  });
+  assert.equal(totals.input,900);
+  assert.equal(totals.cache,'80.0%');
+  assert.equal(totals.firstCache,'20.0%');
+  assert.equal(totals.sessions,1);
+  assert.equal(totals.reused,1);
+  assert.equal(totals.context,95);
+  assert.equal(totals.partial,true);
+});

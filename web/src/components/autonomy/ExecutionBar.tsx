@@ -64,8 +64,8 @@ export function ExecutionBar({
   const scroll = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLDetailsElement>(null);
 
-  const terminal = ['completed', 'stopped', 'stopping'].includes(state);
-  const followUp = state === 'completed' && spec.mode !== 'manual' && spec.providers.length > 0;
+  const terminal = ['discussion', 'completed', 'stopped', 'stopping'].includes(state);
+  const followUp = (state === 'completed' || state === 'discussion') && spec.mode !== 'manual' && spec.providers.length > 0;
   const responding = followUp && tasks.some(t => t.kind === 'lead' && ['queued','starting','running'].includes(t.state));
   const currentIntent = followUp && intent === 'execute' ? 'discuss' : intent;
   const active = state === 'active' || state === 'waiting';
@@ -160,7 +160,7 @@ export function ExecutionBar({
   const buttonStyle = 'max-sm:size-11';
   const linkStyle = 'inline-flex min-h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-copy-13 text-ink-2 hover:bg-hover hover:text-ink max-sm:min-h-11';
   const intentHint = message ? '定向留言…' :
-    followUp ? (leadReason || '追问本次结果，不重启实验…') :
+    followUp ? (leadReason || (state==='discussion' ? '与 Lead 讨论这个目标…' : '追问本次结果，不重启实验…')) :
     !leadReason && offline && intent === 'discuss' ? '问 Lead…' : leadReason || intents[intent][1];
 
   return (
@@ -241,7 +241,7 @@ export function ExecutionBar({
         {(message || references.length > 0 || (focused && !panel)) && (
           <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-auto overscroll-contain pt-2 text-copy-13 text-ink-2">
             {message ? <button className={linkStyle} onClick={() => setMessage(null)}>留言给 {message.id}<X className="size-3" /></button> :
-              <span className="mr-2 max-w-full truncate">当前探索　{spec.goal}</span>}
+              <span className="mr-2 max-w-full truncate">当前目标　{spec.goal}</span>}
             {isDemo && <span className="text-ink-2">示例仅记录，不执行</span>}
             {!message && !isDemo && followUp && <span className="text-ink-2 sm:hidden">只读追问 · 每条单独调用一次 {spec.providers[0]}</span>}
             {!message && !isDemo && currentIntent === 'execute' && <span className="text-orange">{blocked ? '先处理阻塞决定' : '发送后将允许执行'}</span>}

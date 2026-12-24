@@ -109,7 +109,10 @@ def find(db, table, ident):
 
 
 def mission(db, mid):
-    row = find(db, "missions", mid)
+    row = dict(find(db, "missions", mid))
+    row["round_started"] = db.execute(
+        "SELECT max(created) FROM journal WHERE mission=? AND kind='round'", (mid,)
+    ).fetchone()[0] or row["created"]
     return row, Start.model_validate_json(row["spec"])
 
 

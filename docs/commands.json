@@ -1441,6 +1441,32 @@
         "title": "Message",
         "type": "object"
       },
+      "NextRound": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "next_round",
+            "default": "next_round",
+            "title": "Op",
+            "type": "string"
+          },
+          "instruction": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Instruction",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/$defs/Budget"
+          }
+        },
+        "required": [
+          "instruction",
+          "limits"
+        ],
+        "title": "NextRound",
+        "type": "object"
+      },
       "Protocol": {
         "additionalProperties": false,
         "properties": {
@@ -1850,6 +1876,7 @@
         "lead": "#/$defs/Lead",
         "memory": "#/$defs/Memory",
         "message": "#/$defs/Message",
+        "next_round": "#/$defs/NextRound",
         "protocol": "#/$defs/Protocol",
         "reply": "#/$defs/Reply",
         "sample": "#/$defs/Sample",
@@ -1906,6 +1933,9 @@
       },
       {
         "$ref": "#/$defs/Lead"
+      },
+      {
+        "$ref": "#/$defs/NextRound"
       },
       {
         "$ref": "#/$defs/Verdict"

@@ -56,7 +56,7 @@ def abandoned(store, task, now):
 def tick(store, db, mid, now):
     m, spec = mission(db, mid)
     state = m["state"]
-    if state == "draft" or state in TERMINAL:
+    if state in ("draft","discussion") or state in TERMINAL:
         return []
     jobs = tasks(db, mid, private=True)
     for t in jobs:
@@ -88,7 +88,7 @@ def tick(store, db, mid, now):
             set_state(db, mid, "paused", "Unconfirmed previous lead turn. Verify it before resuming.")
         return []
     limits = spec.limits
-    expires = m["created"] + limits.seconds
+    expires = m["round_started"] + limits.seconds
     if now >= expires:
         control(db, mid, Control(action="stop", note="Time limit reached"), "system")
         return []
@@ -127,7 +127,7 @@ def tick(store, db, mid, now):
     used = sum(
         len(t["devices"]) * max(0, (t["ended"] or max(now, t["deadline"])) - t["started"])
         for t in jobs
-        if t["started"]
+        if t["started"] and t["created"] >= m["round_started"]
     )
     seconds_left = limits.gpu_hours * 3600 - used if limits.gpu_hours is not None else float("inf")
     access = access_for(store)
@@ -393,7 +393,7 @@ def worker(store, once=False):
                 active = [
                     r[0]
                     for r in db.execute(
-                        "SELECT id FROM missions WHERE state NOT IN ('draft','completed','stopped')"
+                        "SELECT id FROM missions WHERE state NOT IN ('draft','discussion','completed','stopped')"
                     )
                 ]
             for mid in active:

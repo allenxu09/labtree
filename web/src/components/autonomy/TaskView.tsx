@@ -1,3 +1,4 @@
+import { runtimeTotals } from '../../autonomy/usage';
 import { taskActivity, taskInstruction, rejectionReason } from '../../autonomy/activity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRightLeft, ChevronDown, ChevronRight, Eye, History, MessageSquare, Search } from 'lucide-react';
@@ -45,7 +46,7 @@ function TaskContext({ id, inspect }: { id: string; inspect: TaskViewProps['onIn
   return (
     <div className="border-t border-line pt-2">
       <div className="mb-2 flex items-center justify-between text-copy-13 text-ink-2">
-        <span>{data.sent ? '已发送' : '发送前预览'} · {Array.from(data.prompt).length.toLocaleString()} 字符</span>
+        <span>{data.sent ? '已发送' : '发送前预览'}{data.estimated_prompt_tokens != null && ' · 本轮提示约 ' + data.estimated_prompt_tokens.toLocaleString() + ' tokens'}</span>
         <Button variant="ghost" size="sm" className={smallButton} onClick={() => setRaw(!raw)}>
           {raw ? '查看渲染' : '查看原文'}
         </Button>
@@ -63,6 +64,10 @@ function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: s
   const rejected = snapshot.events.filter(e => e.kind === 'rejected' && e.source === task.id);
   const actual = snapshot.events.filter(e => e.kind === 'provider' && e.body.task === task.id).at(-1)?.body;
   const runtime = actual ?? task.request;
+  const resetNames:Record<string,string> = {
+    handoff:'交接', configuration:'配置已变更', revision:'代码版本已变化', window:'上下文余量不足',
+    incomplete:'上轮会话不可用', session_missing:'找不到原会话', fallback:'切换工具', large_delta:'新增记录过长',
+  };
   const history = snapshot.events.filter((e) =>
     ['handoff', 'recovery', 'lost', 'reconnected', 'fallback', 'provider_blocked'].includes(e.kind)
     && [e.body.task, e.body.previous].includes(task.id));
@@ -77,8 +82,16 @@ function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: s
         {task.node && <button className="underline underline-offset-2 hover:text-ink" onClick={() => onJumpToNode(task.node!)}>{task.node}</button>}
         <span>{task.provider ? providerName[task.provider] : String(task.request.target || task.request.provider || '本地')}</span>
         {task.kind !== 'run' && <span>{actual ? '调用' : '计划'} · {String(runtime.model || '默认模型')} · Effort {String(runtime.effort || '默认')}</span>}
+        {actual?.transport && <span>{actual.transport === 'app-server' ? 'App Server' : 'CLI'}</span>}
+        {actual?.continued_from && <button className="hover:underline" onClick={()=>select(actual.continued_from)}>
+          {task.session ? '续接上一轮' : '尝试续接'} ↗
+        </button>}
+        {actual?.reset && <span>重建 · {resetNames[actual.reset] || actual.reset}</span>}
+        {actual?.lane && !actual.continued_from && !actual.reset && <span>新会话</span>}
+        {typeof task.usage?.context_tokens === 'number' && <span>最近请求 {task.usage.context_tokens.toLocaleString()} / {task.usage.model_context_window?.toLocaleString() ?? '未知'}</span>}
         {typeof task.usage?.input_tokens === 'number' && <span>输入 {task.usage.input_tokens.toLocaleString()} tokens</span>}
         {typeof task.usage?.cached_input_tokens === 'number' && <span>其中缓存 {task.usage.cached_input_tokens.toLocaleString()}</span>}
+        {typeof task.usage?.cache_write_input_tokens === 'number' && <span>缓存写入 {task.usage.cache_write_input_tokens.toLocaleString()}</span>}
         {typeof task.usage?.output_tokens === 'number' && <span>输出 {task.usage.output_tokens.toLocaleString()} tokens</span>}
         {task.devices.length > 0 && <span>GPU {task.devices.join(', ')}</span>}
         <span>创建于 {formatUnixTime(task.created)}</span>
@@ -145,6 +158,7 @@ export function TaskView(props: TaskViewProps) {
   const live = tasks.filter((task) => LIVE_TASK_STATES.has(task.state)).length;
   const waiting = tasks.filter((task) => ['queued', 'held'].includes(task.state)).length;
   const rented = Object.keys(leases).length;
+  const totals = useMemo(()=>runtimeTotals(snapshot),[snapshot]);
 
   return (
     <div className="h-full min-w-0 overflow-y-auto px-4 pt-5 pb-8 sm:px-6">
@@ -174,6 +188,24 @@ export function TaskView(props: TaskViewProps) {
         <span>已用 {formatDuration(usage.elapsed)}</span>
         {usage.reported_usd != null && <span>费用 ${usage.reported_usd.toFixed(2)}</span>}
       </div>
+      {tasks.some(t=>t.kind!=='run') && <details className="mb-4 rounded-md border border-line bg-surface text-copy-13 text-ink-2">
+        <summary className="cursor-pointer px-3 py-2 tabular-nums">
+          <span className="ml-1 inline-flex flex-wrap gap-x-5 gap-y-1">
+            <span>会话 {totals.sessions || '—'} · 续接 {totals.reused}</span>
+            <span>输入 {totals.input?.toLocaleString() ?? '—'}</span>
+            <span>缓存命中 {totals.cache}</span>
+            <span>首请求命中 {totals.firstCache}</span>
+          </span>
+        </summary>
+        <div className="flex flex-wrap gap-x-5 gap-y-2 border-t border-line px-4 py-3 tabular-nums">
+          <span>Lead 最近请求 / 窗口　{totals.context?.toLocaleString() ?? '—'} / {totals.window?.toLocaleString() ?? '—'}</span>
+          <span>未命中 {totals.uncached?.toLocaleString() ?? '—'}</span>
+          <span>输出 {totals.output?.toLocaleString() ?? '—'}</span>
+          <span>原生压缩 {totals.compacted ?? '—'}</span>
+          <span>重建 {totals.resets}</span>
+          <span>仅统计工具已报告的 tokens{totals.partial && '，部分记录缺失'}。— 表示未知。</span>
+        </div>
+      </details>}
       <div className="overflow-hidden rounded-control border border-line bg-surface">
         <div className={cn(columns, 'min-h-9 border-b border-line bg-inset text-copy-13 text-ink-2')}>
           <span>状态</span><span>任务</span><span className="hidden lg:block">节点</span>

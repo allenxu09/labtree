@@ -1139,7 +1139,7 @@ export default function App() {
                 <MissionForm client={autonomy.client} onNew={()=>createExploration()} key={autonomy.activeMissionId ?? 'new'} mission={nav === 'settings' ? autonomy.snapshot?.mission : undefined}
                   scope={scope} index={autonomy.index} ideas={autonomy.snapshot?.ideas} onPreviewBudget={autonomy.previewBudget}
                   availableProviders={autonomy.index.providers} isDemo={demo} onUpdate={autonomy.executeAction}
-                  onCreate={async (payload,background) => { await autonomy.createMission(payload, background); }}
+                  onCreate={async (payload,background,discussion) => { await autonomy.createMission(payload,background,discussion); }}
                   onClose={() => handleSelectTab('pulse')}/>
               )}
               {nav === 'settings' && currentSection === 'protocols' && autonomy.snapshot &&
@@ -1153,7 +1153,7 @@ export default function App() {
                 <OrchestratePanel client={autonomy.client} key={autonomy.activeMissionId} index={autonomy.index} snapshot={autonomy.snapshot}
                   preset={orchestrate} onClose={()=>handleSelectTab(returnTab.current)} isDemo={demo}
                   onSettings={openSettings} onExecuteAction={autonomy.executeAction}/>
-                : <Button onClick={()=>createExploration()}>新建探索</Button>)}
+                : <Button onClick={()=>createExploration()}>新建目标</Button>)}
             </div>
           )}
           {nav === 'logs' && !welcome && (
@@ -1176,6 +1176,7 @@ export default function App() {
           ) : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择探索</Button></div>)}
           {nav === 'pulse' && !welcome && (
             <PulseView
+              key={autonomy.activeMissionId}
               missions={autonomy.index.missions}
               activeMissionId={autonomy.activeMissionId}
               onSelectMission={autonomy.selectMission}

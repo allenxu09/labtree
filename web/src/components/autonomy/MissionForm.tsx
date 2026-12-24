@@ -16,7 +16,7 @@ interface MissionFormProps {
   ideas?: MissionSnapshot['ideas'];
   onPreviewBudget: (text: string, mid?: string | null) => Promise<BudgetPreviewResponse | null>;
   mission?: MissionSnapshot['mission'];
-  onCreate: (payload: StartMissionPayload, background: boolean) => Promise<void>;
+  onCreate: (payload: StartMissionPayload, background: boolean, discussion: boolean) => Promise<void>;
   onUpdate: (command: AutonomyCommand) => Promise<unknown>;
   onClose: () => void;
   onNew: () => void;
@@ -128,7 +128,9 @@ export function MissionForm({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const draft = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'draft';
+    const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value');
+    const draft = action === 'draft';
+    const discussion = action === 'discussion';
     if (disabled || (!draft && missing)) return;
     setSubmitting(draft ? 'draft' : 'start');
     setError(null);
@@ -141,7 +143,7 @@ export function MissionForm({
           ...(instruction && { budget_text: instruction }),
           ...(!manual && { models, efforts, subagent, strategy: strategy.trim() || 'auto', ideas_only: ideasOnly }),
           scope: selected, draft,
-        }, !draft && !isDemo && !manual);
+        }, !draft && !discussion && !isDemo && !manual, discussion);
       }
       onClose();
     } catch (err) {
@@ -158,14 +160,15 @@ export function MissionForm({
         {!spec && <Button type="submit" variant="outline" value="draft" disabled={disabled} className="max-sm:h-11">
           {submitting === 'draft' ? '保存中…' : '保存草稿'}
         </Button>}
+        {!spec && !isDemo && !manual && !!lead && <Button type="submit" variant="outline" value="discussion" disabled={disabled}>创建并讨论</Button>}
         {!closed && <Button type="submit" data-submit value="start" disabled={disabled || missing} className="max-sm:h-11">
           {spec ? busy ? '保存中…' : '保存更改' : submitting === 'start' ? '创建中…' : manual ? '创建记录' : isDemo ? '创建演示探索' : '创建并启动'}
         </Button>}
       </>}
     >
       {closed && <div className="flex items-center justify-between gap-3 text-copy-13 text-ink-2">
-        本次探索已收尾，设置仅供查看。
-        <Button type="button" size="sm" onClick={onNew}>新建探索</Button>
+        本轮已结束，回到简报可继续同一目标。
+        <Button type="button" size="sm" onClick={onNew}>新建目标</Button>
       </div>}
       <fieldset className="grid min-w-0 gap-4" disabled={!!closed}>
         <Field label="目标">

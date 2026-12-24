@@ -13,7 +13,7 @@ import type { useAutonomy } from '../../autonomy/useAutonomy';
 import { LIVE_TASK_STATES } from '../../autonomy/lineage';
 
 export const pages = {
-  settings: ['设置', Settings], 'new-mission': ['新建探索', Plus], dispatch: ['手动编排', SlidersHorizontal],
+  settings: ['设置', Settings], 'new-mission': ['新建目标', Plus], dispatch: ['手动编排', SlidersHorizontal],
   pulse: ['简报', SquareChartGantt], explore: ['演化树', GitBranch], compare: ['对照', Columns2],
   tasks: ['任务', Box], conversation: ['会话', MessageSquare], logs: ['日志', List], overview: ['实验', Activity],
   charts: ['曲线', ChartNoAxesCombined], storyline: ['论文', BookOpen], notes: ['协作', MessagesSquare],
@@ -141,6 +141,13 @@ export function WorkspaceHeader(p:Props) {
         {!compact&&<button onClick={p.onCollapse} className="lt-icon" aria-label="收起导航" title="收起导航"><PanelLeftClose size={16}/></button>}
       </div>
       {search}
+      {!compact && !filters && a.index.missions.length > 1 && <label className="mt-2 flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-copy-13 text-ink-2">
+        目标
+        <select aria-label="当前目标" value={a.activeMissionId || ''} className="min-w-0 flex-1 truncate text-ink"
+          onChange={e=>{void a.selectMission(e.target.value);p.onTab('pulse')}}>
+          {a.index.missions.map(m=><option key={m.id} value={m.id}>{m.spec.goal}</option>)}
+        </select>
+      </label>}
       {filters?<div className="mt-2 flex min-h-0 flex-1 flex-col">
         <button onClick={p.onBack} className="lt-nav relative justify-center" aria-label="返回工作区"><ChevronLeft className="absolute left-2" size={16}/>日志</button>
         <div ref={p.filterRef} className="min-h-0 flex-1 overflow-y-auto pt-2"/>
@@ -230,7 +237,7 @@ export function WorkspaceHeader(p:Props) {
         {!p.welcome&&<div className="relative">
           <button className="lt-top-button" aria-expanded={menu==='create'} aria-label="新建" onClick={e=>open('create',e.currentTarget)}><Plus size={17}/><span className="hidden sm:inline">新建</span></button>
           {menu==='create'&&<div ref={popup} className="lt-menu right-0 w-52">
-            <button className="lt-menu-item" onClick={()=>choose(p.onExplore)}><GitBranch size={16}/>新建探索</button>
+            <button className="lt-menu-item" onClick={()=>choose(p.onExplore)}><GitBranch size={16}/>新建目标</button>
             {a.snapshot&&['active','waiting','paused'].includes(a.snapshot.mission.state)&&<button className="lt-menu-item" onClick={()=>choose(p.onOrchestrate)}><SlidersHorizontal size={16}/>手动编排</button>}
             {p.hasResearch&&<button className="lt-menu-item" onClick={()=>choose(p.onNew)}><FolderOpen size={16}/>新建项目</button>}
           </div>}

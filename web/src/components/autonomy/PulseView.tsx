@@ -1,3 +1,4 @@
+import { NextRound } from './NextRound';
 import { firstMetric, metricValue } from '../../autonomy/activity';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -132,6 +133,7 @@ export function PulseView({
 }: PulseViewProps) {
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
+  const [roundOpen,setRoundOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [overviewSubTab, setOverviewSubTab] = useState<'results' | 'receipts' | 'scores' | 'insights' | 'memory'>(
     'results',
@@ -389,11 +391,11 @@ export function PulseView({
     return (
       <div className="flex h-full items-center justify-center bg-surface p-8">
         <div className="flex max-w-md flex-col items-start gap-3">
-          <h1 className="text-base font-medium text-ink">开始一次新的探索</h1>
-          <p className="text-copy-13 text-ink-2">先写下你想解决的问题。</p>
+          <h1 className="text-base font-medium text-ink">建立第一个长期目标</h1>
+          <p className="text-copy-13 text-ink-2">同一个项目可以有多个目标，每个目标单独保留对话和运行记录。</p>
           <Button onClick={onOpenNewMission}>
             <Plus className="size-3.5" />
-            新建探索
+            新建目标
           </Button>
         </div>
       </div>
@@ -465,6 +467,7 @@ export function PulseView({
   const tone = unknown ? 'orange' : canStart ? 'neutral' : missionMeta.tone;
   const mayResume = mission.state === 'paused' && !!onResume;
   const activate = canStart && !!onStart;
+  const canRun = !isDemo && mission.spec.mode !== 'manual' && ['completed','discussion','stopped'].includes(mission.state);
   const compactTabs = [
     ['results', '路线成果'],
     ['scores', '评测'],
@@ -490,6 +493,9 @@ export function PulseView({
               <Settings2 className="size-4" />
               探索设置
             </Button>
+            {canRun && <Button size="sm" aria-expanded={roundOpen} onClick={()=>setRoundOpen(!roundOpen)}>
+              <Play size={14}/>{mission.state==='discussion'?'启动运行':'继续运行'}
+            </Button>}
             {(activate || mayResume) && (
               <Button size="sm" onClick={() => (mayResume ? onResume?.() : onStart?.(mission.id))}>
                 <Play className="size-3.5" />
@@ -504,21 +510,23 @@ export function PulseView({
             {mission.state !== 'draft' && mission.spec.mode !== 'manual' && (
               <span>{modeName[mission.spec.mode]}</span>
             )}
+            {!!mission.round && <span>第 {mission.round} 轮</span>}
             {scopeSize > 0 && <span>指定 {scopeSize} 个起点</span>}
             {mission.changed > 0 && <span className="hidden md:inline">{formatUnixTime(mission.changed)} 更新</span>}
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              aria-label="切换探索"
+              aria-label="切换目标"
               className="inline-flex min-h-5 cursor-pointer items-center gap-1 text-ink-2 hover:text-ink"
             >
-              全部探索
+              全部目标
               {otherDecisions.length > 0 && <span className="text-orange">· {otherDecisions.length} 项待决定</span>}
               <ChevronDown className="size-3.5" />
             </button>
           </div>
         </header>
 
+        {canRun && roundOpen && <NextRound snapshot={snapshot} submit={onExecuteAction} cancel={()=>setRoundOpen(false)} />}
         {actionError && (
           <p role="alert" className="text-copy-14 text-red">
             {actionError}
@@ -1099,16 +1107,16 @@ export function PulseView({
       </div>
 
       {historyOpen && (
-        <BriefDialog title={project?.name || '全部探索'} close={() => setHistoryOpen(false)}>
+        <BriefDialog title={project?.name || '全部目标'} close={() => setHistoryOpen(false)}>
           {project && (
             <p className="mb-4 text-copy-13 text-ink-3">
-              {missions.length} 次探索 · {project.ideas.length} 个想法 · {project.artifacts.length} 件产物 ·{' '}
+              {missions.length} 个目标 · {project.ideas.length} 个想法 · {project.artifacts.length} 件产物 ·{' '}
               {project.scores.length} 次评分
             </p>
           )}
           {otherDecisions.length > 0 && (
             <div className="mb-5">
-              <h3 className="mb-2 text-heading-14">其他探索待你决定</h3>
+              <h3 className="mb-2 text-heading-14">其他目标待你决定</h3>
               {otherDecisions.map((d) => (
                 <button
                   key={d.id}
@@ -1160,7 +1168,7 @@ export function PulseView({
             }}
           >
             <Plus className="size-4" />
-            新建探索
+            新建目标
           </Button>
         </BriefDialog>
       )}

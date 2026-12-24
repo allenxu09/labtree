@@ -52,7 +52,9 @@ def check_scope(store, db, scope):
         project_idea(db, idea)
 
 
-def start(store, db, spec):
+def start(store, db, spec, *, discussion=False):
+    if discussion and (spec.draft or spec.mode == "manual" or not spec.providers):
+        raise ValueError("创建对话目标需要选择 Lead。")
     mid, now = key("mission"), time.time()
     if spec.budget_text:
         resolved = budget.resolve(spec.budget_text, spec.limits, now=now)
@@ -60,11 +62,12 @@ def start(store, db, spec):
     check_scope(store, db, spec.scope)
     if not spec.draft:
         validate_spec(store, spec)
+    state = "discussion" if discussion else "draft" if spec.draft else "active"
     db.execute(
         "INSERT INTO missions(id,spec,state,created,changed) VALUES(?,?,?,?,?)",
-        (mid, spec.model_dump_json(), "draft" if spec.draft else "active", now, now),
+        (mid, spec.model_dump_json(), state, now, now),
     )
-    record(db, mid, "draft" if spec.draft else "start", spec.model_dump())
+    record(db, mid, state if state != "active" else "start", spec.model_dump())
     return mid
 
 
@@ -89,7 +92,7 @@ def proposed_budget(db, text, mid=None):
     if not mid:
         return budget.preview(text)
     row, spec = mission(db, mid)
-    return budget.preview(text, spec.limits, created=None if row["state"] == "draft" else row["created"])
+    return budget.preview(text, spec.limits, created=None if row["state"] in ("draft","discussion") else row["round_started"])
 
 
 def scoped(db, mid, ident, kind=None):
@@ -107,8 +110,9 @@ def project_idea(db, ident):
 def allocated_count(db, mid, is_run):
     return db.execute(
         "SELECT count(*) FROM tasks WHERE mission=? AND (kind='run')=? "
+        "AND created>=coalesce((SELECT max(created) FROM journal WHERE mission=? AND kind='round'),0) "
         "AND (state!='cancelled' OR started IS NOT NULL)",
-        (mid, is_run),
+        (mid, is_run, mid),
     ).fetchone()[0]
 
 
@@ -120,10 +124,10 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
     if follow_up:
         if not lead or cmd.edit or cmd.resume or cmd.kind != "agent":
             raise ValueError("Only a read-only Lead response is available after completion")
-        allowed = ("completed",)
+        allowed = ("completed","discussion")
     if m["state"] not in allowed or spec.mode == "manual":
         raise ValueError("Activate assisted or autonomous mode before dispatch")
-    if not follow_up and time.time() >= m["created"] + spec.limits.seconds:
+    if not follow_up and time.time() >= m["round_started"] + spec.limits.seconds:
         raise ValueError("Mission deadline passed")
     access = access_for(store)
     kind = "lead" if lead else cmd.kind
@@ -183,9 +187,13 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
             old = find(db, "tasks", cmd.resume)
             if (
                 old["mission"] != mid
+                or old["kind"] != "agent"
+                or cmd.context in ("fresh", "review") or json.loads(old["request"])["edit"] != cmd.edit
                 or old["provider"] != cmd.provider
                 or not old["session"]
                 or old["node"] != cmd.node
+                or json.loads(old["request"]).get("model", "") != cmd.model
+                or json.loads(old["request"]).get("effort", "") != cmd.effort
                 or old["state"] != "done"
                 or json.loads(old["request"])["context"] != cmd.context
             ):
@@ -363,7 +371,7 @@ def control(db, mid, cmd, source):
 def ask_lead(store, db, mid, cmd):
     if cmd.after_completion:
         m, spec = mission(db, mid)
-        if m["state"] != "completed" or cmd.intent == "execute" or not spec.providers:
+        if m["state"] not in ("completed","discussion") or cmd.intent == "execute" or not spec.providers:
             raise ValueError("已完成的探索仅支持使用原模型工具讨论和征求建议。")
         if db.execute(
             "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN ('queued','starting','running','unknown')",
@@ -415,6 +423,8 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
                 raise ValueError("Request ID already used for a different action")
             return saved["result"]
     m, spec = mission(db, mid)
+    if m["state"] == "discussion" and cmd.op not in ("change", "lead", "message", "protocol", "next_round"):
+        raise ValueError("请先启动一轮运行。")
     if m["state"] == "draft" and cmd.op != "change":
         raise ValueError("Start the draft before submitting work")
     if source == "coding-agent":
@@ -434,7 +444,35 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
     node = getattr(cmd, "node", None)
     if node and cmd.op != "fork" and not store.get_node(node):
         raise ValueError("Unknown node")
-    if isinstance(cmd, s.Lead):
+    if isinstance(cmd, s.NextRound):
+        if (
+            m["state"] not in ("completed", "stopped", "discussion")
+            or spec.mode == "manual"
+        ):
+            raise ValueError("只有闲置目标才能开始下一轮。")
+        if db.execute(
+            "SELECT 1 FROM tasks WHERE mission=? AND state IN ('queued','held','running','starting','stopping','killing','unknown')",
+            (mid,),
+        ).fetchone():
+            raise ValueError("请等在途任务结束，或先核实未知任务。")
+        if (
+            cmd.limits.gpus > spec.limits.gpus
+            or cmd.limits.gpu_hours != spec.limits.gpu_hours
+            or cmd.limits.cost_usd != spec.limits.cost_usd
+        ):
+            raise ValueError("下一轮沿用当前设备和费用授权。")
+        spec.limits = cmd.limits
+        spec.budget_text = None
+        validate_spec(store, spec)
+        check_scope(store, db, spec.scope)
+        db.execute(
+            "UPDATE missions SET state='active',spec=?,reason='',idle=0,wake=NULL WHERE id=?",
+            (spec.model_dump_json(), mid),
+        )
+        ident = record(db, mid, "round", raw)
+        if spec.providers:
+            ask_lead(store, db, mid, s.Lead(intent="execute", text=cmd.instruction))
+    elif isinstance(cmd, s.Lead):
         ident = ask_lead(store, db, mid, cmd)
     elif isinstance(cmd, s.Dispatch):
         ident = queue(store, db, mid, cmd, source)
@@ -449,7 +487,7 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         if cmd.budget_text and cmd.limits:
             raise ValueError("Supply budget_text or limits, not both")
         if cmd.budget_text:
-            created = None if spec.draft else m["created"]
+            created = None if spec.draft or m["state"]=="discussion" else m["round_started"]
             delta["limits"] = budget.resolve(cmd.budget_text, spec.limits, created=created).model_dump()
             raw["limits"] = delta["limits"]
         elif cmd.limits:
@@ -476,8 +514,8 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
             if updated.limits.gpu_hours is not None:
                 spent = db.execute(
                     "SELECT coalesce(sum(json_array_length(devices)*(ended-started)),0) FROM tasks "
-                    "WHERE mission=? AND ended IS NOT NULL",
-                    (mid,),
+                    "WHERE mission=? AND ended IS NOT NULL AND created>=?",
+                    (mid, m["round_started"]),
                 ).fetchone()[0]
                 if reserved[1] + spent > updated.limits.gpu_hours * 3600:
                     raise ValueError("GPU-hour limit below spent and reserved time")

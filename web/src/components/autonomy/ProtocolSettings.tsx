@@ -64,7 +64,7 @@ export function ProtocolSettings({ snapshot, index, isDemo, onExecuteAction, onB
   const [creating, setCreating] = useState(!protocols.length);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const writable = ['active', 'paused', 'waiting'].includes(snapshot.mission.state);
+  const writable = ['discussion', 'active', 'paused', 'waiting'].includes(snapshot.mission.state);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || !writable) return;

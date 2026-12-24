@@ -191,7 +191,11 @@ def start(store, mission):
 @command
 def action(store, mission, payload, key):
     """Apply one validated action, supplied as JSON or @filename."""
-    return scheduler.submit_action(store, mission, parse_command.validate_python(read_json(payload)), key)
+    cmd = parse_command.validate_python(read_json(payload))
+    ident = scheduler.submit_action(store, mission, cmd, key)
+    if cmd.op == "next_round":
+        scheduler.ensure_worker(store)
+    return ident
 
 
 @click.command()
@@ -263,7 +267,7 @@ def toggle(name):
                 mids = [
                     r[0]
                     for r in db.execute(
-                        "SELECT id FROM missions WHERE state NOT IN ('draft','completed','stopped','stopping')"
+                        "SELECT id FROM missions WHERE state NOT IN ('draft','discussion','completed','stopped','stopping')"
                     )
                 ]
                 return {mid: service.apply(store, db, mid, Control(action=name)) for mid in mids}

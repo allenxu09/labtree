@@ -46,7 +46,8 @@ export function ConversationView({ snapshot, initialTask, onTask, onNode, timezo
     let title = '';
     switch (e.kind) {
       case 'lead': case 'message': case 'feedback': case 'reply': case 'decision': title = b.text; break;
-      case 'start': title = b.goal; break;
+      case 'discussion': case 'start': title = b.goal; break;
+      case 'round': title = '开始新一轮 · ' + b.limits.turns + ' 次调用 · ' + b.limits.runs + ' 次实验'; break;
       case 'change': title = [b.mode ? '切换到' + modes[b.mode] : '调整探索设置', b.reason].filter(Boolean).join(' · '); break;
       case 'protocol': title = '登记评测协议 · ' + b.name; break;
       case 'lead_reply': if (!activity.has(b.task)) title = b.text; break;

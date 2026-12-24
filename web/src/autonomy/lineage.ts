@@ -84,6 +84,7 @@ export const MISSION_STATE_META: Record<
   string,
   { label: string; tone: 'green' | 'orange' | 'red' | 'accent' | 'neutral'; desc: string }
 > = {
+  discussion: { label: '讨论中', tone: 'neutral', desc: '尚未启动运行' },
   draft: { label: '草稿', tone: 'neutral', desc: '尚未启动' },
   active: { label: '已启用', tone: 'green', desc: '可继续派发新任务' },
   waiting: { label: '等待中', tone: 'orange', desc: '等待人工输入或外部结果' },

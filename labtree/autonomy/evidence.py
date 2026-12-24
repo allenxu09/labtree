@@ -191,9 +191,13 @@ def overview(db, mid):
         for ref in event["body"]["targets"]
     }
     pending = [ref for ref in pending if ref not in corrected]
+    rounds = [e for e in events if e["kind"] in ("start", "round")]
+    started = rounds[-1]["created"] if rounds else current["created"]
+    current["round"] = len(rounds)
+    current["round_started"] = started
     finished = next(
         (e["created"] for e in reversed(events)
-         if e["kind"] == "state" and e["body"]["state"] in ("completed", "stopped")), None
+         if e["created"] >= started and e["kind"] == "state" and e["body"]["state"] in ("completed", "stopped")), None
     )
     gpu_seconds = sum(
         len(r["devices"]) * ((r["ended"] or time.time()) - r["started"]) for r in items if r["started"]
@@ -212,7 +216,7 @@ def overview(db, mid):
         "mechanisms": dict(Counter(i["body"]["mechanism"] or "未分类" for i in ideas)),
         "usage": {
             "gpu_seconds": gpu_seconds,
-            "elapsed": 0 if current["state"] == "draft" else (finished or time.time()) - current["created"],
+            "elapsed": 0 if current["state"] in ("draft","discussion") else (finished or time.time()) - started,
             "reported_usd": sum(t["usage"].get("cost_usd", 0) for t in items)
             if items and all("cost_usd" in t["usage"] for t in items)
             else None,
@@ -348,5 +352,11 @@ def report(store, db, mid, node=None, since=0, until=None, save=False):
             lines.append(f"- {e['body'].get('text') or encode(e['body'])} · `{e['id']}`")
     text = "\n".join(lines) + "\n"
     if save:
-        atomic(store.dir / "reports" / f"{mid}.md", text)
+        reports = store.dir / "reports"
+        latest = reports / f"{mid}.md"
+        index = state["mission"]["round"]
+        if index > 1 and latest.exists() and not (reports / f"{mid}-round-{index - 1}.md").exists():
+            atomic(reports / f"{mid}-round-{index - 1}.md", latest.read_text())
+        atomic(reports / f"{mid}-round-{index}.md", text)
+        atomic(latest, text)
     return text

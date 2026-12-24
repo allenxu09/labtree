@@ -3,6 +3,7 @@ export type MissionMode = 'manual' | 'assisted' | 'autonomous';
 export type ContextMode = 'fresh' | 'informed' | 'focused' | 'review';
 
 export type MissionState =
+  | 'discussion'
   | 'draft'
   | 'active'
   | 'waiting'
@@ -95,6 +96,8 @@ export interface MissionSpec {
 }
 
 export interface MissionRow {
+  round?: number;
+  round_started?: number;
   id: string;
   spec: MissionSpec;
   state: MissionState;
@@ -327,6 +330,7 @@ export interface MissionSnapshot {
 }
 
 export interface TaskContextResponse {
+  estimated_prompt_tokens?: number | null;
   prompt: string | null;
   sent: boolean;
   revision: string | null;
@@ -391,6 +395,7 @@ export interface MissionInsightsResponse {
 }
 
 export type AutonomyCommand =
+  | { op: 'next_round'; instruction: string; limits: Budget }
   | { op: 'lead'; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute'; text: string; targets: string[] }
   | {
       op: 'idea';
