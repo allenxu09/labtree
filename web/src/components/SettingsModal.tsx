@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, Play, RefreshCw } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, Check, CheckCircle2, Play, RefreshCw } from 'lucide-react';
 import { fetchConfig, fetchDoctor, saveConfig, testGpuProbe } from '../api';
 import type { DefaultViewTab, DisplayTimezone, UserPrefs } from '../lib/prefs';
 import { cn } from '../lib/utils';
@@ -187,14 +187,14 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
       <div className="space-y-4 p-4 sm:p-5">
         {configPath && tab === 'doctor' && <p className="truncate font-mono text-xs text-ink-2" title={configPath}>{configPath}</p>}
             {loading ? (
-              <div className="py-12 text-center text-[#9CA3AF]">加载配置…</div>
+              <div className="py-12 text-center text-ink-3">加载配置…</div>
             ) : tab === 'gpu' ? (
               <>
                 {/* Polling frequency quick selector */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-[12.5px] font-medium text-[#555555]">GPU 轮询频率</label>
-                    <span className="text-[12px] text-[#8C939D] tabular-nums">当前每 {intervalSec} 秒采样一次</span>
+                    <label className="text-[12.5px] font-medium text-ink-2">GPU 轮询频率</label>
+                    <span className="text-[12px] text-ink-3 tabular-nums">当前每 {intervalSec} 秒采样一次</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {POLL_PRESETS.map((sec) => (
@@ -205,8 +205,8 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                         className={cn(
                           'rounded-md border px-3 py-1 text-[12.5px] font-medium tabular-nums transition cursor-pointer',
                           intervalSec === sec
-                            ? 'border-[#111827] bg-[#111827] text-white'
-                            : 'border-[#E5E8EB] bg-white text-[#374151] hover:bg-[#F9FAFB]',
+                            ? 'border-ink bg-ink text-surface'
+                            : 'border-line bg-surface text-ink-2 hover:bg-hover',
                         )}
                       >
                         {sec}s
@@ -218,7 +218,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                       max={300}
                       value={intervalSec}
                       onChange={(e) => setIntervalSec(Number(e.target.value))}
-                      className="h-7 w-20 rounded-md border border-[#E5E8EB] px-2 text-[12.5px] tabular-nums text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                      className="h-7 w-20 rounded-md border border-line px-2 text-[12.5px] tabular-nums text-ink focus:border-accent focus:outline-none"
                       title="自定义秒数"
                     />
                   </div>
@@ -226,7 +226,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
 
                 {/* 3-mode Auto-Sync */}
                 <div className="space-y-2">
-                  <label className="block text-[12.5px] font-medium text-[#555555]">
+                  <label className="block text-[12.5px] font-medium text-ink-2">
                     远端 raw 数据自动拉取策略（`rsync`）
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -244,19 +244,19 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                         className={cn(
                           'rounded-lg border p-2.5 text-left transition cursor-pointer',
                           autoSyncMode === m
-                            ? 'border-[#1C74DD] bg-[#F0F7FF]'
-                            : 'border-[#E5E8EB] bg-white hover:bg-[#FAFAFB]',
+                            ? 'border-accent bg-accent-tint'
+                            : 'border-line bg-surface hover:bg-inset',
                         )}
                       >
-                        <div className="text-[13px] font-semibold text-[#111827]">{title}</div>
-                        <div className="mt-0.5 text-[11.5px] leading-snug text-[#6B7280]">{desc}</div>
+                        <div className="text-[13px] font-semibold text-ink">{title}</div>
+                        <div className="mt-0.5 text-[11.5px] leading-snug text-ink-3">{desc}</div>
                       </button>
                     ))}
                   </div>
 
                   {autoSyncMode === 'event_and_periodic' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E5E8EB] bg-[#FAFAFB] px-3 py-2">
-                      <span className="text-[12.5px] text-[#555555]">训练期定时拉取间隔（空闲自动暂停）</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-inset px-3 py-2">
+                      <span className="text-[12.5px] text-ink-2">训练期定时拉取间隔（空闲自动暂停）</span>
                       <div className="flex items-center gap-1.5">
                         {SYNC_INTERVAL_PRESETS.map((p) => (
                           <button
@@ -266,8 +266,8 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                             className={cn(
                               'rounded border px-2.5 py-0.5 text-[12px] font-medium transition cursor-pointer',
                               autoSyncIntervalSec === p.sec
-                                ? 'border-[#1C74DD] bg-[#1C74DD] text-white'
-                                : 'border-[#E5E8EB] bg-white text-[#374151] hover:bg-[#F3F4F6]',
+                                ? 'border-accent bg-accent text-surface'
+                                : 'border-line bg-surface text-ink-2 hover:bg-hover',
                             )}
                           >
                             {p.label}
@@ -281,34 +281,34 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 {/* Label, timeout, cooldown */}
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-[12px] font-medium text-[#555555]">GPU 标签</label>
+                    <label className="block text-[12px] font-medium text-ink-2">GPU 标签</label>
                     <input
                       type="text"
                       value={gpuLabel}
                       onChange={(e) => setGpuLabel(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-[#E5E8EB] px-2.5 py-1.5 text-[13px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-line px-2.5 py-1.5 text-[13px] text-ink focus:border-accent focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-[12px] font-medium text-[#555555]">探针超时（秒）</label>
+                    <label className="block text-[12px] font-medium text-ink-2">探针超时（秒）</label>
                     <input
                       type="number"
                       min={3}
                       max={60}
                       value={timeoutSec}
                       onChange={(e) => setTimeoutSec(Number(e.target.value))}
-                      className="mt-1 w-full rounded-md border border-[#E5E8EB] px-2.5 py-1.5 text-[13px] tabular-nums text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-line px-2.5 py-1.5 text-[13px] tabular-nums text-ink focus:border-accent focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-[12px] font-medium text-[#555555]">Sync 防抖（秒）</label>
+                    <label className="block text-[12px] font-medium text-ink-2">Sync 防抖（秒）</label>
                     <input
                       type="number"
                       min={15}
                       max={300}
                       value={autoSyncCooldownSec}
                       onChange={(e) => setAutoSyncCooldownSec(Number(e.target.value))}
-                      className="mt-1 w-full rounded-md border border-[#E5E8EB] px-2.5 py-1.5 text-[13px] tabular-nums text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-line px-2.5 py-1.5 text-[13px] tabular-nums text-ink focus:border-accent focus:outline-none"
                     />
                   </div>
                 </div>
@@ -316,12 +316,12 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 {/* Probe command + live test button */}
                 <div>
                   <div className="flex items-center justify-between">
-                    <label className="text-[12.5px] font-medium text-[#555555]">探针命令 (`gpu_probe.command`)</label>
+                    <label className="text-[12.5px] font-medium text-ink-2">探针命令 (`gpu_probe.command`)</label>
                     <button
                       type="button"
                       disabled={testingProbe || !gpuCmd.trim()}
                       onClick={handleTestProbe}
-                      className="inline-flex items-center gap-1 rounded border border-[#E5E8EB] bg-white px-2 py-0.5 text-[12px] font-medium text-[#1C74DD] hover:bg-[#F0F7FF] disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2 py-0.5 text-[12px] font-medium text-accent-ink hover:bg-accent-tint disabled:opacity-40 cursor-pointer"
                     >
                       <Play className="h-3 w-3" />
                       <span>{testingProbe ? '测试中…' : '测试探针'}</span>
@@ -332,15 +332,15 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                     value={gpuCmd}
                     onChange={(e) => setGpuCmd(e.target.value)}
                     placeholder="bash scripts/watch_gpu.sh --json"
-                    className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                    className="mt-1 w-full rounded-md border border-line px-3 py-1.5 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none"
                   />
                   {probeResult && (
                     <div
                       className={cn(
                         'mt-2 rounded-md border px-3 py-2 text-[12px] tabular-nums',
                         probeResult.ok
-                          ? 'border-[#d5e4d9] bg-[#f1f8f2] text-[#2b6130]'
-                          : 'border-[#eddcdc] bg-[#fdf4f4] text-[#8a2b26]',
+                          ? 'border-green/20 bg-green-tint text-green'
+                          : 'border-red/20 bg-red-tint text-red',
                       )}
                     >
                       {probeResult.ok ? (
@@ -357,7 +357,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 </div>
 
                 <div>
-                  <label className="block text-[12.5px] font-medium text-[#555555]">
+                  <label className="block text-[12.5px] font-medium text-ink-2">
                     数据拉取命令 (`gpu_probe.rsync_command`)
                   </label>
                   <input
@@ -365,25 +365,44 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                     value={rsyncCmd}
                     onChange={(e) => setRsyncCmd(e.target.value)}
                     placeholder="bash scripts/watch_gpu.sh --rsync"
-                    className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                    className="mt-1 w-full rounded-md border border-line px-3 py-1.5 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none"
                   />
                 </div>
               </>
             ) : tab === 'display' ? (
               <div className="space-y-4">
-                <div className="text-[12px] text-[#8C939D]">
-                  视图偏好保存在浏览器本地，自动跨所有科研项目生效且即时应用。
+                <div className="flex flex-wrap items-center justify-between gap-2 text-copy-13 text-ink-3">
+                  <span>显示偏好保存在当前浏览器，适用于所有项目。</span>
+                  <a href="/design" target="_blank" rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-ink-2 hover:text-ink hover:underline">
+                    组件预览 <ArrowUpRight size={14} aria-hidden />
+                  </a>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft py-2">
+                  <div className="font-medium text-ink">外观</div>
+                  <SegmentedControl<UserPrefs['theme']>
+                    label="外观"
+                    size="sm"
+                    options={[
+                      { value: 'system', label: '跟随系统' },
+                      { value: 'light', label: '浅色' },
+                      { value: 'dark', label: '深色' },
+                    ]}
+                    value={prefs.theme}
+                    onChange={(v) => updatePref('theme', v)}
+                  />
                 </div>
 
                 {/* Default View Tab */}
                 <div className="flex flex-wrap items-center justify-between gap-3 py-2 border-b border-line-soft">
                   <div className="font-medium text-ink">默认打开视图</div>
                   <SegmentedControl<DefaultViewTab>
+                    label="默认打开视图"
                     size="sm"
                     options={[
                       { value: 'pulse', label: '简报' },
-                      { value: 'explore', label: '图谱' },
-                      { value: 'overview', label: '实验概览' },
+                      { value: 'explore', label: '演化树' },
+                      { value: 'overview', label: '实验' },
                       { value: 'charts', label: '曲线' },
                       { value: 'storyline', label: '论文' },
                     ]}
@@ -410,6 +429,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
                   <div className="font-medium text-ink">图表网格列数</div>
                   <SegmentedControl<'2' | '3'>
+                    label="图表网格列数"
                     size="sm"
                     options={[
                       { value: '2', label: '2 列宽松' },
@@ -424,6 +444,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
                   <div className="font-medium text-ink">GPU 折线滑动窗口</div>
                   <SegmentedControl<'5' | '10' | '30' | '60'>
+                    label="GPU 折线滑动窗口"
                     size="sm"
                     options={WINDOW_PRESETS.map((m) => ({
                       value: String(m) as '5' | '10' | '30' | '60',
@@ -467,6 +488,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
                   <div className="font-medium text-ink">默认曲线聚合模式</div>
                   <SegmentedControl<'grouped' | 'seeds'>
+                    label="曲线展示方式"
                     size="sm"
                     options={[
                       { value: 'grouped', label: '均值' },
@@ -481,9 +503,10 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 <div className="flex items-center justify-between gap-4 py-2 border-b border-line-soft">
                   <div className="font-medium text-ink">时间显示时区</div>
                   <select
+                    aria-label="时间显示时区"
                     value={prefs.timezone}
                     onChange={(e) => updatePref('timezone', e.target.value as DisplayTimezone)}
-                    className="h-8 rounded-lg bg-surface px-2.5 text-[12.5px] text-ink shadow-btn focus:outline-none"
+                    className="h-8 rounded-control border border-line-strong bg-surface px-2.5 text-[13px] text-ink shadow-btn"
                   >
                     <option value="Asia/Shanghai">北京时间 (UTC+8)</option>
                     <option value="local">浏览器本地时区</option>
@@ -505,50 +528,50 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
               <>
                 <div className="grid gap-3.5 sm:grid-cols-2">
                   <div>
-                    <label className="block text-[12.5px] font-medium text-[#555555]">项目名称</label>
+                    <label className="block text-[12.5px] font-medium text-ink-2">项目名称</label>
                     <input
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-line px-3 py-1.5 text-ink focus:border-accent focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-[12.5px] font-medium text-[#555555]">副标题 / 目标会议</label>
+                    <label className="block text-[12.5px] font-medium text-ink-2">副标题 / 目标会议</label>
                     <input
                       type="text"
                       value={subtitle}
                       onChange={(e) => setSubtitle(e.target.value)}
                       placeholder="例如：NeurIPS 2027"
-                      className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                      className="mt-1 w-full rounded-md border border-line px-3 py-1.5 text-ink focus:border-accent focus:outline-none"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[12.5px] font-medium text-[#555555]">论文仓库路径 (`paper_repo`)</label>
+                  <label className="block text-[12.5px] font-medium text-ink-2">论文仓库路径 (`paper_repo`)</label>
                   <input
                     type="text"
                     value={paperRepo}
                     onChange={(e) => setPaperRepo(e.target.value)}
                     placeholder="/path/to/paper-repo"
-                    className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                    className="mt-1 w-full rounded-md border border-line px-3 py-1.5 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[12.5px] font-medium text-[#555555]">插图目录路径 (`figures_dir`)</label>
+                  <label className="block text-[12.5px] font-medium text-ink-2">插图目录路径 (`figures_dir`)</label>
                   <input
                     type="text"
                     value={figuresDir}
                     onChange={(e) => setFiguresDir(e.target.value)}
                     placeholder="/path/to/figures"
-                    className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                    className="mt-1 w-full rounded-md border border-line px-3 py-1.5 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[12.5px] font-medium text-[#555555]">
+                  <label className="block text-[12.5px] font-medium text-ink-2">
                     主方法高亮关键词（逗号分隔，`ours_patterns`）
                   </label>
                   <input
@@ -556,12 +579,12 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                     value={oursPatterns}
                     onChange={(e) => setOursPatterns(e.target.value)}
                     placeholder="例如：adaptive_router, ours"
-                    className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                    className="mt-1 w-full rounded-md border border-line px-3 py-1.5 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[12.5px] font-medium text-[#555555]">
+                  <label className="block text-[12.5px] font-medium text-ink-2">
                     论文忽略文件（逗号分隔，`paper_ignore`）
                   </label>
                   <input
@@ -569,7 +592,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                     value={paperIgnore}
                     onChange={(e) => setPaperIgnore(e.target.value)}
                     placeholder="example_paper.tex, *_numpapers.pdf, template*.tex"
-                    className="mt-1 w-full rounded-md border border-[#E5E8EB] px-3 py-1.5 font-mono text-[12.5px] text-[#111827] focus:border-[#1C74DD] focus:outline-none"
+                    className="mt-1 w-full rounded-md border border-line px-3 py-1.5 font-mono text-[12.5px] text-ink focus:border-accent focus:outline-none"
                   />
                 </div>
               </>
@@ -578,29 +601,29 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                 {/* Doctor Panel */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[12.5px] font-medium text-[#555555]">健康体检（Doctor）</span>
+                    <span className="text-[12.5px] font-medium text-ink-2">健康体检（Doctor）</span>
                     <button
                       type="button"
                       disabled={doctorLoading}
                       onClick={runDoctor}
-                      className="inline-flex items-center gap-1 text-[12px] text-[#6B7280] hover:text-[#111827] cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[12px] text-ink-3 hover:text-ink cursor-pointer"
                     >
                       <RefreshCw className={cn('h-3 w-3', doctorLoading && 'animate-spin')} />
                       <span>重新检查</span>
                     </button>
                   </div>
-                  <div className="divide-y divide-[#F0F2F5] rounded-lg border border-[#E5E8EB] bg-[#FAFAFB]">
+                  <div className="divide-y divide-line-soft rounded-lg border border-line bg-inset">
                     {(doctor?.checks || []).map((c, idx) => (
                       <div key={idx} className="flex items-center justify-between gap-3 px-3 py-2 text-[12.5px]">
                         <div className="flex items-center gap-2 shrink-0">
                           {c.ok ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-[#4e9553]" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-green" />
                           ) : (
-                            <AlertCircle className="h-3.5 w-3.5 text-[#d0703c]" />
+                            <AlertCircle className="h-3.5 w-3.5 text-orange" />
                           )}
-                          <span className="font-medium text-[#111827]">{c.label}</span>
+                          <span className="font-medium text-ink">{c.label}</span>
                         </div>
-                        <span className="truncate font-mono text-[12px] text-[#6B7280]" title={c.detail}>
+                        <span className="truncate font-mono text-[12px] text-ink-3" title={c.detail}>
                           {c.detail}
                         </span>
                       </div>
@@ -610,7 +633,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
 
                 {/* Raw config.yaml editor */}
                 <div className="space-y-1.5">
-                  <div className="text-[12.5px] font-medium text-[#555555]">
+                  <div className="text-[12.5px] font-medium text-ink-2">
                     原始 <code className="font-mono">.labtree/config.yaml</code>
                   </div>
                   <textarea
@@ -618,21 +641,21 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                     value={rawYaml}
                     onChange={(e) => setRawYaml(e.target.value)}
                     spellCheck={false}
-                    className="w-full rounded-lg border border-[#E5E8EB] bg-[#FAFAFB] p-3 font-mono text-[12px] leading-relaxed text-[#111827] focus:border-[#1C74DD] focus:bg-white focus:outline-none"
+                    className="w-full rounded-lg border border-line bg-inset p-3 font-mono text-[12px] leading-relaxed text-ink focus:border-accent focus:bg-surface focus:outline-none"
                   />
                 </div>
               </div>
             )}
 
             {err && (
-              <div className="rounded-md border border-[#eddcdc] bg-[#fdf4f4] px-3 py-2 text-[12.5px] text-[#8a2b26]">
+              <div className="rounded-md border border-red/20 bg-red-tint px-3 py-2 text-[12.5px] text-red">
                 {err}
               </div>
             )}
           </div>
 
           <div className="flex items-center justify-between rounded-b-lg border-t border-line bg-inset px-5 py-3">
-            <span className="text-[12.5px] text-[#4e9553]">
+            <span className="text-[12.5px] text-green">
               {savedToast && (
                 <span className="inline-flex items-center gap-1">
                   <Check className="h-3.5 w-3.5" />

@@ -1,13 +1,13 @@
 .swan-overview {
-  --fg: #17202e;
-  --fg2: #526075;
-  --fg3: #657182;
-  --hair: #ecf0f4;
-  --border: #dfe4eb;
-  --selected: #f0f6ff;
-  --focus: #215ecb;
-  --good: #09795d;
-  background: #f8f9fb;
+  --fg: var(--ink);
+  --fg2: var(--ink-2);
+  --fg3: var(--ink-3);
+  --hair: var(--line-soft);
+  --border: var(--line);
+  --selected: var(--accent-tint);
+  --focus: var(--accent);
+  --good: var(--green);
+  background: var(--page);
   color: var(--fg);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
@@ -43,9 +43,9 @@
 }
 .swan-overview .sheet-title { gap: 12px; align-items: baseline; }
 .swan-overview .sheet-title h2 {
-  font-size: 22px;
+  font-size: 20px;
   letter-spacing: -.45px;
-  font-weight: 620;
+  font-weight: 600;
   line-height: 1.3;
 }
 .swan-overview .sheet-title span,
@@ -56,8 +56,8 @@
 }
 .swan-overview .select-field {
   gap: 7px;
-  background: white;
-  border: 1px solid #d9dfe7;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
   border-radius: 7px;
   min-height: 34px;
   color: var(--fg2);
@@ -86,7 +86,7 @@
 .swan-overview .table-border {
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: white;
+  background: var(--surface);
   overflow: auto;
 }
 .swan-overview .runs {
@@ -97,7 +97,7 @@
   line-height: 1.56;
   text-align: start;
 }
-.swan-overview .runs > thead { background: white; color: var(--fg2); font-size: 13px; }
+.swan-overview .runs > thead { background: var(--surface); color: var(--fg2); font-size: 13px; }
 .swan-overview .runs > thead > tr > th,
 .swan-overview .run > td {
   padding-inline: 10px 22px;
@@ -134,14 +134,14 @@
   text-align: start;
   white-space: normal;
 }
-.swan-overview .method > svg { color: #6b7c8d; width: 15px; height: 15px; flex-shrink: 0; }
+.swan-overview .method > svg { color: var(--fg3); width: 15px; height: 15px; flex-shrink: 0; }
 .swan-overview .method > span:nth-child(2) { width: 9px; height: 9px; }
 .swan-overview .method > span:nth-child(3) {
   color: var(--fg);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-.swan-overview .group-head { background: #f5f7fa; border-top: 1px solid var(--border); }
+.swan-overview .group-head { background: var(--inset); border-top: 1px solid var(--border); }
 .swan-overview .group-head button {
   padding: 7px 20px;
   background: none;
@@ -153,16 +153,16 @@
 .swan-overview .group-head button > svg { color: var(--fg2); width: 16px; }
 .swan-overview .group-head button > span { font-size: 13px; color: var(--fg3); font-weight: 400; }
 .swan-overview .running-info { margin-inline-start: auto; gap: 7px; }
-.swan-overview .running-info > span { width: 6px; height: 6px; border-radius: 50%; background: #138461; }
-.swan-overview .best { color: #0c644f; font-weight: 600; }
+.swan-overview .running-info > span { width: 6px; height: 6px; border-radius: 50%; background: var(--good); }
+.swan-overview .best { color: var(--good); font-weight: 600; }
 .swan-overview .run.picked { background: var(--selected); }
-.swan-overview .run.picked > td { border-top: 1px solid #d2e3ff; font-weight: 500; }
+.swan-overview .run.picked > td { border-top: 1px solid color-mix(in srgb, var(--focus) 20%, var(--surface)); font-weight: 500; }
 .swan-overview .run.picked .method > svg { color: var(--focus); }
 .swan-overview .picked > td:first-child,
 .swan-overview .opened > td {
   box-shadow: inset 3px 0 var(--focus);
 }
-.swan-overview .opened > td { padding: 0; background: white; border: none; text-align: start; }
+.swan-overview .opened > td { padding: 0; background: var(--surface); border: none; text-align: start; }
 .swan-overview .interior {
   font-size: 13px;
   width: 0;
@@ -178,7 +178,7 @@
   top: 0;
   height: 1px;
   pointer-events: none;
-  background: #dce5ef;
+  background: var(--border);
 }
 .swan-overview .interior::after { top: auto; bottom: 0; }
 .swan-overview .specs,
@@ -231,7 +231,7 @@
 .swan-overview .id code { font-size: 12.5px; overflow-wrap: anywhere; white-space: normal; }
 .swan-overview .command {
   padding: 9px 12px;
-  background: #f6f8fb;
+  background: var(--inset);
   justify-content: space-between;
   gap: 14px;
   border-radius: 5px;
@@ -261,7 +261,7 @@
 }
 .swan-overview .results tr > *:first-child { text-align: start; width: 16%; }
 .swan-overview .results th { font-weight: 450; color: var(--fg2); }
-.swan-overview .results thead th { height: 32px; font-size: 12px; background: #f4f6f9; }
+.swan-overview .results thead th { height: 32px; font-size: 12px; background: var(--inset); }
 .swan-overview .results thead th:first-child { border-radius: 5px 0 0 5px; }
 .swan-overview .results thead th:last-child { border-radius: 0 5px 5px 0; }
 .swan-overview .results tbody tr + tr > * { border-top: 1px solid var(--hair); }
@@ -274,16 +274,16 @@
 }
 .swan-overview .checkpoints tbody tr { cursor: pointer; }
 .swan-overview .checkpoints tbody th button { color: var(--focus); }
-.swan-overview .results tbody tr[aria-current=step] { background: #edf4ff; }
+.swan-overview .results tbody tr[aria-current=step] { background: var(--selected); }
 .swan-overview .results tbody tr[aria-current=step] td,
 .swan-overview .results button[aria-pressed=true] {
   font-weight: 600;
-  color: #154da8;
+  color: var(--accent-ink);
 }
 .swan-overview .results small { font-size: 12px; color: var(--fg2); }
 
 @media (hover: hover) {
-  .swan-overview .select-field:hover { border-color: #abb9ca; }
+  .swan-overview .select-field:hover { border-color: var(--ink-3); }
   .swan-overview .subtitle button:hover,
   .swan-overview .command button:hover,
   .swan-overview .id:hover,
@@ -294,7 +294,7 @@
   }
   .swan-overview .run:hover:not(.picked),
   .swan-overview .checkpoints tbody tr:not([aria-current=step]):hover {
-    background: #f8faff;
+    background: var(--hover);
   }
 }
 

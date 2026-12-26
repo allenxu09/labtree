@@ -1,3 +1,4 @@
+import { motion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Activity, BookOpen, Bot, Box, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown,
@@ -92,8 +93,10 @@ export function WorkspaceHeader(p:Props) {
   const navItems=(items:NavView[],iconsOnly=false)=>items.map(key=>{
     const [label,Icon]=pages[key];
     const count=key==='pulse'?badge:key==='tasks'?live:0;
-    return <button key={key} className={cn('lt-nav',iconsOnly&&'justify-center')} aria-current={p.view===key?'page':undefined}
+    return <button key={key} className={cn('lt-nav lt-page-link relative isolate',iconsOnly&&'justify-center')} aria-current={p.view===key?'page':undefined}
       aria-label={label} title={iconsOnly?label:undefined} onClick={()=>choose(()=>p.onTab(key))}>
+      {p.view===key&&<motion.span layoutId="current-page" aria-hidden className="absolute inset-0 -z-10 rounded-md bg-hover-2"
+        transition={{duration:.18,ease:[.2,0,0,1]}}/>}
       <Icon size={16}/>
       {!iconsOnly&&<><span className="flex-1 text-left">{label}</span>
         {count>0&&<span className="rounded-md border border-black/5 bg-surface px-1.5 text-xs tabular-nums">{count}</span>}
@@ -110,7 +113,7 @@ export function WorkspaceHeader(p:Props) {
       {drawer&&<button aria-label="关闭筛选栏" className="absolute inset-0 z-40 bg-black/20 md:hidden" onClick={()=>setDrawer(false)}/>}
       <aside className={cn('absolute inset-y-0 left-0 z-40 w-[var(--rail)] flex-col border-r border-line bg-page px-2',
         drawer?'flex':'hidden',compact?'md:hidden':'md:flex')}>
-        <div className="flex h-14 shrink-0 items-center gap-1">
+        <div className="flex h-[52px] shrink-0 items-center gap-1">
           <button aria-label="项目首页" className="lt-top-button flex-1" onClick={()=>{setDrawer(false);p.onHome()}}>
             <LabTreeLogo className="size-5"/>LabTree
           </button>
@@ -133,7 +136,7 @@ export function WorkspaceHeader(p:Props) {
         {p.researchPanel}
       </aside>
     </>:!p.welcome&&<aside className="absolute inset-y-0 left-0 hidden w-[var(--rail)] flex-col border-r border-line bg-page p-2 pt-0 md:flex">
-      <div className="flex h-14 shrink-0 items-center gap-1">
+      <div className="flex h-[52px] shrink-0 items-center gap-1">
         <button aria-label="LabTree 项目首页" title="项目与示例" onClick={p.onHome} className={cn('flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 hover:bg-hover',compact&&'justify-center')}>
           <LabTreeLogo className="size-5 shrink-0"/>
           {!compact&&<><span className="font-medium tracking-tight">LabTree</span><span className="rounded-full bg-hover-2 px-2 py-0.5 text-xs">{example?'示例':'本地'}</span></>}
@@ -159,7 +162,7 @@ export function WorkspaceHeader(p:Props) {
       {!filters&&<button className={cn('lt-nav',compact&&'justify-center')} onClick={p.onHome} aria-label="项目与示例" title="项目与示例"><Layers3 size={16}/>{!compact&&'项目与示例'}</button>}
       {(research||a.snapshot)&&<button className={cn('lt-nav',compact&&'justify-center')} aria-current={p.view==='settings'?'page':undefined} onClick={p.onSettings} aria-label="设置" title="设置"><Settings size={16}/>{!compact&&'设置'}</button>}
     </aside>}
-    <header className="relative z-30 flex h-14 shrink-0 items-center gap-2 border-b border-line bg-page px-3 sm:px-5">
+    <header className="relative z-30 flex h-[52px] shrink-0 items-center gap-2 border-b border-line bg-page px-3 sm:px-5">
       {p.researchPanel&&<button className={cn("lt-icon", !compact&&"md:hidden!")} title="展开侧栏" aria-label="展开侧栏"
         onClick={()=>window.innerWidth<768?setDrawer(true):p.onCollapse()}><PanelLeftOpen size={16}/></button>}
       {p.welcome?<button className="flex items-center gap-2 font-medium" onClick={p.onHome}><LabTreeLogo className="size-5"/>LabTree</button>:
@@ -243,7 +246,7 @@ export function WorkspaceHeader(p:Props) {
           </div>}
         </div>}
         {p.onAttach&&<button className="lt-top-button" title="接入 Coding Agent" aria-label="接入 Coding Agent" onClick={p.onAttach}><Terminal size={16}/><span className="hidden lg:inline">接入</span></button>}
-        {p.onLead&&<button className="lt-top-button" aria-label="Lead 对话" aria-expanded={p.leadOpen} onClick={p.onLead}><Bot size={17}/><span className="hidden sm:inline">Lead</span></button>}
+        {p.onLead&&<button className="lt-top-button" aria-label="Lead 对话" title="Lead 对话 (⌘ / Ctrl + J)" aria-keyshortcuts="Meta+J Control+J" aria-expanded={p.leadOpen} onClick={p.onLead}><Bot size={17}/><span className="hidden sm:inline">Lead</span></button>}
       </div>
     </header>
   </>

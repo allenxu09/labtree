@@ -1,3 +1,6 @@
+import { MotionConfig } from 'motion/react';
+import { useAppearance } from './lib/theme';
+import { SectionTabs } from './components/ui/controls';
 import { ConversationView } from './components/autonomy/ConversationView';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Eye, SlidersHorizontal, Plus } from 'lucide-react';
@@ -93,6 +96,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(initialRouteRef.current.nodeId);
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
+  const { reducedMotion } = useAppearance(prefs);
   const [nav, setNav] = useState<NavView>(() => {
     if (initialRouteRef.current.tab) return initialRouteRef.current.tab;
     const dt = loadUserPrefs().defaultTab;
@@ -125,9 +129,10 @@ export default function App() {
   const returnTab = useRef<NavView>('pulse');
   const [filterHost, setFilterHost] = useState<HTMLDivElement|null>(null);
   const previousPage = useRef<NavView>('pulse');
-  const [compact, setCompact] = useState(false);
+  const compact = prefs.compactNavigation;
   const [attachOpen,setAttachOpen] = useState(false);
   const [leadOpen, setLeadOpen] = useState(false);
+  const [leadPinned, setLeadPinned] = useState(false);
   const [messageTask, setMessageTask] = useState<TaskRow|null>(null);
   const [initialTask, setInitialTask] = useState<string|null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -1038,9 +1043,22 @@ export default function App() {
   const workerRunning = !!autonomy.index.worker?.running;
   const inResearch = !!state && !isAutonomyView && !welcome;
   const landing = welcome && (showLauncher || !state?.nodes.length);
-  const hasDock = isAutonomyView && !welcome && !!autonomy.snapshot && autonomy.snapshot.mission.state !== 'draft';
+  const hasDock = !welcome && !!autonomy.snapshot && autonomy.snapshot.mission.state !== 'draft';
   useEffect(() => {
-    setLeadOpen(false);
+    if (!hasDock || formPage) return;
+    const toggle = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'j') return;
+      if (document.querySelector('dialog[open],[role="dialog"]:not(.lt-sheet)')) return;
+      e.preventDefault();
+      setMessageTask(null);
+      setLeadOpen(value => !value);
+    };
+    window.addEventListener('keydown', toggle);
+    return () => window.removeEventListener('keydown', toggle);
+  }, [hasDock,formPage]);
+  useEffect(() => {
+    if (!leadPinned || formPage) setLeadOpen(false);
+    setMessageTask(null);
     if (nav !== 'tasks' && nav !== 'conversation') setInitialTask(null);
     if (nav !== 'logs') previousPage.current = nav;
     if (nav !== 'dispatch') setOrchestrate(null);
@@ -1060,17 +1078,19 @@ export default function App() {
     setAttachOpen(false);
     setInitialTask(null);
     setLeadOpen(false);
+    setLeadPinned(false);
     setStartError('');
   },[autonomy.activeMissionId,state?.repo_root]);
   useEffect(()=>{document.title=(!landing&&projectTitle?projectTitle+' · ':'')+'LabTree'},[projectTitle,landing]);
   if (!demo && !legacyChecked && !state) return <div className="grid h-dvh place-items-center text-ink-3">正在打开项目…</div>;
   return (
+    <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
     <div data-compact={inResearch ? !sidebarOpen : compact} data-research={inResearch} className={cn('relative flex h-dvh min-w-0 flex-col overflow-hidden bg-page', !landing&&'lt-shell', !prefs.animationsEnabled && 'no-motion')}>
       <WorkspaceHeader
         current={landing?'':projectTitle} path={state?.repo_root} projects={projects} view={nav}
         welcome={landing} autonomy={autonomy}
         filterRef={setFilterHost} onBack={()=>handleSelectTab(previousPage.current)}
-        compact={inResearch ? !sidebarOpen : compact} onCollapse={inResearch ? handleToggleSidebar : ()=>setCompact(v=>!v)}
+        compact={inResearch ? !sidebarOpen : compact} onCollapse={inResearch ? handleToggleSidebar : ()=>handleChangePrefs({...prefs,compactNavigation:!compact})}
         researchPanel={inResearch&&<SidebarSeriesSection
           seriesMode={seriesMode}
           onSeriesModeChange={handleSeriesModeChange}
@@ -1097,7 +1117,7 @@ export default function App() {
         </>}
         onExplore={()=>createExploration()} onOrchestrate={openDispatch}
         onAttach={!welcome&&autonomy.snapshot?()=>setAttachOpen(true):undefined}
-        leadOpen={leadOpen} onLead={hasDock && !formPage ? ()=>setLeadOpen(v=>!v) : undefined}
+        leadOpen={leadOpen} onLead={hasDock && !formPage ? ()=>{setMessageTask(null);setLeadOpen(v=>!v)} : undefined}
         onNew={handleOpenNewProject} onOpen={()=>setOpenProject(true)} onConnect={()=>setConnectOpen(true)}
         onProject={handleSwitchProject} onHome={home} onTab={handleSelectTab}
         onSearch={()=>setPaletteOpen(true)} onSettings={()=>openSettings()}
@@ -1126,13 +1146,11 @@ export default function App() {
           {formPage && !welcome && (
             <div className="mx-auto w-full max-w-[860px] px-4 pb-8 sm:px-7">
               {nav === 'settings' && (
-                <nav aria-label="设置分类" className="mb-5 flex gap-5 overflow-x-auto border-b border-line pt-2 sm:gap-7">
-                  {(Object.keys(sections) as SettingsTab[]).map(tab => (
-                    (tab === 'mission' || tab === 'protocols' ? autonomy.snapshot : !demo && state) &&
-                    <button key={tab} className="lt-section-tab" aria-pressed={tab === currentSection}
-                      onClick={() => setSettingsTab(tab)}>{sections[tab]}</button>
-                  ))}
-                </nav>
+                <SectionTabs label="设置分类" className="mb-5 pt-2"
+                  options={(Object.keys(sections) as SettingsTab[])
+                    .filter(tab=>tab==='mission'||tab==='protocols' ? autonomy.snapshot : !demo && state)
+                    .map(value=>({value,label:sections[value]}))}
+                  value={currentSection} onChange={setSettingsTab}/>
               )}
               {nav !== 'settings' && <div className="h-6" />}
               {(nav === 'new-mission' || (nav === 'settings' && currentSection === 'mission' && autonomy.snapshot)) && (
@@ -1378,8 +1396,6 @@ export default function App() {
         </main>
 
         </div>
-      </div>
-        {/* Persistent Real-State Execution & Resource Dock (Autonomy Views) */}
         {hasDock && autonomy.snapshot && (
           <ExecutionBar
             key={autonomy.snapshot.mission.id}
@@ -1391,7 +1407,7 @@ export default function App() {
             snapshot={autonomy.snapshot}
             leadOpen={leadOpen} setLeadOpen={setLeadOpen}
             message={messageTask} setMessage={setMessageTask}
-            hidden={formPage || (nav==='logs'&&!leadOpen)}
+            pinned={leadPinned} setPinned={setLeadPinned}
             isDemo={autonomy.mode === 'demo'}
             onRequestControl={handleRequestControl}
             onSendMessage={async (targets, text) => {
@@ -1399,6 +1415,7 @@ export default function App() {
             }}
           />
         )}
+      </div>
 
       {attachOpen&&autonomy.snapshot&&<AgentLink snapshot={autonomy.snapshot} demo={demo}
         path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>setAttachOpen(false)}/>}
@@ -1464,5 +1481,6 @@ export default function App() {
         />
       )}
     </div>
+    </MotionConfig>
   );
 }

@@ -1,3 +1,4 @@
+import { SectionTabs } from '../ui/controls';
 import { NextRound } from './NextRound';
 import { firstMetric, metricValue } from '../../autonomy/activity';
 import { useEffect, useMemo, useState } from 'react';
@@ -588,43 +589,9 @@ export function PulseView({
                     ))}
                   </select>
                 </label>
-                <div
-                  role="tablist"
-                  className="hidden min-w-0 max-w-full gap-5 overflow-x-auto sm:flex"
-                  aria-label="探索详情"
-                  onKeyDown={(event) => {
-                    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
-                    event.preventDefault();
-                    const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]'));
-                    const index = tabs.indexOf(event.target as HTMLButtonElement);
-                    const next =
-                      event.key === 'Home'
-                        ? 0
-                        : event.key === 'End'
-                          ? tabs.length - 1
-                          : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-                    tabs[next].focus();
-                  }}
-                >
-                  {compactTabs.map(([key, label]) => (
-                    <button
-                      key={key}
-                      id={'pulse-tab-' + key}
-                      role="tab"
-                      type="button"
-                      aria-selected={overviewSubTab === key}
-                      aria-controls="pulse-panel"
-                      tabIndex={overviewSubTab === key ? 0 : -1}
-                      onClick={() => setOverviewSubTab(key)}
-                      className={cn(
-                        'h-10 shrink-0 cursor-pointer border-b-2 text-sm font-medium leading-5 transition-colors hover:text-ink',
-                        overviewSubTab === key ? 'border-ink font-medium text-ink' : 'border-transparent text-ink-3',
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                <SectionTabs className="hidden max-w-full sm:block" label="探索详情" panel="pulse-panel"
+                  value={overviewSubTab} onChange={setOverviewSubTab}
+                  options={compactTabs.map(([value,label])=>({value,label}))}/>
                 {quickComparePair && (
                   <Button size="sm" variant="outline" className="mb-1" onClick={compare}>
                     <GitCompare className="size-4" />
@@ -637,7 +604,7 @@ export function PulseView({
                 className="flex min-w-0 flex-col gap-3"
                 id="pulse-panel"
                 role="tabpanel"
-                aria-labelledby={'pulse-tab-' + overviewSubTab}
+                aria-labelledby={'pulse-panel-' + overviewSubTab}
               >
                 {overviewSubTab === 'results' && (
                   <>

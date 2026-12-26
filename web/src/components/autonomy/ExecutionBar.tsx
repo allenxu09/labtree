@@ -2,7 +2,7 @@ import { taskInstruction } from '../../autonomy/activity';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowUp, AtSign, Check, ChevronDown, Ellipsis, History,
-  Pause, Play, SlidersHorizontal, X,
+  Maximize2, Minimize2, Pause, Pin, PinOff, Play, SlidersHorizontal, X,
 } from 'lucide-react';
 import { formatUnixTime, TASK_STATE_META } from '../../autonomy/lineage';
 import type {
@@ -10,6 +10,7 @@ import type {
 } from '../../autonomy/types';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
+import { Surface } from '../ui/layers';
 import { MarkdownView } from './MarkdownView';
 
 interface ExecutionBarProps {
@@ -19,7 +20,8 @@ interface ExecutionBarProps {
   setMessage: (value: TaskRow | null) => void;
   leadOpen: boolean;
   setLeadOpen: (value: boolean) => void;
-  hidden: boolean;
+  pinned: boolean;
+  setPinned: (value: boolean) => void;
   isDemo: boolean;
   workerRunning: boolean;
   onRequestControl: (action: ControlAction, scope?: { node?: string | null; task?: string | null }) => void;
@@ -46,20 +48,33 @@ export function canHandoff(task: TaskRow) {
 
 export function ExecutionBar({
   snapshot, nodes = [], isDemo, workerRunning, onRequestControl, onSendMessage,
-  onExecuteAction, onOrchestrate, onSettings, onConversation, onStart, message, setMessage, leadOpen, setLeadOpen, hidden,
+  onExecuteAction, onOrchestrate, onSettings, onConversation, onStart, message, setMessage, leadOpen, setLeadOpen, pinned, setPinned,
 }: ExecutionBarProps) {
   const { mission, tasks, events } = snapshot;
   const { state, spec } = mission;
   const [referencing, setReferencing] = useState(false);
-  const panel:Panel|null = referencing ? 'refs' : leadOpen ? 'history' : null;
+  const [full,setFull] = useState(false);
+  const [wide,setWide] = useState(()=>window.matchMedia('(min-width: 1100px)').matches);
+  useEffect(()=>{
+    const screen=window.matchMedia('(min-width: 1100px)');
+    const resize=()=>setWide(screen.matches);
+    screen.addEventListener('change',resize);
+    return ()=>screen.removeEventListener('change',resize);
+  },[]);
+  const shown=leadOpen || !!message;
+  const docked=wide && pinned && !full && !message;
+  const panel:Panel = referencing ? 'refs' : 'history';
   const [intent, setIntent] = useState<Intent>('discuss');
-  const [text, setText] = useState('');
+  // A task message must never pick up an unfinished prompt intended for the Lead.
+  const [drafts,setDrafts] = useState<Record<string,string>>({});
+  const recipient = message?.id ?? 'lead';
+  const text = drafts[recipient] ?? '';
+  const setText = (value:string) => setDrafts(current=>({...current,[recipient]:value}));
   const [references, setReferences] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState('');
   const [query, setQuery] = useState('');
-  const [focused, setFocused] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLDetailsElement>(null);
@@ -85,9 +100,13 @@ export function ExecutionBar({
   ];
   const filtered = refs.filter((r) => (r.label + r.id).toLowerCase().includes(query.toLowerCase()));
   const open = (next: Panel | null) => {
-    setReferencing(next === 'refs' && panel !== 'refs');
-    if(next !== 'refs' && panel !== 'refs') setLeadOpen(next === 'history' && !leadOpen);
+    setReferencing(next === 'refs' && !referencing);
     setQuery('');
+  };
+  const close=()=>{
+    setLeadOpen(false);
+    setMessage(null);
+    setReferencing(false);
   };
 
   useEffect(() => {
@@ -95,15 +114,16 @@ export function ExecutionBar({
     if (!input) return;
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight, 112) + 'px';
-  }, [text]);
+  }, [text,shown,docked]);
   useEffect(() => {
     if (panel === 'history' && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [panel, conversation.length]);
+  }, [panel, conversation.length, shown, docked]);
 
   useEffect(() => {
     setReferencing(false);
-    if (message || leadOpen) composer.current?.focus();
-  }, [message,leadOpen]);
+    if (!shown) setFull(false);
+    if (shown) composer.current?.focus();
+  }, [message,leadOpen,docked]);
   const send = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!text.trim() || busy || (!message && (leadReason || (currentIntent === 'execute' && blocked)))) return;
@@ -115,12 +135,12 @@ export function ExecutionBar({
         await onSendMessage([message.id], text.trim());
         setReceipt(isDemo ? '示例仅记录，不会实际发送。' : '已留言，后续调用时可见。');
         setMessage(null);
+        setLeadOpen(true);
       } else {
         await onExecuteAction({ op: 'lead', intent: currentIntent, ...(followUp && {after_completion: true}), text: text.trim(), targets: references });
         setIntent('discuss');
         setReferences([]);
         setReferencing(false);
-        setLeadOpen(true);
         if (isDemo) setReceipt('示例仅记录，不调用模型。');
         else if (offline) setReceipt('已入队，启动调度器后处理。');
       }
@@ -145,11 +165,12 @@ export function ExecutionBar({
   };
   const controls = (action: ControlAction) => {
     if (more.current) more.current.open = false;
+    close();
     onRequestControl(action);
   };
   const sectionLabel = { history: '与 Lead 对话', refs: '添加引用' };
   const toggleReference = (id: string) => {
-    setText((prev) => prev.replace(/@$/, ''));
+    setText(text.replace(/@$/, ''));
     setReferences((prev) => prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]);
   };
   const closePanel = () => {
@@ -163,28 +184,34 @@ export function ExecutionBar({
     followUp ? (leadReason || (state==='discussion' ? '与 Lead 讨论这个目标…' : '追问本次结果，不重启实验…')) :
     !leadReason && offline && intent === 'discuss' ? '问 Lead…' : leadReason || intents[intent][1];
 
-  return (
-    <footer hidden={hidden}
-      className="relative z-20 shrink-0 border-t border-line bg-surface text-sm"
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          if (more.current?.open) more.current.open = false;
-          else if (message) setMessage(null);
-          else closePanel();
-        }
-      }}
-    >
-      <div className="mx-auto max-w-[1500px] px-4 md:px-6">
-        {panel && (
-          <section className="border-b border-line py-2" aria-label={sectionLabel[panel]}>
+  const title=message?'发送留言':sectionLabel[panel];
+  const actions=!message&&<>
+    <Button variant="ghost" size="icon" className="max-[1099px]:hidden" aria-label={pinned?'取消固定':'固定面板'}
+      title={pinned?'取消固定':'固定面板'} onClick={()=>{setFull(false);setPinned(!pinned)}}>
+      {pinned?<PinOff size={15}/>:<Pin size={15}/>}
+    </Button>
+    <Button variant="ghost" size="icon" aria-label={full?'退出全屏':'全屏对话'} title={full?'退出全屏':'全屏对话'} onClick={()=>setFull(!full)}>
+      {full?<Minimize2 size={15}/>:<Maximize2 size={15}/>}
+    </Button>
+  </>;
+  const content=(
+    <div className="mx-auto flex min-h-0 w-full max-w-[860px] flex-1 flex-col px-4 text-sm"
+      onKeyDown={event=>{
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        if (more.current?.open) more.current.open=false;
+        else if (referencing) closePanel();
+        else if (docked) close();
+        else return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}>
+          <section className="flex min-h-0 flex-1 flex-col border-b border-line py-2" aria-label={title}>
             <div className="mb-1 flex min-h-8 items-center gap-3">
-              <h2 className="text-heading-14">{sectionLabel[panel]}</h2>
-              <span className="min-w-0 flex-1 truncate text-copy-13 text-ink-2">{spec.goal}</span>
-              {panel === 'history' && <Button size="sm" variant="ghost" onClick={onConversation}>全部会话</Button>}
+              <span className="min-w-0 flex-1 truncate text-copy-13 text-ink-2" title={spec.goal}>{spec.goal}</span>
+              {panel === 'history' && <Button size="sm" variant="ghost" onClick={()=>{close();onConversation()}}>全部会话</Button>}
               {panel === 'refs' && <Button size="sm" variant="outline" onClick={closePanel}>完成</Button>}
-              <Button size="icon" variant="ghost" aria-label="收起" onClick={closePanel} className={buttonStyle}><X className="size-4" /></Button>
             </div>
-            <div ref={scroll} className="max-h-[min(42dvh,24rem)] overflow-auto overscroll-contain text-copy-13">
+            <div ref={scroll} className="min-h-0 flex-1 overflow-auto overscroll-contain text-copy-13">
               {panel === 'history' && (
                 <div className="space-y-4 py-3">
                   {!conversation.length && <p className="text-ink-2">尚无对话。可以从一个问题开始。</p>}
@@ -230,7 +257,6 @@ export function ExecutionBar({
               </>}
             </div>
           </section>
-        )}
 
         {(receipt || error) && (
           <div className={cn('flex items-center justify-between gap-2 pt-1 text-copy-13', error ? 'text-red' : 'text-ink-2')} role="status">
@@ -238,14 +264,13 @@ export function ExecutionBar({
             <Button size="icon" variant="ghost" aria-label="关闭提示" onClick={() => { setError(''); setReceipt(''); }}><X className="size-4" /></Button>
           </div>
         )}
-        {(message || references.length > 0 || (focused && !panel)) && (
+        {(message || references.length > 0 || isDemo || followUp || currentIntent === 'execute') && (
           <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-auto overscroll-contain pt-2 text-copy-13 text-ink-2">
-            {message ? <button className={linkStyle} onClick={() => setMessage(null)}>留言给 {message.id}<X className="size-3" /></button> :
-              <span className="mr-2 max-w-full truncate">当前目标　{spec.goal}</span>}
+            {message && <button className={linkStyle} onClick={close}>留言给 {message.id}<X className="size-3" /></button>}
             {isDemo && <span className="text-ink-2">示例仅记录，不执行</span>}
-            {!message && !isDemo && followUp && <span className="text-ink-2 sm:hidden">只读追问 · 每条单独调用一次 {spec.providers[0]}</span>}
+            {!message && !isDemo && followUp && <span className="text-ink-2">只读追问 · 每条单独调用一次 {spec.providers[0]}</span>}
             {!message && !isDemo && currentIntent === 'execute' && <span className="text-orange">{blocked ? '先处理阻塞决定' : '发送后将允许执行'}</span>}
-            {references.map((id) => (
+            {!message && references.map((id) => (
               <button key={id} className={cn(linkStyle, 'max-w-full bg-hover')} onClick={() => setReferences(references.filter((v) => v !== id))}>
                 <span className="truncate">@{refs.find((r) => r.id === id)?.label || id}</span><X className="size-3" />
               </button>
@@ -253,8 +278,8 @@ export function ExecutionBar({
           </div>
         )}
 
-        <div className="flex items-center gap-1 py-2 sm:gap-2">
-          <form onSubmit={send} className="flex min-w-0 flex-1 items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 focus-within:border-ink sm:gap-1">
+        <div className="flex flex-wrap items-center gap-1 py-3">
+          <form onSubmit={send} className="flex w-full min-w-0 items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 focus-within:border-ink sm:gap-1">
             {!message && !leadReason && <>
               <div className="relative shrink-0">
                 <select aria-label="Lead 意图" value={currentIntent} disabled={busy || !!leadReason}
@@ -274,7 +299,6 @@ export function ExecutionBar({
             <textarea ref={composer} rows={1} aria-label={message ? '定向留言' : '发送给 Lead'} value={text} placeholder={intentHint}
               className="min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-base leading-5 placeholder:whitespace-nowrap focus:outline-none sm:text-sm"
               disabled={busy || (!!leadReason && !message)}
-              onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
               onChange={(e) => { setText(e.target.value); if (!message && /(^|\s)@$/.test(e.target.value) && panel !== 'refs') open('refs'); }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -282,7 +306,6 @@ export function ExecutionBar({
                   e.currentTarget.form?.requestSubmit();
                 }
               }} />
-            {followUp && !message && !isDemo && <span className="hidden shrink-0 px-2 text-copy-13 text-ink-2 sm:inline">只读 · 1 次 {spec.providers[0]}</span>}
             <Button type="submit" size="icon" className={cn(buttonStyle, 'shrink-0')} aria-label={message ? '发送留言' : '发送给 Lead'}
               disabled={!text.trim() || busy || (!message && (!!leadReason || (currentIntent === 'execute' && blocked)))}>
               <ArrowUp className="size-4" />
@@ -300,12 +323,12 @@ export function ExecutionBar({
               <SlidersHorizontal className="size-4" />编排
             </Button>
           )}
-          <details ref={more} className="relative shrink-0" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.open = false; }}>
+          <details ref={more} className="relative ml-auto shrink-0" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.open = false; }}>
             <summary className="flex size-11 cursor-pointer list-none items-center justify-center rounded-md hover:bg-hover sm:size-9 [&::-webkit-details-marker]:hidden" aria-label="更多操作" title="更多操作">
               <Ellipsis className="size-4" />
             </summary>
             <div className="absolute right-0 bottom-full z-40 mb-2 grid max-h-[calc(100dvh-96px)] w-48 overflow-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-overlay">
-              <button className={linkStyle} onClick={() => { more.current!.open = false; onConversation(); }}><History className="size-4" />全部会话</button>
+              <button className={linkStyle} onClick={() => { close(); onConversation(); }}><History className="size-4" />全部会话</button>
               {!message && !leadReason && <button className={cn(linkStyle, 'sm:hidden')} onClick={() => { more.current!.open = false; open('refs'); }}><AtSign className="size-4" />引用对象</button>}
               {!terminal && state !== 'draft' && <>
                 <button className={cn(linkStyle, 'sm:hidden')} onClick={() => { more.current!.open = false; onOrchestrate(); }}><SlidersHorizontal className="size-4" />手动编排</button>
@@ -323,7 +346,13 @@ export function ExecutionBar({
             </div>
           </details>
         </div>
-      </div>
-    </footer>
+    </div>
   );
+  if (docked) return shown ? <aside aria-label="Lead 面板" className="flex w-[388px] shrink-0 flex-col border-l border-line bg-surface">
+    <div className="flex items-center gap-1 border-b border-line px-4 py-2.5">
+      <h2 className="mr-auto text-sm font-medium">{title}</h2>{actions}
+      <Button size="icon" variant="ghost" aria-label="关闭 Lead" onClick={close}><X size={16}/></Button>
+    </div>{content}
+  </aside> : null;
+  return <Surface open={shown} initialFocus={leadReason && !message ? undefined : composer} sheet full={full} title={title} onClose={close} actions={actions}>{content}</Surface>;
 }

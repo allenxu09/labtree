@@ -82,7 +82,7 @@ function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: s
         {task.node && <button className="underline underline-offset-2 hover:text-ink" onClick={() => onJumpToNode(task.node!)}>{task.node}</button>}
         <span>{task.provider ? providerName[task.provider] : String(task.request.target || task.request.provider || '本地')}</span>
         {task.kind !== 'run' && <span>{actual ? '调用' : '计划'} · {String(runtime.model || '默认模型')} · Effort {String(runtime.effort || '默认')}</span>}
-        {actual?.transport && <span>{actual.transport === 'app-server' ? 'App Server' : 'CLI'}</span>}
+        {actual?.transport && <span>{actual.transport === 'app-server' ? 'App Server' : actual.transport === 'acp' ? 'ACP' : 'CLI'}</span>}
         {actual?.continued_from && <button className="hover:underline" onClick={()=>select(actual.continued_from)}>
           {task.session ? '续接上一轮' : '尝试续接'} ↗
         </button>}

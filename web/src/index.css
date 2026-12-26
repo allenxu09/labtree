@@ -3,13 +3,11 @@
 @import "tailwindcss";
 @import "@xyflow/react/dist/style.css";
 
-/* ──────────────────────────────────────────────────────────
- * Design tokens adapted from beautiful-ui (MIT)
- * Cool near-white canvas, pure white surfaces, solid hairline
- * borders, layered subtle shadows, restrained semantic tints.
- * ────────────────────────────────────────────────────────── */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+/* Design tokens adapted from beautiful-ui (MIT). */
 :root {
-  /* Vercel Geist Light Palette (design.md) */
+  color-scheme: light;
   --page: #fafafa;
   --canvas: #fafafa;
   --surface: #ffffff;
@@ -19,6 +17,7 @@
 
   /* High-contrast WCAG AA+ neutral inks */
   --ink: #171717;
+  --action-hover: #383838;
   --ink-2: #4d4d4d;
   --ink-3: #666666;
 
@@ -48,20 +47,57 @@
   --shadow-overlay: 0 16px 40px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.08);
 
   /* Emil Design Engineering strong ease-out */
+  --motion-fast: 100ms;
+  --motion-base: 180ms;
+  --motion-panel: 220ms;
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
 
   /* Backward-compatible aliases */
-  --background-default: #ffffff;
-  --background-higher: #f8f9fa;
-  --background-active: #f3f4f6;
-  --outline-default: #d1d7dd;
-  --outline-dimmer: #e5e8eb;
-  --outline-dimmest: #f2f2f2;
-  --foreground-default: #111827;
-  --foreground-dimmer: #555555;
-  --foreground-dimmest: #9ca3af;
-  --primary-default: #1c74dd;
-  --primary-soft: #f0f7ff;
+  --background-default: var(--surface);
+  --background-higher: var(--page);
+  --background-active: var(--hover);
+  --outline-default: var(--line-strong);
+  --outline-dimmer: var(--line);
+  --outline-dimmest: var(--line-soft);
+  --foreground-default: var(--ink);
+  --foreground-dimmer: var(--ink-2);
+  --foreground-dimmest: var(--ink-3);
+  --primary-default: var(--accent);
+  --primary-soft: var(--accent-tint);
+}
+
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --page: #0a0a0a;
+  --canvas: #0a0a0a;
+  --surface: #141414;
+  --inset: #101010;
+  --hover: #202020;
+  --hover-2: #292929;
+  --ink: #ededed;
+  --action-hover: #d4d4d4;
+  --ink-2: #bdbdbd;
+  --ink-3: #a1a1a1;
+  --line: #2e2e2e;
+  --line-strong: #454545;
+  --line-soft: #232323;
+  --field: #101010;
+
+  --accent: #52a8ff;
+  --accent-ink: #70b8ff;
+  --accent-tint: #0c2340;
+  --green: #62d290;
+  --green-tint: #0f2b1c;
+  --orange: #ffb547;
+  --orange-tint: #37230b;
+  --red: #ff8a80;
+  --red-tint: #3a141b;
+
+  --shadow-hairline: 0 0 0 1px var(--line);
+  --shadow-btn: 0 1px 3px rgb(0 0 0 / .3);
+  --shadow-card: var(--shadow-hairline);
+  --shadow-raised: 0 4px 12px rgb(0 0 0 / .35), 0 0 0 1px var(--line-strong);
+  --shadow-overlay: 0 16px 40px rgb(0 0 0 / .5), 0 0 0 1px var(--line-strong);
 }
 
 @theme inline {
@@ -75,6 +111,7 @@
   --color-hover-2: var(--hover-2);
   --color-field: var(--field);
   --color-ink: var(--ink);
+  --color-action-hover: var(--action-hover);
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
   --color-line: var(--line);
@@ -98,7 +135,7 @@
 
   --radius-chip: 6px;
   --radius-control: 6px;
-  --radius-card: 6px;
+  --radius-card: 8px;
   --radius-window: 12px;
 }
 
@@ -126,13 +163,13 @@
   }
 
   ::selection {
-    background-color: #111113;
-    color: #ffffff;
+    background-color: var(--ink);
+    color: var(--surface);
   }
 
   input::placeholder,
   textarea::placeholder {
-    color: #666a73;
+    color: var(--ink-3);
     opacity: 1;
   }
 
@@ -273,11 +310,11 @@
 }
 
 .animate-pop-in {
-  animation: pop-in 180ms var(--ease-out-strong) both;
+  animation: pop-in var(--motion-base) var(--ease-out-strong) both;
 }
 
 .animate-fade-up {
-  animation: fade-up 180ms var(--ease-out-strong) both;
+  animation: fade-up var(--motion-base) var(--ease-out-strong) both;
 }
 
 .edge-flowing {
@@ -285,21 +322,20 @@
   animation: flow-dash 1.1s linear infinite;
 }
 
-/* User preference or OS reduced-motion toggle */
+/* The root class combines the saved choice and the OS preference. */
+.no-motion,
 .no-motion *,
 .no-motion *::before,
-.no-motion *::after {
-  animation-duration: 0.001ms !important;
-  transition-duration: 0.001ms !important;
+.no-motion *::after,
+.no-motion *::backdrop {
+  animation-delay: 0s !important;
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-delay: 0s !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .animate-pop-in,
-  .animate-fade-up,
-  .edge-flowing {
-    animation: none !important;
-  }
-}
+.no-motion button:active { scale: none !important; }
 
 /* Clean React Flow overrides */
 .react-flow__attribution {
@@ -356,7 +392,7 @@ body:has(dialog[open]) { overflow: hidden; }
   width: 100%; min-width: 0; height: 36px; background: var(--surface); color: var(--ink);
   padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 14px;
 }
-.lt-input:focus { outline: 2px solid #0002; outline-offset: 1px; border-color: var(--ink-3); }
+.lt-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--ink-3); }
 .lt-dialog { width: min(480px, calc(100% - 32px)); max-height: 88dvh; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-overlay); }
 .lt-dialog h2 { font-size: 16px; font-weight: 500; letter-spacing: -.02em; }
 .lt-menu { position: absolute; z-index: 45; top: calc(100% + 8px); padding: 6px; background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-raised); max-height: calc(100dvh - 78px); overflow: auto; overscroll-behavior: contain; }
@@ -396,7 +432,7 @@ body:has(dialog[open]) { overflow: hidden; }
   background: var(--surface);
   box-shadow: 0 12px 24px -8px rgb(0 0 0 / .12);
 }
-.lt-search::backdrop { background-color: rgb(255 255 255 / .62); }
+.lt-search::backdrop { background-color: color-mix(in srgb, var(--page) 62%, transparent); }
 
 .lt-shell[data-research=true] { --rail: 248px; }
 @media (min-width: 768px) {
@@ -415,3 +451,27 @@ body:has(dialog[open]) { overflow: hidden; }
 }
 .lt-section-tab:hover { color: var(--ink); }
 .lt-section-tab[aria-pressed=true] { color: var(--ink); border-color: currentColor; font-weight: 500; }
+
+/* Older pages still use literal Tailwind palette utilities. Keep those readable
+   during the incremental move to semantic colors. */
+[data-theme=dark] .lt-shell {
+  .bg-white, [class~="bg-white/95"] { background-color: var(--surface); }
+  :is([class~="bg-[#FAFAFB]"], [class~="bg-[#F8F9FA]"]) { background-color: var(--inset); }
+  :is([class~="bg-[#F3F4F6]"], [class~="bg-[#E5E8EB]"]) { background-color: var(--hover); }
+  :is([class~="hover:bg-[#FAFAFB]"], [class~="hover:bg-[#F3F4F6]"], [class~="hover:bg-[#F9FAFB]"], [class~="hover:bg-[#EFEFF1]"]):hover { background-color: var(--hover); }
+  :is([class~="border-[#E5E8EB]"], [class~="border-[#F0F2F5]"]) { border-color: var(--line); }
+  :is([class~="border-[#171717]"], [class~="focus:border-[#171717]"]:focus) { border-color: var(--ink); }
+  :is([class~="text-[#111827]"], [class~="hover:text-[#111827]"]:hover) { color: var(--ink); }
+  :is([class~="text-[#374151]"], [class~="text-[#555555]"], [class~="hover:text-[#374151]"]:hover) { color: var(--ink-2); }
+  :is([class~="text-[#9CA3AF]"], [class~="text-[#6B7280]"], [class~="text-[#8C939D]"]) { color: var(--ink-3); }
+  :is([class~="bg-[#171717]"], [class~="bg-[#111827]"]) { background-color: var(--ink); }
+  :is(.bg-ink, .bg-red, [class~="bg-[#171717]"], [class~="bg-[#111827]"]).text-white { color: var(--surface); }
+  :is([class~="bg-[#F0F7FF]"], [class~="bg-[#EAF3FF]"], [class~="bg-[#E2EEFF]"]) { background-color: var(--accent-tint); }
+  [class~="border-[#D6E8FF]"] { border-color: var(--line-strong); }
+  :is([class~="text-[#1C74DD]"], [class~="hover:text-[#1C74DD]"]:hover) { color: var(--accent-ink); }
+  [class~="text-[#4e9553]"] { color: var(--green); }
+  [class~="bg-[#f1f8f2]"] { background-color: var(--green-tint); }
+  .react-flow { --xy-background-color-default: var(--page); --xy-controls-button-color-default: var(--ink); }
+  .recharts-cartesian-grid line { stroke: var(--line); }
+  .recharts-text { fill: var(--ink-3); }
+}

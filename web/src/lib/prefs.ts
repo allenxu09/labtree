@@ -1,7 +1,11 @@
 export type DisplayTimezone = 'Asia/Shanghai' | 'local' | 'UTC';
 export type DefaultViewTab = 'pulse' | 'explore' | 'overview' | 'charts' | 'storyline';
 
+export type Theme = 'system' | 'light' | 'dark';
+
 export interface UserPrefs {
+  theme: Theme;
+  compactNavigation: boolean;
   sparklineWindowMin: 5 | 10 | 30 | 60;
   defaultDiffOnly: boolean;
   defaultSmoothing: number;
@@ -16,6 +20,8 @@ export interface UserPrefs {
 const STORAGE_KEY = 'labtree:prefs:v1';
 
 export const DEFAULT_PREFS: UserPrefs = {
+  theme: 'system',
+  compactNavigation: false,
   sparklineWindowMin: 10,
   defaultDiffOnly: true,
   defaultSmoothing: 0.5,
@@ -35,6 +41,7 @@ export function loadUserPrefs(): UserPrefs {
     return {
       ...DEFAULT_PREFS,
       ...parsed,
+      theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : 'system',
     };
   } catch {
     return DEFAULT_PREFS;
