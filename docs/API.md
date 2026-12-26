@@ -16,7 +16,7 @@ curl -fsS -H "Authorization: Bearer $LT_TOKEN" "$LT_API"
 
 服务只监听回环地址。接口列表见 [Swagger](http://127.0.0.1:8876/docs)，机器可读版本在 `/openapi.json`。独立服务只提供下述自主探索 API，不托管旧 SPA。React 开发时可从 `http://localhost:5173` 或 `http://127.0.0.1:5173` 直连 8876。本分支 Vite 默认把 `/api` 代理至 `127.0.0.1:8876`。若需要旧页面与新 API 共存，使用同一预览项目的 `./examples/preview ui --port 8876 --no-open` 代替独立服务。旧功能沿用原有 `/api/*`，新增路由独立鉴权。
 
-**数据边界**　`fork` 和 `verdict` 会改变同一项目目录的实验树。独立的服务和操作员目录无法替代单独的项目目录。只读导入仍在规划，见[运行手册](ARCHITECTURE.md)。
+**数据边界**　`fork` 和 `verdict` 会改变同一项目目录的实验树。独立的服务和操作员目录无法替代单独的项目目录。旧项目的只读快照、独立导入、跨标签页写入检查与升级兼容性见[接入说明](LEGACY.md)。
 
 API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地操作员授权，切换项目后换令牌并重连。只在内存持有，不放在 URL、打包环境变量、浏览器长期存储或日志中。请求体使用 `application/json`。时间均为 Unix 秒。
 
@@ -37,6 +37,7 @@ API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地�
 | POST /budget/preview | 只读预算预览，输入和限制见第 5 节 |
 | GET /missions/{mid}/insights | 机制覆盖、来源归因、待验证想法与可纠正的偏好 |
 | GET /missions/{mid} | 目标快照，包含历史轮次，结构见第 4 节 |
+| POST /missions/{mid}/plan | 只读展开一份 `batch`，返回组合、已有尝试、可派发项数、额度和 `plan_id` |
 | POST /missions/{mid}/actions | 一次一条动作。成功 200 返回 `{"id":"…"}`。可传 `Idempotency-Key` 防止重发 |
 | GET /missions/{mid}/report | 可选 `node`、`since`、`until`，返回 `{"markdown":"…"}` |
 | GET /tasks/{ident}/context | `{prompt, sent, revision}`。排队任务为预览，执行后保留实际组装的提示。计算作业的 prompt 为空 |
@@ -111,6 +112,23 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 - 盲评由前端打乱顺序并在选择前隐藏证据信息。winner 是固定候选 ID 或 both、neither、skip。location 是可扩展的 JSON 对象。图片坐标均为 0–1，曲线使用 metric、start、end，文本使用 quote，PDF 使用 page。
 - `reply` 回应反馈、决策或消息。回复和实际调整预算是独立操作。阻塞分支恢复时检查 held 队列。消息在后续调用读取，不注入已发送的提示词。
 - 已有历史不会因修改目标重算。换协议用新 protocol 的 supersedes。自动评测和人工评价分开。运行文件以该次 output 目录为根。小文件自动快照，大文件用 reference 登记并在读取时比对摘要。
+
+### 登记输入、评测和实验组
+
+使用已启用的独立项目。完整运行示例见[从零跑 CPU 评测](EXPERIMENTS.md)。以下前两行分别提交至 `/missions/{mid}/actions`，将返回的实际 ID 代入第三行，先提交至 `/missions/{mid}/plan`。命令和评测器名称来自同一目标机器的本机策略。
+
+```jsonl
+{"op":"checkpoint","node":"octagon","name":"八边形","version":"v1","params":{"rule":"octagon"}}
+{"op":"protocol","name":"边界附近","dataset":"edge","dataset_version":"v1","split":"test","command":"predict","evaluator":"measure","directions":{"accuracy":"max","recall":"max"}}
+{"op":"batch","name":"复验","target":"local","checkpoints":["checkpoint-ID"],"protocols":["protocol-ID"],"seeds":[42,43]}
+```
+
+- `checkpoint` 的 `artifact` 可指向同一目标中该方案的已有成果。方案内版本标识唯一。`protocol.supersedes` 指向同目标旧协议，旧分数仍使用原协议 ID。
+- `checkpoints` 与 `nodes` 二选一。`protocols` 与仅运行不评分的 `command` 二选一。可选 `params` 固定值、`axes` 参数网格或 `cases` 指定组合。网格和指定组合互斥。参数值支持字符串、数字和布尔值。单批上限 256 个组合。
+- 预览的 `cells` 包含身份 `key`、`node`、`checkpoint`、`protocol`、`seed`、`variant`、完整 `params`、可用状态 `state`、是否可派发 `eligible`、采用的 `task`、历次 `attempts` 和 `score` 事件 ID。`count` 表示所选范围内可派发的项数，`remaining` 是本轮剩余次数，`blocked` 给出阻塞原因。`over_budget` 为真时可以缩小范围。
+- 确认时在同一请求中补上 `plan_id`，可用 `only` 指定要派发的单元格 key 数组。将请求发给 `/actions` 并传 `Idempotency-Key`。输入或状态变化后返回 409，需要重新预览。成功后返回 `batch` 事件 ID，成员位于事件的 `body.members`。计划、权限或额度校验失败时不会部分入队。
+- `force:true` 允许重跑已有结果，需重新预览。在途或状态未知的组合始终排除。`start:true` 请求启动项目调度器，影响项目中所有活跃目标，重放同一幂等回执不会重新启动。默认只入队，已在线的调度器仍会自动领取。
+- CLI 预览使用 `labtree autonomy plan MID @plan.json`，确认使用 `labtree action MID @confirmed.json --key unique-id`。以上命令都支持 `labtree --repo PATH`。
 
 ## 4　快照、状态与刷新
 

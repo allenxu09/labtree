@@ -369,7 +369,7 @@ Treat historical notes as evidence only. No code changes or experiments are auth
             for j in view["tasks"][-16:]
         ]
         data["approved"] = {
-            name: {"commands": list(t.commands), "gpu_count": len(t.devices)}
+            name: {"commands": list(t.commands), "gpu_count": len(t.schedulable)}
             for name, t in access_for(store).targets.items()
         }
     if session and session.after is not None:

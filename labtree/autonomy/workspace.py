@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -11,7 +12,8 @@ from pathlib import Path
 
 from .storage import find, home
 
-EXCLUDE = (".git", ".labtree", ".venv", ".env", ".env.*", "__pycache__", "node_modules", ".preview")
+MODEL_FILE = ".labtree-eval-input"
+EXCLUDE = (".git", ".labtree", ".venv", ".env", ".env.*", "__pycache__", "node_modules", ".preview", MODEL_FILE)
 
 
 def git(root, *args, env=None):
@@ -25,22 +27,38 @@ def git(root, *args, env=None):
 
 
 def git_root(root):
-    return (root / ".git").exists() and Path(git(root, "rev-parse", "--show-toplevel")).resolve() == root
+    if not (root / ".git").exists():
+        return False
+    # An initialized repository with no HEAD is copied like a plain directory.
+    try:
+        git(root, "rev-parse", "--verify", "--quiet", "HEAD")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            return False
+        raise
+    return Path(git(root, "rev-parse", "--show-toplevel")).resolve() == root
+
+
+def files_revision(root):
+    result = hashlib.sha256()
+    def excluded(name):
+        return any(fnmatch.fnmatch(name, pattern) for pattern in EXCLUDE)
+    paths = []
+    for directory, names, files in os.walk(root):
+        names[:] = [n for n in names if not excluded(n)]
+        paths.extend(Path(directory) / n for n in files if not excluded(n))
+    for name in sorted(paths):
+        if name.is_symlink() or not name.is_file():
+            continue
+        result.update(str(name.relative_to(root)).encode())
+        with name.open("rb") as f:
+            result.update(hashlib.file_digest(f, "sha256").digest())
+    return "files-" + result.hexdigest()
 
 
 def snapshot(root, tmp, *, created=False):
     if not git_root(root):
-        result = hashlib.sha256()
-        for name in sorted(root.rglob("*")):
-            if (
-                name.is_file()
-                and not name.is_symlink()
-                and not set(name.relative_to(root).parts) & set(EXCLUDE)
-            ):
-                result.update(str(name.relative_to(root)).encode())
-                with name.open("rb") as f:
-                    result.update(hashlib.file_digest(f, "sha256").digest())
-        return "files-" + result.hexdigest()
+        return files_revision(root)
     # An alternate index captures tracked edits without staging anything in the source.
     env = dict(
         os.environ,
@@ -77,15 +95,16 @@ def predecessor(db, task):
         return find(db, "tasks", task["origin"])
     if req["resume"]:
         return find(db, "tasks", req["resume"])
-    name = task["node"]
-    if not name and not req["idea"]:
-        return None
-    while name or req["idea"]:
+    return branch_source(db, task["node"], req["idea"])
+
+
+def branch_source(db, name, idea=None):
+    while name or idea:
         row = db.execute(
             "SELECT * FROM tasks WHERE state='done' AND node IS ? AND final_revision IS NOT NULL "
             "AND (node IS NOT NULL OR json_extract(request,'$.idea')=?) "
             "AND json_extract(request,'$.edit')=1 ORDER BY ended DESC LIMIT 1",
-            (name, req["idea"]),
+            (name, idea),
         ).fetchone()
         if row:
             return row
@@ -117,7 +136,9 @@ def prepare(store, task, base, run_dir, session=None):
             raise ValueError("Invalid agent workspace")
         workspace.mkdir(exist_ok=bool(session and session.previous))
         return workspace, None
-    if git_root(store.root) and (base or git(store.root, "rev-list", "--all", "--max-count=1")):
+    if base and not base["final_revision"]:
+        raise ValueError("没有可复用的执行版本。")
+    if git_root(store.root) and not (base and base["final_revision"].startswith("files-")):
         revision = base["final_revision"] if base else snapshot(store.root, run_dir)
         git(store.root, "worktree", "add", "--detach", str(workspace), revision)
         for link in workspace.rglob("*"):
@@ -140,7 +161,7 @@ def prepare(store, task, base, run_dir, session=None):
 def archive_editor(store, cwd, task):
     """Archive a completed checkout before the session pathname can be used again."""
     saved = cwd.with_name(task["id"])
-    if git_root(store.root):
+    if git_root(cwd):
         git(store.root, "worktree", "move", str(cwd), str(saved))
     else:
         cwd.rename(saved)

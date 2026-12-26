@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from labtree.store import LabTreeStore
 
-from . import agents, checkpoints, continuity, profiles, resources, ssh, workspace
+from . import agents, batches, checkpoints, continuity, profiles, resources, ssh, workspace
 from .evidence import attach, digest, evaluator_version, output_dir, score
 from .schema import Artifact, Dispatch, Handoff, Score, parse_command
 from .service import apply, handoff, lead_request, pending_blockers, queue, scoped
@@ -555,6 +555,8 @@ def work(store, task, folder, reconnect):
         env["LABTREE_CHECKPOINT"] = str(out / checkpoints.NAME)
         job["checkpoint"] = checkpoints.NAME
     with database(store, write=False) as db:
+        if not reconnect:
+            batches.check_inputs(store, db, task, req, target, cwd, base)
         if not reconnect and checkpoints.prepare(store, db, task, folder, target, req):
             env["LABTREE_RESUME_FROM"] = str(folder / "resume.bin")
             job["resume"] = True

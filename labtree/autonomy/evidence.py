@@ -7,6 +7,7 @@ import json
 import shutil
 import time
 from collections import Counter
+from functools import lru_cache
 
 from .insights import strategies
 from .storage import atomic, encode, find, history, key, record, rows, tasks
@@ -49,6 +50,7 @@ def attach(store, db, mid, cmd, source):
     if root.is_symlink() or not root.resolve().is_relative_to(store.dir.resolve()):
         raise ValueError("Invalid output location")
     path = inside(root, cmd.path)
+    logical_path = path.relative_to(root.resolve()).as_posix()
     if not cmd.reference:
         if path.stat().st_size > 128 * 1024**2:
             raise ValueError("Use an external reference for files over 128 MiB")
@@ -58,6 +60,7 @@ def attach(store, db, mid, cmd, source):
         path = saved
     body = cmd.model_dump() | {
         "path": str(path.relative_to(store.dir)),
+        "logical_path": logical_path,
         "name": path.name,
         "size": path.stat().st_size,
         "sha256": digest(path),
@@ -66,13 +69,25 @@ def attach(store, db, mid, cmd, source):
     return record(db, mid, "artifact", body, source)
 
 
-def artifact(store, db, ident):
+@lru_cache(maxsize=512)
+def _plan_digest(path, signature):
+    # Frequent plan refreshes share a checksum only while file metadata is unchanged.
+    return digest(path)
+
+
+def artifact(store, db, ident, *, preview=False):
     row = find(db, "journal", ident)
     if row["kind"] != "artifact":
         raise ValueError("Expected artifact")
     data = json.loads(row["body"])
     path = inside(store.dir, data["path"])
-    if digest(path) != data["sha256"]:
+    if preview:
+        stat = path.stat()
+        signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        sha256 = _plan_digest(path, signature)
+    else:
+        sha256 = digest(path)
+    if sha256 != data["sha256"]:
         raise ValueError("The referenced version has changed")
     return path
 

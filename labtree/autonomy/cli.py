@@ -12,8 +12,8 @@ import click
 
 from labtree.store import LabTreeStore, find_repo_root
 
-from . import agents, evidence, insights, profiles, resources, scheduler, service
-from .schema import Access, BudgetPreview, Control, Message, Start, parse_command
+from . import agents, batches, evidence, insights, profiles, resources, scheduler, service
+from .schema import Access, Batch, BudgetPreview, Control, Message, Start, parse_command
 from .storage import access_for, authorize, database, find, operator, rows
 
 
@@ -148,6 +148,16 @@ def budget(store, text, mission):
         return service.proposed_budget(db, text, mission)
 
 
+@group.command("plan")
+@click.argument("mission")
+@click.argument("payload")
+@command
+def plan(store, mission, payload):
+    """Preview an experiment group without starting a task."""
+    with database(store, write=False) as db:
+        return batches.preview(store, db, mission, Batch.model_validate(read_json(payload)))
+
+
 @group.command("schema")
 @command
 def schema(store):
@@ -212,8 +222,6 @@ def action(store, mission, payload, key):
     """Apply one validated action, supplied as JSON or @filename."""
     cmd = parse_command.validate_python(read_json(payload))
     ident = scheduler.submit_action(store, mission, cmd, key)
-    if cmd.op == "next_round":
-        scheduler.ensure_worker(store)
     return ident
 
 

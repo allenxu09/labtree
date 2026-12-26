@@ -397,6 +397,221 @@
         "title": "Artifact",
         "type": "object"
       },
+      "Batch": {
+        "additionalProperties": false,
+        "description": "Expand a grid or an explicit list of variants, always scoped to one goal.",
+        "properties": {
+          "op": {
+            "const": "batch",
+            "default": "batch",
+            "title": "Op",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "checkpoints": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Checkpoints",
+            "type": "array"
+          },
+          "nodes": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "protocols": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Protocols",
+            "type": "array"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
+          },
+          "target": {
+            "default": "local",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Target",
+            "type": "string"
+          },
+          "gpus": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Gpus",
+            "type": "integer"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout"
+          },
+          "seeds": {
+            "default": [
+              42
+            ],
+            "items": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "Seeds",
+            "type": "array"
+          },
+          "params": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              }
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "axes": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            "title": "Axes",
+            "type": "object"
+          },
+          "cases": {
+            "default": [],
+            "items": {
+              "patternProperties": {
+                "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "only": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Only"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Plan Id"
+          },
+          "start": {
+            "default": false,
+            "title": "Start",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "Batch",
+        "type": "object"
+      },
       "Budget": {
         "additionalProperties": false,
         "properties": {
@@ -685,6 +900,78 @@
           "reason"
         ],
         "title": "Change",
+        "type": "object"
+      },
+      "Checkpoint": {
+        "additionalProperties": false,
+        "description": "An immutable evaluation input. May be an algorithm/configuration without weights.",
+        "properties": {
+          "op": {
+            "const": "checkpoint",
+            "default": "checkpoint",
+            "title": "Op",
+            "type": "string"
+          },
+          "node": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Node",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          },
+          "artifact": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Artifact"
+          },
+          "params": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              }
+            },
+            "title": "Params",
+            "type": "object"
+          }
+        },
+        "required": [
+          "node",
+          "name",
+          "version"
+        ],
+        "title": "Checkpoint",
         "type": "object"
       },
       "Control": {
@@ -1538,6 +1825,47 @@
             "title": "Name",
             "type": "string"
           },
+          "command": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
+          },
+          "dataset_version": {
+            "default": "",
+            "title": "Dataset Version",
+            "type": "string"
+          },
+          "params": {
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              }
+            },
+            "title": "Params",
+            "type": "object"
+          },
           "directions": {
             "default": {},
             "patternProperties": {
@@ -1921,7 +2249,9 @@
     "discriminator": {
       "mapping": {
         "artifact": "#/$defs/Artifact",
+        "batch": "#/$defs/Batch",
         "change": "#/$defs/Change",
+        "checkpoint": "#/$defs/Checkpoint",
         "control": "#/$defs/Control",
         "decision": "#/$defs/Decision",
         "dispatch": "#/$defs/Dispatch",
@@ -1962,6 +2292,12 @@
       },
       {
         "$ref": "#/$defs/Protocol"
+      },
+      {
+        "$ref": "#/$defs/Checkpoint"
+      },
+      {
+        "$ref": "#/$defs/Batch"
       },
       {
         "$ref": "#/$defs/Score"
@@ -2046,6 +2382,28 @@
             "title": "Devices",
             "type": "array"
           },
+          "reserved": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Reserved",
+            "type": "array"
+          },
+          "hourly_rate": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hourly Rate"
+          },
           "commands": {
             "default": {},
             "patternProperties": {
@@ -2129,7 +2487,9 @@
             "devices": [],
             "evaluators": {},
             "host": null,
-            "recovery": {}
+            "hourly_rate": null,
+            "recovery": {},
+            "reserved": []
           }
         },
         "patternProperties": {

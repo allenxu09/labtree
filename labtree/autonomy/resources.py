@@ -24,7 +24,7 @@ def reserve(store, job, target, count):
     host = target.host or "local"
     with pool() as conn:
         busy = {r[0] for r in conn.execute("SELECT device FROM leases WHERE host=?", (host,))}
-        selected = [i for i in dict.fromkeys(target.devices) if i not in busy][:count]
+        selected = [i for i in target.schedulable if i not in busy][:count]
         if len(selected) < count:
             return None
         conn.executemany(

@@ -10,6 +10,7 @@ Provider = Literal["codex", "claude", "agy"]
 Effort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")]
 Text = Annotated[str, Field(min_length=1, max_length=32000)]
+Scalar = str | int | float | bool
 Context = Literal["fresh", "informed", "focused", "review"]
 
 
@@ -27,11 +28,17 @@ class Target(Model):
     # An SSH config alias. Remote paths are derived from opaque job IDs.
     host: ID | None = None
     devices: list[ID] = []
+    reserved: list[ID] = []
+    hourly_rate: float | None = Field(default=None, ge=0)
     commands: dict[ID, list[Text]] = {}
     evaluators: dict[ID, list[Text]] = {}
     recovery: dict[ID, Recovery] = {}
     # Explicitly configured by the operator, never inferred from GPU telemetry.
     datasets: dict[ID, str] = {}
+
+    @property
+    def schedulable(self):
+        return [d for d in dict.fromkeys(self.devices) if d not in self.reserved]
 
 
 class Access(Model):
@@ -44,9 +51,14 @@ class Access(Model):
     def check(self):
         if self.primary not in self.targets:
             raise ValueError("Unknown primary target")
+        reserved = {(t.host, d) for t in self.targets.values() for d in t.reserved}
         for name, target in self.targets.items():
             if (name == "local") != (target.host is None):
                 raise ValueError("Only local can omit host")
+            if set(target.reserved) - set(target.devices):
+                raise ValueError("Reserved devices must belong to the target")
+            if any((target.host, d) in reserved for d in target.schedulable):
+                raise ValueError("Reserved devices must stay reserved across targets on the same host")
             if target.recovery.keys() - target.commands.keys():
                 raise ValueError("A recovery policy requires an approved command")
             if any(not v for v in [*target.commands.values(), *target.evaluators.values()]):
@@ -166,7 +178,7 @@ class Dispatch(Model):
     idea: ID | None = None
     gpus: int = Field(default=0, ge=0)
     timeout: int | None = Field(default=None, gt=0)
-    params: dict[str, str | int | float | bool] = {}
+    params: dict[str, Scalar] = {}
     after: list[ID] = []
 
 
@@ -194,9 +206,23 @@ class Handoff(Model):
     effort: Effort = ""
 
 
+class Checkpoint(Model):
+    """An immutable evaluation input. May be an algorithm/configuration without weights."""
+
+    op: Literal["checkpoint"] = "checkpoint"
+    node: ID
+    name: Text
+    version: Text
+    artifact: ID | None = None
+    params: dict[ID, Scalar] = {}
+
+
 class Protocol(Model):
     op: Literal["protocol"] = "protocol"
     name: Text
+    command: ID | None = None
+    dataset_version: str = ""
+    params: dict[ID, Scalar] = {}
     directions: dict[ID, Literal["min", "max"]] = {}
     dataset: str = ""
     split: str = ""
@@ -207,8 +233,47 @@ class Protocol(Model):
 
     @model_validator(mode="after")
     def check(self):
+        if self.command and not (self.evaluator and self.directions and self.dataset_version):
+            raise ValueError("可执行评测需要数据版本、评测器和指标。")
         if self.thresholds.keys() - self.directions.keys():
             raise ValueError("Threshold needs a direction")
+        return self
+
+
+class Batch(Model):
+    """Expand a grid or an explicit list of variants, always scoped to one goal."""
+
+    op: Literal["batch"] = "batch"
+    name: Text
+    checkpoints: list[ID] = []
+    nodes: list[ID] = []
+    protocols: list[ID] = []
+    command: ID | None = None
+    target: ID = "local"
+    gpus: int = Field(default=0, ge=0)
+    timeout: int | None = Field(default=None, gt=0)
+    seeds: list[Annotated[int, Field(ge=0, le=4294967295)]] = Field(default=[42], min_length=1)
+    params: dict[ID, Scalar] = {}
+    axes: dict[ID, list[Scalar]] = {}
+    cases: list[dict[ID, Scalar]] = []
+    only: list[ID] | None = None
+    force: bool = False
+    plan_id: ID | None = None
+    start: bool = False
+
+    @model_validator(mode="after")
+    def check(self):
+        if bool(self.checkpoints) == bool(self.nodes):
+            raise ValueError("请选择一组输入版本或一组方案节点。")
+        if bool(self.protocols) == bool(self.command):
+            raise ValueError("请选择评测协议或单独的运行命令。")
+        if self.axes and self.cases:
+            raise ValueError("参数网格与指定组合不能同时填写。")
+        if any(not values for values in self.axes.values()):
+            raise ValueError("网格参数至少需要一个值。")
+        for items in (self.checkpoints, self.nodes, self.protocols, self.seeds, self.only or []):
+            if len(set(items)) != len(items):
+                raise ValueError("存在重复的版本、协议、随机种子或单元格。")
         return self
 
 
@@ -326,6 +391,8 @@ Command = Annotated[
     | Sample
     | Handoff
     | Protocol
+    | Checkpoint
+    | Batch
     | Score
     | Artifact
     | Feedback

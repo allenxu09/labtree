@@ -9,11 +9,13 @@
 | Idea / Branch | 独立想法可留在池中。路线节点有主父边和额外贡献来源 | `idea`、`fork`、`verdict`，实验树与事件日志共用节点 ID |
 | Agent / Session | Agent 接受委派，Session 在兼容的工具与上下文内续接 | 任务上的 provider 和 session，`provider` 事件记录会话关系 |
 | Task / Run | Task 是调度单元。Run 记录一次可追溯执行，允许没有训练 | `tasks` 中的 `lead`、`agent` 和 `run`。目前计算与模型分别计数 |
-| ExperimentGroup | 同一思路下的规模、变体和 seed，可跨多次运行 | 现有实验页按已有记录展示，待建立批量计划与运行间的稳定关联 |
-| Checkpoint | 可独立注册的模型版本，可从运行产生或外部导入 | 现有 `checkpoints.py` 处理故障续跑。独立模型注册表待建 |
-| Benchmark / Evaluation | 评测定义及版本与某次实际测量分离 | 现有 `protocol`、`score` 和关联任务。矩阵、协议复用与样本索引待建 |
-| Artifact | 一项成果可有多个不可变版本，每个版本指向输入和来源任务 | `artifact` 事件及文件快照或摘要引用。完整版本链待建 |
+| ExperimentGroup | 同一思路下的规模、变体和 seed，可跨多次运行 | `batch` 事件保存实际派发成员，`recovery` 关联同一成员的续跑尝试 |
+| Checkpoint | 固定配置或绑定成果的输入版本 | `checkpoint` 事件绑定方案、版本、参数与可选文件摘要。`checkpoints.py` 另行处理故障续跑 |
+| Benchmark / Evaluation | 评测定义及版本与某次实际测量分离 | `protocol`、`score` 和运行 ID。矩阵按协议版本与评分来源分组，样本按文件内 ID 对齐 |
+| Artifact | 一项成果可有多个不可变版本，每个版本指向输入和来源任务 | `artifact` 保存逻辑路径、内容摘要及来源任务。相同方案、条件和路径的重跑归为同一列修订 |
 | Memory / Decision | 有适用范围的经验与需要用户处理的选择 | 记忆文件、`memory`、`feedback`、`decision` 和 `reply` 事件 |
+
+已交付的交互和限制见[实验与评测](EXPERIMENTS.md)。下列设计还包含外部模型及日志导入、论文绑定等后续能力。
 
 ## 批量计划与评测矩阵（目标设计）
 

@@ -19,8 +19,8 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import agents, continuity, evidence, insights, resources, scheduler, service
-from .schema import BudgetPreview, Command, Provider, Start
+from . import agents, batches, continuity, evidence, insights, resources, scheduler, service
+from .schema import Batch, BudgetPreview, Command, Provider, Start
 from .storage import access_for, database, encode, find, operator, rows
 
 
@@ -114,6 +114,9 @@ def router(current):
                     "recovery": {k: v.model_dump() for k, v in t.recovery.items()},
                     "evaluators": list(t.evaluators),
                     "devices": t.devices,
+                    "reserved": t.reserved,
+                    "host": t.host or "local",
+                    "hourly_rate": t.hourly_rate,
                     "remote": bool(t.host),
                 }
                 for k, t in access_for(store).targets.items()
@@ -158,6 +161,13 @@ def router(current):
     def state(mid: str, db=read):
         return evidence.overview(db, mid)
 
+    @api.post("/missions/{mid}/plan")
+    def plan(mid: str, command: Batch, store=auth, db=read):
+        try:
+            return batches.preview(store, db, mid, command)
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @api.post("/missions/{mid}/actions")
     def act(
         mid: str,
@@ -167,8 +177,6 @@ def router(current):
     ):
         try:
             ident = scheduler.submit_action(store, mid, command, idempotency_key)
-            if command.op == "next_round":
-                scheduler.ensure_worker(store)
             return {"id": ident}
         except (ValueError, KeyError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc

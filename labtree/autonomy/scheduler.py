@@ -190,7 +190,7 @@ def tick(store, db, mid, now):
         provider, devices = None, []
         if t["kind"] == "run":
             target = access.targets.get(req.target)
-            if not target or req.command not in target.commands or req.gpus > len(set(target.devices)):
+            if not target or req.command not in target.commands or req.gpus > len(target.schedulable):
                 set_state(db, mid, "paused", "Compute authorization changed")
                 break
             devices = resources.reserve(store, ident, target, req.gpus)
@@ -232,7 +232,16 @@ def tick(store, db, mid, now):
 
 
 def submit_action(store, mid, command, request_id=None):
-    """A user-initiated follow-up gets one isolated, read-only call. Never restart a queue."""
+    """Start a requested queue only on first submission. Follow-ups stay isolated."""
+    if command.op == "next_round" or (command.op == "batch" and command.start):
+        with database(store) as db:
+            replay = request_id and db.execute(
+                "SELECT 1 FROM receipts WHERE mission=? AND request_id=?", (mid, request_id)
+            ).fetchone()
+            event = apply(store, db, mid, command, request_id=request_id)
+        if not replay:
+            ensure_worker(store)
+        return event
     with database(store) as db:
         event = apply(store, db, mid, command, request_id=request_id)
         if command.op != "lead" or not command.after_completion:

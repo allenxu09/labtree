@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import budget
+from . import batches, budget
 from . import schema as s
 from .evidence import allocated_count, attach, evaluator_version, score
 from .resources import release
@@ -155,7 +155,7 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
         target = access.targets.get(cmd.target)
         if not target or cmd.command not in target.commands:
             raise ValueError("Choose a command from the selected target's operator allowlist")
-        if cmd.gpus > min(spec.limits.gpus, len(set(target.devices))):
+        if cmd.gpus > min(spec.limits.gpus, len(target.schedulable)):
             raise ValueError("Insufficient allocated GPUs")
         if cmd.protocol:
             protocol = scoped(db, mid, cmd.protocol, "protocol")
@@ -466,6 +466,10 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
             ask_lead(store, db, mid, s.Lead(intent="execute", text=cmd.instruction))
     elif isinstance(cmd, s.Lead):
         ident = ask_lead(store, db, mid, cmd)
+    elif isinstance(cmd, s.Checkpoint):
+        ident = batches.register(store, db, mid, cmd, source)
+    elif isinstance(cmd, s.Batch):
+        ident = batches.submit(store, db, mid, cmd, source, queue)
     elif isinstance(cmd, s.Dispatch):
         ident = queue(store, db, mid, cmd, source)
     elif isinstance(cmd, s.Handoff):
@@ -570,6 +574,11 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         ident = score(db, mid, cmd, source, "human" if source == "human" else "agent")
     else:
         if isinstance(cmd, s.Protocol):
+            if cmd.command:
+                batches.validate_params(cmd.params)
+                if not any(cmd.command in t.commands and cmd.evaluator in t.evaluators
+                           for t in access_for(store).targets.values()):
+                    raise ValueError("没有同时授权此命令和评测器的运行目标。")
             if cmd.supersedes:
                 scoped(db, mid, cmd.supersedes, "protocol")
             raw["evaluators"] = {
