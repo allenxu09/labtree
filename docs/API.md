@@ -1,6 +1,6 @@
 # LabTree 自主探索 API · 前端联调
 
-给 Gemini 的入口。对应分支 `codex/autonomy`。配合 [前端需求](FRONTEND_BRIEF.md)、[真实响应示例](example.json) 和 [写入 JSON Schema](commands.json) 使用。示例响应来自临时项目，内容是演示数据。以本文中的状态语义、当前运行服务的 OpenAPI 及实际响应为准。
+对应分支 `alpha`。配合 [产品约定](PRODUCT.md)、[界面规范](DESIGN.md)、[真实响应示例](example.json) 和 [写入 JSON Schema](commands.json) 使用。示例响应来自临时项目，内容是演示数据。以本文中的状态语义、当前运行服务的 OpenAPI 及实际响应为准。
 
 ## 1　只连接隔离版
 
@@ -14,7 +14,9 @@ export LT_API='http://127.0.0.1:8876/api/autonomy'
 curl -fsS -H "Authorization: Bearer $LT_TOKEN" "$LT_API"
 ```
 
-服务只监听回环地址。接口列表见 [Swagger](http://127.0.0.1:8876/docs)，机器可读版本在 `/openapi.json`。独立服务只提供下述自主探索 API，不托管旧 SPA。React 开发时可从 `http://localhost:5173` 或 `http://127.0.0.1:5173` 直连 8876。**旧 Vite 代理默认指向 8765**。联调时把旧 API 请求也隔离开，若需要旧页面与新 API 共存，使用同一预览项目的 `./examples/preview ui --port 8876 --no-open` 代替独立服务。旧功能沿用原有 `/api/*`，新增路由独立鉴权。
+服务只监听回环地址。接口列表见 [Swagger](http://127.0.0.1:8876/docs)，机器可读版本在 `/openapi.json`。独立服务只提供下述自主探索 API，不托管旧 SPA。React 开发时可从 `http://localhost:5173` 或 `http://127.0.0.1:5173` 直连 8876。本分支 Vite 默认把 `/api` 代理至 `127.0.0.1:8876`。若需要旧页面与新 API 共存，使用同一预览项目的 `./examples/preview ui --port 8876 --no-open` 代替独立服务。旧功能沿用原有 `/api/*`，新增路由独立鉴权。
+
+**数据边界**　`fork` 和 `verdict` 会改变同一项目目录的实验树。独立的服务和操作员目录无法替代单独的项目目录。只读导入仍在规划，见[运行手册](ARCHITECTURE.md)。
 
 API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地操作员授权，切换项目后换令牌并重连。只在内存持有，不放在 URL、打包环境变量、浏览器长期存储或日志中。请求体使用 `application/json`。时间均为 Unix 秒。
 
@@ -24,7 +26,7 @@ API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地�
 
 ## 2　读写流程
 
-以下路径相对 `/api/autonomy`。把服务生成的 ID 当作不透明字符串。项目是请求对应的已启用目录，mission 是该项目下一次有目标和预算的探索。
+以下路径相对 `/api/autonomy`。把服务生成的 ID 当作不透明字符串。项目是请求对应的已启用目录。一个 `mission` 标识一个长期目标，可以包含多轮运行。
 
 | 方法及路径 | 输入或返回 |
 |---|---|
@@ -34,7 +36,7 @@ API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地�
 | POST /missions/{mid}/start | 激活草稿或检查活动探索的调度器，无请求体，返回 `{id,worker}` |
 | POST /budget/preview | 只读预算预览，输入和限制见第 5 节 |
 | GET /missions/{mid}/insights | 机制覆盖、来源归因、待验证想法与可纠正的偏好 |
-| GET /missions/{mid} | 单次探索快照，结构见第 4 节 |
+| GET /missions/{mid} | 目标快照，包含历史轮次，结构见第 4 节 |
 | POST /missions/{mid}/actions | 一次一条动作。成功 200 返回 `{"id":"…"}`。可传 `Idempotency-Key` 防止重发 |
 | GET /missions/{mid}/report | 可选 `node`、`since`、`until`，返回 `{"markdown":"…"}` |
 | GET /tasks/{ident}/context | `{prompt, sent, revision}`。排队任务为预览，执行后保留实际组装的提示。计算作业的 prompt 为空 |
@@ -112,16 +114,16 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 
 ## 4　快照、状态与刷新
 
-看 [example.json](example.json) 可直接获得渲染用数据。mission.spec 是当前配置。tasks 中 kind 为 lead、agent、run。events 按 seq 递增，包含 id、mission、kind、source、created、body。source 可为 human、system、scheduler 或任务 ID。pending 是待处理事件的 ID。memory、ideas 是本次仍有效的记录。mechanisms 为分类计数。usage 是累计用量，reported_usd 为 null 表示未知。comparisons 按协议、评价来源分组，fronts 的数组元素为非支配评分事件 ID。仅完整且满足硬门槛的向量可参与。按事件回查 run、原始值与条件。
+看 [example.json](example.json) 可直接获得渲染用数据。mission.spec 是当前配置。tasks 中 kind 为 lead、agent、run。events 按 seq 递增，包含 id、mission、kind、source、created、body。source 可为 human、system、scheduler 或任务 ID。pending 是待处理事件的 ID。memory、ideas 是本次仍有效的记录。mechanisms 为分类计数。usage 中的 round_tasks 与 elapsed 对应当前轮次，gpu_seconds 和 tasks 跨轮累计。reported_usd 为 null 表示未知。comparisons 按协议、评价来源分组，fronts 的数组元素为非支配评分事件 ID。仅完整且满足硬门槛的向量可参与。按事件回查 run、原始值与条件。
 
 | 层级 | 状态及界面语义 |
 |---|---|
-| 探索 | draft 仅保存、预算未开始，active 可派发，waiting 等待输入或结果，paused 不再派发，draining 等在途工作结束，finishing 处理已排队的工作，stopping 等待终止，completed 正常完成，stopped 已停止 |
+| 目标 | draft 仅保存、预算未开始，discussion 只讨论，active 可派发，waiting 等待输入或结果，paused 不再派发，draining 等在途工作结束，finishing 处理已排队的工作，stopping 等待终止，completed 正常完成，stopped 已停止 |
 | 任务 | queued 排队，held 暂缓，starting 已领取，running 执行中，stopping 或 killing 终止请求中，done 成功，failed 执行失败，cancelled 已取消，unknown 失联待核查，interrupted 已确认中断 |
 | 实验节点 | bet、kept、dead、parked 沿用科研版。作业失败不能直接判为 dead |
 | 人类反馈 | working、accepted、deferred、done、resolved 来自后续 reply。保留原消息与处理结果 |
 
-`control` 默认作用于整次探索，可用 task 或 node 限定范围。pause 不终止在途训练，drain 等在途工作完毕，finish 继续处理已排队任务。stop 请求正常退出，emergency 请求强制退出。unknown 不显示成已停止。远程重连用本地 CLI，核实原作业结束后才能用 reconcile 并附 note。不要自动重提交。
+`control` 默认作用于当前目标。可用 task 或 node 限定暂停、恢复和停止的范围。pause 不终止在途作业。drain 和 finish 仅针对整个目标，前者等在途工作完毕，后者继续处理已排队任务。stop 请求正常退出，emergency 请求强制退出。unknown 不显示成已停止。远程重连用本地 CLI，核实原作业结束后才能用 reconcile 并附 note。不要自动重提交。
 
 事件示例。用带 Authorization 的 fetch 读取 SSE 流，浏览器原生 EventSource 无法设置该请求头。保存最大 seq，断线重连传 after。相同 mission 的连续事件可合并刷新一次。切换项目后清空游标和快照。
 
@@ -209,7 +211,7 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 
 项目共享代码、数据、授权和实验树。每个 `mission` 代表一个长期目标，有独立的对话、节点引用、评测协议和预算。已有的 mission ID 沿用原值。创建 `discussion` 目标不会启动调度器，也不会开始计时。可使用上面的只读追问功能。
 
-用户可对 discussion、completed、stopped 状态的目标提交 `next_round`。此动作在同一目标中启动新一轮并沿用工具、协议与授权。先检查所有旧任务是否已退出。新一轮的时间、实验和调用限额独立计算，GPU 和费用上限沿用原授权。列表仍保留旧轮次的任务。通过 `mission.round`、`mission.round_started` 和日志中的 `round` 事件定位边界。相同请求重试需复用 Idempotency-Key。
+用户可对 discussion、completed、stopped 状态的目标提交 `next_round`。此动作在同一目标中启动新一轮并沿用工具、协议与授权。先检查所有旧任务是否已退出。新一轮的时间、实验和 Agent 任务限额独立计算，GPU 和费用上限沿用原授权。列表仍保留旧轮次的任务。通过 `mission.round`、`mission.round_started` 和日志中的 `round` 事件定位边界。相同请求重试需复用 Idempotency-Key。
 
 ```json
 {"op":"next_round","instruction":"基于上轮结果，独立复验最优方案。","limits":{"seconds":1800,"task_seconds":600,"parallel":2,"runs":4,"turns":8,"gpus":0}}
@@ -223,10 +225,12 @@ LabTree 将 CLI 历史放在 `$LABTREE_HOME/runtimes/` 下。Codex 使用独立�
 
 - 每个目标分别保留执行 Lead 和只读讨论会话，编辑任务按分支续接。独立采样和评审每次重新开始。切换模型、权限、工作版本或工具时，从当前目标的公开证据重建。跨工具交接不传原生会话。
 - 首轮发送完整的必要上下文，后续从上轮**输入快照**的序号追加新事件，包含推理期间到达的结果。并行任务完成后最多合并等待两秒。只在确认找不到原生会话且尚未推理时允许只读任务重建一次，编辑任务不自动重放。
-- Codex 的规划和分支编辑优先走本机 App Server 的 stdio 和持久线程。设置 `LABTREE_CODEX_TRANSPORT=exec` 可使用 CLI。无工具讨论、独立提案使用 CLI。Claude Code 使用 `--resume`，agy 使用 `--conversation`。运行时自己管理历史压缩，收到真实窗口且上次请求接近上限时会从证据重建。
+- Codex 的规划和分支编辑优先走本机 App Server 的 stdio 和持久线程。设置 `LABTREE_CODEX_TRANSPORT=exec` 可使用 CLI。无工具讨论、独立提案使用 CLI。Claude Code 使用 `--resume`。agy 的 CLI 模式使用 `--conversation`，ACP 模式使用 `session/load`。具体适用范围见 [Agent 适配](AGENTS.md)。运行时自己管理历史压缩，收到真实窗口且上次请求接近上限时会从证据重建。
 - 工作台按 o200k_base 估算每次附加提示的 token，最多 16,000。首用 tiktoken 时需要缓存词表。该估算不包含工具自己的系统消息和历史。任务的 `usage` 保留报告值并统一输入口径（Claude 输入加缓存读写）。最近请求、窗口、首请求缓存与压缩次数仅在工具报告时显示。缺失值不参与对应比率。会话续接不承诺命中缓存。
 
 ## 7　在已有 Coding Agent 会话中讨论
+
+此处列出现有命令。统一 `labtree connect`、按身份接管 Lead 和 MCP 工具仍是[后续计划](ROADMAP.md)。
 
 在项目顶栏选择「接入 → 复制给 Agent」，将指令贴进有本地项目访问权的会话。指令绑定运行中的 LabTree 安装、操作员目录、项目路径与探索 ID，不含 Bearer 令牌。ID 只用于定位探索。独立 API 服务使用本机的 labtree 命令和当前操作员环境。示例项目仅复制静态摘要。
 
