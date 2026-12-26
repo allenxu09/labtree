@@ -418,7 +418,9 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
                 raise ValueError("Request ID already used for a different action")
             return saved["result"]
     m, spec = mission(db, mid)
-    if m["state"] == "discussion" and cmd.op not in ("change", "lead", "message", "protocol", "next_round"):
+    if (m["state"] == "discussion"
+            and cmd.op not in ("change", "lead", "message", "protocol", "next_round")
+            and not (source == "human" and cmd.op in ("fork", "checkpoint"))):
         raise ValueError("请先启动一轮运行。")
     if m["state"] == "draft" and cmd.op != "change":
         raise ValueError("Start the draft before submitting work")

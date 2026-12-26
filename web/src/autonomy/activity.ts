@@ -15,11 +15,36 @@ export function firstMetric(score?: ScoreBody) {
   return key ? metricName(key) + ' ' + metricValue(key, score.values[key]) : '';
 }
 
+export function scoreCoverage(scores: JournalEvent<ScoreBody>[]) {
+  if (scores.length<=1) return firstMetric(scores[0]?.body);
+  const count = new Set(scores.map(s=>s.body.protocol)).size;
+  return (count>1?count+' 个基准 · ':'')+scores.length+' 次评分';
+}
+
+export function runLabel(task?: TaskRow) {
+  const params=task?.request?.params as Record<string,unknown>|undefined;
+  return [params?.benchmark,params?.seed!=null && 'seed '+params.seed].filter(Boolean).join(' · ');
+}
+
+// The runner also stores a short machine-readable summary on historical tasks.
+export function taskResult(task:TaskRow, text=task.summary) {
+  if (task.kind!=='run' || !text) return text;
+  const parts = /^(?:Measured (\{.*\})|Completed), (\d+) outputs$/.exec(text);
+  if (!parts) return text;
+  try {
+    const numbers=Object.entries<number>(JSON.parse(parts[1]||'{}'));
+    if (!numbers.every(([,value])=>Number.isFinite(value))) return text;
+    const scores=numbers.map(([metric,value])=>metricName(metric)+' '+metricValue(metric,value));
+    return [runLabel(task),...scores,parts[2]+' 份成果'].filter(Boolean).join(' · ');
+  } catch { return text; }
+}
+
 // A parent is an experimental control only when evaluation and provenance match.
-export function comparison(score: ScoreBody, parent: JournalEvent<ScoreBody>[], protocol?: JournalEvent) {
+export function comparison(score: ScoreBody, parent: JournalEvent<ScoreBody>[], protocol?: JournalEvent, tasks?:Map<string,TaskRow>) {
   const [key] = Object.keys(score.values || {});
+  const seed=(run:string)=>(tasks?.get(run)?.request?.params as Record<string,unknown>|undefined)?.seed;
   const base = parent.slice().reverse().find(e => e.body.protocol === score.protocol && e.body.origin === score.origin &&
-    typeof e.body.values?.[key] === 'number')?.body;
+    seed(e.body.run)===seed(score.run) && typeof e.body.values?.[key] === 'number')?.body;
   if (!base || !key) return;
   const value = score.values[key], previous = base.values[key];
   const percent = ratio(key, value) && ratio(key, previous);
@@ -86,7 +111,7 @@ export function taskActivity(snapshot: MissionSnapshot) {
     const sample = events.find(e => e.kind === 'sample');
     const verdicts = events.filter(e => e.kind === 'verdict');
     const idea = events.find(e => e.kind === 'idea');
-    const answer = replies.get(t.id) || t.summary || '';
+    const answer = replies.get(t.id) || taskResult(t) || '';
     const instruction = taskInstruction(t);
     const order = ++roles[t.kind];
     const role = ({lead:'Lead',agent:'Agent',run:'实验'})[t.kind] + ' ' + order;
@@ -94,7 +119,7 @@ export function taskActivity(snapshot: MissionSnapshot) {
     let title = instruction || sentence;
     if (t.kind === 'run') {
       const score = events.slice().reverse().find(e => e.kind === 'score' && e.body.run === t.id);
-      title = [nodes.get(t.node || '') || t.request.command || instruction, firstMetric(score?.body)].filter(Boolean).join(' · ');
+      title = [nodes.get(t.node || '') || t.request.command || instruction, runLabel(t), firstMetric(score?.body)].filter(Boolean).join(' · ');
     } else if (t.kind === 'agent') {
       title = sentence || perspectives.get(t.id) || instruction;
     } else if (t.origin === 'scheduler' || t.request.instruction === automatic) {
@@ -128,11 +153,11 @@ export function followUp(events: JournalEvent[], rejected: JournalEvent[]) {
   ));
 }
 
-export function runBatches(tasks: TaskRow[]) {
+export function runBatches(tasks: TaskRow[], groups?:Map<string,JournalEvent>) {
   const batches = new Map<string,TaskRow[]>();
   for (const t of tasks) {
     if (t.kind !== 'run' || !t.node) continue;
-    const key = t.origin?.startsWith('lead-') ? t.origin : t.id;
+    const key = groups?.get(t.id)?.id ?? (t.origin?.startsWith('lead-') ? t.origin : t.id);
     if (!batches.has(key)) batches.set(key, []);
     batches.get(key)!.push(t);
   }

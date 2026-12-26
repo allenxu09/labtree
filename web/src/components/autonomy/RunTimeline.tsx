@@ -1,6 +1,6 @@
 import { ArrowUpRight, Bot, Check, FlaskConical, GitBranch } from 'lucide-react';
 import type { MissionSnapshot } from '../../autonomy/types';
-import { comparison, firstMetric, parallel, readable, runBatches } from '../../autonomy/activity';
+import { comparison, firstMetric, parallel, readable, runBatches, runLabel } from '../../autonomy/activity';
 import { NODE_STATUS_CN, TASK_STATE_META, type NodeSummary } from '../../autonomy/lineage';
 import { cn } from '../../lib/utils';
 import { StatusPill } from '../ui/primitives';
@@ -13,7 +13,9 @@ export function RunTimeline({ snapshot, summaries, selectedId, select, conversat
   conversation: (task?: string) => void;
 }) {
   const {tasks,events} = snapshot;
-  const batches = runBatches(tasks);
+  const groups = new Map(events.filter(e=>e.kind==='batch').flatMap(e=>
+    (e.body.members as {task:string}[]).map(m=>[m.task,e] as const)));
+  const batches = runBatches(tasks,groups);
   const byId = new Map(tasks.map(t=>[t.id,t]));
   const steps = [
     ...batches.map(batch => ({at:batch[0].created, id:batch[0].id, batch})),
@@ -33,7 +35,8 @@ export function RunTimeline({ snapshot, summaries, selectedId, select, conversat
         if (decision && parent && verdicts.has(source)) return null;
         if (decision && parent) verdicts.add(source);
         const Icon = sampling ? Bot : decision ? Check : FlaskConical;
-        const title = batch ? (batch.length===1 ? ('验证方案' + (batch[0].request.command ? ' · ' + batch[0].request.command : '')) :
+        const group = batch && groups.get(batch[0].id);
+        const title = group && batch ? group.body.name + ' · ' + batch.length + ' 次运行' : batch ? (batch.length===1 ? ('验证方案' + (batch[0].request.command ? ' · ' + batch[0].request.command : '')) :
           (parallel(batch) ? '并行验证' : '同批派发') + ' · ' + batch.length + ' 条路线') :
           sampling ? (event.body.context === 'fresh' ? '独立提案' : '批量提案') + ' · ' + event.body.members.length + ' 个 Agent' : '记录结论';
         return <li key={step.id} className="relative flex gap-3 pb-5 last:pb-0 before:absolute before:top-7 before:bottom-0 before:left-3.5 before:w-px before:bg-line last:before:hidden">
@@ -51,15 +54,15 @@ export function RunTimeline({ snapshot, summaries, selectedId, select, conversat
                 const {node} = summary;
                 const score = summary.scores.filter(s=>s.body.run===t.id).at(-1)?.body;
                 const parentScores = summaries.get(node.parent || '')?.scores || [];
-                const delta = score && comparison(score,parentScores,events.find(e=>e.id===score.protocol));
-                const status = t.state==='done' ? summary.status : TASK_STATE_META[t.state];
+                const delta = score && comparison(score,parentScores,events.find(e=>e.id===score.protocol),byId);
+                const status = t.state==='done' && !group ? summary.status : TASK_STATE_META[t.state];
                 return <button key={t.id} type="button" aria-pressed={selectedId === node.id}
                   className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 text-left text-sm hover:bg-inset aria-pressed:bg-accent-tint"
                   onClick={e=>select(node.id,e.shiftKey)}>
                   <div className="min-w-0 flex-1 basis-44">
                     <div className="truncate font-medium" title={node.title}>{node.title}</div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-copy-13 text-ink-2">
-                      <GitBranch size={13}/><span className="truncate">{node.parent ? node.parent + ' → ' : ''}{node.id}</span>
+                      <GitBranch size={13}/><span className="truncate">{runLabel(t)||((node.parent ? node.parent + ' → ' : '')+node.id)}</span>
                     </div>
                   </div>
                   <div className="min-w-28 text-right text-copy-13 tabular-nums">

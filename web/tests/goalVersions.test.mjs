@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyDemoAction, createDemoBundle, demoGoal, demoIndex, demoUrl } from '../src/autonomy/demoData.ts';
-import { nodesForGoal } from '../src/autonomy/lineage.ts';
+import { buildNodeSummaries, nodesForGoal } from '../src/autonomy/lineage.ts';
 
 test('demo goals share a project but not versions or conversations', () => {
   const bundle = createDemoBundle();
@@ -37,4 +37,17 @@ test('a new goal has no inherited versions unless branches are referenced', () =
   assert.deepEqual(nodesForGoal(nodes,snap),[]);
   snap.events.push({kind:'fork',body:{node:'child',parent:'base'}});
   assert.deepEqual(nodesForGoal(nodes,snap).map(n=>n.id),['base','child']);
+});
+
+test('settled evaluations have a result even while their goal stays open for further work',()=>{
+  const nodes=[{id:'version',status:'bet'}];
+  const snapshot={mission:{state:'active'},events:[{kind:'score',body:{node:'version',run:'first'}}],
+    tasks:[{id:'first',node:'version',kind:'run',state:'done'}],pending:[]};
+  const label=()=>buildNodeSummaries(nodes,snapshot,0).get('version').status.label;
+  assert.equal(label(),'已评测');
+  snapshot.tasks.push({id:'run',node:'version',state:'unknown'});
+  assert.equal(label(),'待核实');
+  snapshot.tasks[1].state='done';
+  nodes[0].status='kept';
+  assert.equal(label(),'保留方案');
 });

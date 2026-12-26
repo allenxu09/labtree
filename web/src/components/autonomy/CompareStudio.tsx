@@ -1,5 +1,5 @@
 import { fileLabel } from '../../autonomy/artifacts';
-import { metricName } from './PulseHighlights';
+import { metricName, metricValue } from '../../autonomy/activity';
 import { useEffect, useMemo, useState } from 'react';
 import {
   AtSign,
@@ -37,6 +37,7 @@ import { ArtifactViewer, type ArtifactAnnotationOverlay } from './ArtifactViewer
 interface CompareStudioProps {
   nodes: AutonomyNode[];
   onChooseNode: (node:string)=>void;
+  onPair: (value:{left:string;right:string;blind:boolean})=>void;
   onOpenTree: ()=>void;
   snapshot: MissionSnapshot | null;
   client: AutonomyClient | null;
@@ -53,7 +54,7 @@ interface CompareCandidate {
   id: string;
   nodeId: string | null;
   title: string;
-  subtitle: string;
+  seed?: unknown;
   artifact: JournalEvent<ArtifactBody> | null;
   latestScore: JournalEvent<ScoreBody> | null;
 }
@@ -61,7 +62,7 @@ interface CompareCandidate {
 type MessageChannel = 'note' | 'directive' | 'change';
 
 export function CompareStudio({
-  nodes, onChooseNode, onOpenTree,
+  nodes, onChooseNode, onOpenTree, onPair,
   snapshot,
   client,
   isDemo,
@@ -91,14 +92,21 @@ export function CompareStudio({
       }
     }
 
+    const labels = new Map<string,number>();
+    for (const a of arts) {
+      const label = a.body.label || a.body.name;
+      labels.set(label,(labels.get(label)??0)+1);
+    }
     const jobs = new Map(snapshot?.tasks.map(t=>[t.id,t]));
     const titles = new Map(nodes.map(n=>[n.id,n.title]));
     for (const a of arts) {
+      const task = jobs.get(a.body.run);
+      const label = a.body.label || a.body.name;
       out.push({
         id: a.id,
         nodeId: a.body.node,
-        title: a.body.label || a.body.name,
-        subtitle: fileLabel(a.body,jobs.get(a.body.run),a.body.node ? titles.get(a.body.node) : undefined),
+        title: labels.get(label)!>1 ? fileLabel(a.body,task,a.body.node ? titles.get(a.body.node) : undefined) : label,
+        seed: (task?.request.params as Record<string, unknown>|undefined)?.seed,
         artifact: a,
         latestScore: scoresByRun.get(a.body.run) ?? null,
       });
@@ -111,7 +119,6 @@ export function CompareStudio({
         id: n.id,
         nodeId: n.id,
         title: n.title,
-        subtitle: `${n.id} · ${n.status}`,
         artifact: null,
         latestScore: scoresByNode.get(n.id) ?? null,
       });
@@ -119,47 +126,42 @@ export function CompareStudio({
     return out;
   }, [nodes, snapshot]);
 
-  const resolveCandidateId = (rawId: string | null, fallbackIdx: number): string => {
-    if (rawId) {
-      const exact = candidates.find((c) => c.id === rawId);
-      if (exact) return exact.id;
-      const byNode = candidates.find((c) => c.nodeId === rawId);
-      if (byNode) return byNode.id;
+  const versions = useMemo(()=>{
+    const byNode = new Map<string,CompareCandidate[]>();
+    for (const item of candidates) {
+      const key=item.nodeId??item.id;
+      const list=byNode.get(key)??[];
+      list.push(item);
+      byNode.set(key,list);
     }
-    return candidates[fallbackIdx]?.id || '';
+    const titles=new Map(nodes.map(n=>[n.id,n.title]));
+    return [...byNode].map(([id,items])=>({id,items,title:titles.get(id)??items[0].title}));
+  },[nodes,candidates]);
+  const comparable = (a: CompareCandidate,b: CompareCandidate) => {
+    const left=a.latestScore?.body, right=b.latestScore?.body;
+    return !!left && !!right && left.protocol===right.protocol && left.origin===right.origin && a.seed===b.seed;
+  };
+  const resolveCandidateId = (rawId: string | null, fallbackIdx: number, base?:CompareCandidate) => {
+    const exact = rawId && candidates.find(c=>c.id===rawId);
+    if (exact && exact.id!==base?.id) return exact.id;
+    const options=candidates.filter(c=>c.id!==base?.id);
+    const choices=options.filter(c=>rawId?c.nodeId===rawId:!base||c.nodeId!==base.nodeId);
+    if (!choices.length) return options[0]?.id??'';
+    const aligned=base && choices.find(c=>comparable(base,c) && c.artifact?.body.name===base.artifact?.body.name);
+    const visual=choices.find(c=>c.artifact && /\.(png|jpe?g|webp|svg|gif)$/i.test(c.artifact.body.name));
+    const samples=choices.find(c=>c.artifact && /^samples\.jsonl?$/i.test(c.artifact.body.name));
+    return (aligned || visual || samples || choices[0] || candidates[fallbackIdx])?.id ?? '';
   };
 
-  const [leftId, setLeftId] = useState<string>(() => resolveCandidateId(initialLeftId, 0));
-  const [rightId, setRightId] = useState<string>(() => {
-    if (initialRightId) return resolveCandidateId(initialRightId, 1);
-    const leftCand = candidates.find((c) => c.id === resolveCandidateId(initialLeftId, 0));
-    const distinctImg = candidates.find(
-      (c) =>
-        c.id !== leftCand?.id &&
-        c.nodeId !== leftCand?.nodeId &&
-        c.artifact &&
-        /\.(png|jpe?g|webp|svg|gif)$/i.test(c.artifact.body.name),
-    );
-    const distinctAny = candidates.find((c) => c.id !== leftCand?.id && c.nodeId !== leftCand?.nodeId);
-    return distinctImg?.id || distinctAny?.id || candidates[1]?.id || '';
-  });
-  const [blind, setBlind] = useState<boolean>(initialBlind);
+  const leftId = resolveCandidateId(initialLeftId, 0);
+  const rightId = resolveCandidateId(initialRightId, 1, candidates.find(c=>c.id===leftId));
+  const blind=initialBlind;
+  const setBlind=(next:boolean)=>onPair({left:leftId,right:rightId,blind:next});
   const [swapped, setSwapped] = useState(() => !!initialBlind && Math.random()<0.5);
   const [showNotes,setShowNotes] = useState(false);
   const [saved,setSaved] = useState(false);
   const [choiceScope, setChoiceScope]=useState<'once'|'project'>('once');
   const [mobileFocus, setMobileFocus] = useState<'both' | 'slot1' | 'slot2'>('both');
-
-  useEffect(() => {
-    if (initialLeftId && candidates.find(c=>c.id===leftId)?.nodeId !== initialLeftId) setLeftId(resolveCandidateId(initialLeftId, 0));
-    if (initialRightId) setRightId(resolveCandidateId(initialRightId, 1));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialLeftId, initialRightId]);
-
-  useEffect(() => {
-    if (!leftId && candidates[0]) setLeftId(candidates[0].id);
-    if (!rightId && candidates[1]) setRightId(candidates[1].id);
-  }, [candidates, leftId, rightId]);
 
   const candA = candidates.find((c) => c.id === leftId) ?? null;
   const candB = candidates.find((c) => c.id === rightId) ?? null;
@@ -347,22 +349,33 @@ export function CompareStudio({
   );
 
   const renderSlot = (cand: CompareCandidate | null, slotNum: 1 | 2) => {
+    const other=slotNum===1?slot2:slot1;
+    const current=versions.find(v=>v.id===(cand?.nodeId??cand?.id));
+    const node=nodes.find(n=>n.id===cand?.nodeId);
+    function choose(id:string) {
+      if (!id||id===other?.id) return;
+      onPair({left:first?id:leftId,right:first?rightId:id,blind});
+      const chosen=candidates.find(c=>c.id===id);
+      if(chosen?.nodeId && first)onChooseNode(chosen.nodeId);
+      setAttachedLocation(null);setSaved(false);
+    }
     const label = '候选 ' + slotNum;
     const first = swapped ? slotNum === 2 : slotNum === 1;
     return (
       <div className="flex min-w-0 flex-col overflow-hidden rounded-md border border-line bg-surface">
-        <div className="flex min-h-11 items-center gap-3 px-3">
-          {blind ? <h2 className="font-medium">{label}</h2> :
-          <select aria-label={slotNum===1?'左侧候选':'右侧候选'} className="min-w-0 flex-1 truncate rounded-md bg-surface py-2 pr-2 text-sm font-medium"
-            value={cand?.id||''} onChange={e=>{
-              const id=e.target.value;
-              (first?setLeftId:setRightId)(id);
-              const chosen=candidates.find(c=>c.id===id);
-              if(chosen?.nodeId && first)onChooseNode(chosen.nodeId);
-              setAttachedLocation(null);setSaved(false);
-            }}>
-            {candidates.map(c=><option key={c.id} value={c.id} disabled={c.id===(slotNum===1?slot2:slot1)?.id}>{c.title}</option>)}
-          </select>}
+        <div className="grid min-h-11 min-w-0 grid-cols-1 items-center gap-0.5 px-3 py-1">
+          {blind ? <h2 className="font-medium">{label}</h2> : <>
+            <select aria-label={slotNum===1?'左侧方案版本':'右侧方案版本'}
+              className="min-w-0 truncate rounded-md bg-surface py-1.5 pr-2 text-sm font-medium"
+              value={current?.id||''} onChange={e=>choose(resolveCandidateId(e.target.value,0,other??undefined))}>
+              {versions.map(v=><option key={v.id} value={v.id} disabled={v.items.every(c=>c.id===other?.id)}>{v.title}</option>)}
+            </select>
+            {current && current.items.length>1 && <select aria-label={slotNum===1?'左侧成果':'右侧成果'}
+              className="min-w-0 truncate rounded-md bg-surface pb-1.5 pr-2 text-copy-13 text-ink-2"
+              value={cand?.id} onChange={e=>choose(e.target.value)}>
+              {current.items.map(c=><option key={c.id} value={c.id} disabled={c.id===other?.id}>{c.title}</option>)}
+            </select>}
+          </>}
         </div>
         {!cand ? (
           <div className="flex h-44 items-center justify-center rounded-md border border-dashed border-line text-[13px] text-ink-3">
@@ -383,12 +396,16 @@ export function CompareStudio({
           />
         ) : (
           <div className="min-h-36 flex-1 border-t border-line bg-inset px-5 py-6 text-sm text-ink-2">
-            {blind?'暂无预览':cand.latestScore?.body.text||nodes.find(n=>n.id===cand.nodeId)?.verdict||'暂无产物'}
+            {node?.bet&&<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{node.bet}</p>}
+            {node?.pass_criteria&&<p className="mt-2 text-copy-13 [overflow-wrap:anywhere]">通过条件 · {node.pass_criteria}</p>}
+            {!blind&&(node?.verdict||cand.latestScore?.body.text)&&<p className="mt-2">{node?.verdict||cand.latestScore?.body.text}</p>}
+            {!node?.bet&&!node?.pass_criteria&&(blind||(!node?.verdict&&!cand.latestScore?.body.text))&&
+              <span>{blind?'暂无预览':node?.parent?'基于 '+(nodes.find(n=>n.id===node.parent)?.title||node.parent):'尚未记录假设或成果'}</span>}
           </div>
         )}
         {!blind && <div className="mt-auto flex flex-wrap items-center gap-4 border-t border-line px-3 py-2 text-[13px] tabular-nums">
           {Object.entries(cand?.latestScore?.body.values || {}).slice(0,3).map(([k,v])=><span key={k} className="text-ink-3">
-            {metricName(k)} <strong className="font-medium text-ink">{v}</strong></span>)}
+            {metricName(k)} <strong className="font-medium text-ink">{metricValue(k,v)}</strong></span>)}
           {cand?.nodeId&&<button type="button" className="ml-auto inline-flex items-center gap-1 text-ink-2 hover:text-ink" onClick={()=>onJumpToNode(cand.nodeId!)}><GitBranch size={14}/>查看节点</button>}
         </div>}
       </div>
@@ -399,7 +416,7 @@ export function CompareStudio({
     <div className="mx-auto w-full max-w-[1500px] p-4 md:p-6 md:pt-4">
       <section className="mb-3 grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-heading-14">{blind?'盲评':candidates.length+' 个候选'}</h1>
+          <h1 className="text-heading-14">{blind?'盲评':versions.length+' 个方案版本'}</h1>
           <div className="flex items-center gap-4 text-[13px]">
             {!blind && feedbackHistory.some(e=>e.body.location && Object.keys(e.body.location).length) && <button className="text-ink-2 hover:text-ink" aria-pressed={showNotes} onClick={()=>setShowNotes(v=>!v)}>{showNotes?'隐藏标注':'显示标注'}</button>}
             {writable && <label className="inline-flex items-center gap-1.5 font-medium text-ink">
@@ -421,6 +438,8 @@ export function CompareStudio({
           </div>
         </div>
 
+        {!blind && candA?.latestScore && candB?.latestScore && !comparable(candA,candB) &&
+          <p className="text-copy-13 text-orange">这两份结果的基准、评分来源或随机种子不同。可以对照内容，分数请看同条件的评测矩阵。</p>}
         <div className="flex gap-0.5 rounded-md border border-line bg-surface p-0.5 md:hidden">
           {(['both', 'slot1', 'slot2'] as const).map((m) => (
             <button

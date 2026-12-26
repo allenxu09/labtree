@@ -55,7 +55,7 @@ import { Button } from './components/ui/button';
 import { pickDistinctColor } from './lib/colors';
 import { publishHoverReadout } from './lib/hoverStore';
 import { loadUserPrefs, saveUserPrefs, type UserPrefs } from './lib/prefs';
-import { buildRouteUrl, parseLocation, matchesProject, projectKey, toProjectSlug } from './lib/router';
+import { buildRouteUrl, parseLocation, matchesProject, projectKey, toProjectSlug, type ComparisonLink } from './lib/router';
 import {
   loadCustomSeriesColors,
   loadHiddenSeries,
@@ -91,8 +91,17 @@ type SettingsTab = 'mission' | 'protocols' | ProjectTab;
 const sections = {mission:'目标设置', protocols:'评测协议', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
 const formPages: NavView[] = ['settings', 'new-mission', 'dispatch'];
 
+function currentRoute() {
+  const route=parseLocation();
+  const pair=window.history.state?.pair;
+  if (route.comparison.blind && pair?.blind && typeof pair.left==='string' && typeof pair.right==='string') {
+    route.comparison=pair;
+  }
+  return route;
+}
+
 export default function App() {
-  const initialRouteRef = useRef(parseLocation());
+  const initialRouteRef = useRef(currentRoute());
   const initialExample = initialRouteRef.current.projectSlug === 'example'
     ? demoGoal(location.search)
     : null;
@@ -131,13 +140,14 @@ export default function App() {
   const projectTitle = autonomy.index.project?.name ?? state?.config.name ?? '';
   const [startError, setStartError] = useState('');
   const pickNode = demo ? setDemoNode : setSelectedId;
-  const activeNodeId = demo ? demoNode : selectedId;
+  const projectNodes = demo || autonomy.hasToken ? autonomy.index.nodes : state?.nodes ?? [];
+  const goalNodes = useMemo(() => nodesForGoal(projectNodes, autonomy.snapshot), [projectNodes, autonomy.snapshot]);
+  const workspaceNodes = demo ? goalNodes : projectNodes;
+  const requestedNodeId=demo?demoNode:selectedId;
+  const activeNodeId=goalNodes.find(n=>n.id===requestedNodeId)?.id ?? goalNodes[0]?.id ?? null;
+  const routeNodeId=autonomy.snapshot && !['overview','charts','storyline','notes'].includes(nav)?activeNodeId:selectedId;
   const [highlightedFeedbackId, setHighlightedFeedbackId] = useState<string | null>(null);
-  const [compareInit, setCompareInit] = useState<{ left: string | null; right: string | null; blind?: boolean }>({
-    left: null,
-    right: null,
-    blind: false,
-  });
+  const [compareInit, setCompareInit] = useState(initialRouteRef.current.comparison);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('mission');
   const returnTab = useRef<NavView>('pulse');
   const [filterHost, setFilterHost] = useState<HTMLDivElement|null>(null);
@@ -225,6 +235,7 @@ export default function App() {
         chartKey?: string | null;
         runId?: string | null;
         goalId?: string | null;
+        comparison?: ComparisonLink;
       },
       mode: 'push' | 'replace' = 'replace',
     ) => {
@@ -235,14 +246,16 @@ export default function App() {
         chartKey: opts.chartKey,
         runId: opts.runId,
         goalId: opts.goalId,
+        comparison:opts.comparison,
         nosse: initialRouteRef.current.nosse,
       });
       const current = `${window.location.pathname}${window.location.search}`;
       if (current === target) return;
+      const page=opts.tab==='compare' && opts.comparison?.blind ? {pair:opts.comparison} : null;
       if (mode === 'push') {
-        window.history.pushState(null, '', target);
+        window.history.pushState(page, '', target);
       } else {
-        window.history.replaceState(null, '', target);
+        window.history.replaceState(page, '', target);
       }
     },
     [],
@@ -467,14 +480,15 @@ export default function App() {
       {
         projectName: stateKey,
         tab: nav,
-        nodeId: selectedId,
+        nodeId: routeNodeId,
         chartKey: nav === 'charts' ? expandedChartKey : null,
         runId,
         goalId: autonomy.activeMissionId ?? parseLocation().goalId,
+        comparison:compareInit,
       },
       'replace',
     );
-  }, [stateKey, nav, selectedId, expandedChartKey, runId, autonomy.activeMissionId, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
+  }, [stateKey, nav, routeNodeId, expandedChartKey, runId, compareInit, autonomy.activeMissionId, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
 
   // Persist tab & node selection per project
   useEffect(() => {
@@ -488,8 +502,9 @@ export default function App() {
   // Support browser Back / Forward across tabs, nodes, lightboxes, and projects
   useEffect(() => {
     const onPopState = async () => {
-      const parsed = parseLocation();
+      const parsed = currentRoute();
       setRunId(parsed.runId);
+      setCompareInit(parsed.comparison);
       if (parsed.goalId && parsed.goalId !== autonomy.activeMissionId && !demo &&
           parsed.projectSlug === toProjectSlug(stateKey) && autonomy.index.missions.some(m=>m.id===parsed.goalId)) {
         void autonomy.selectMission(parsed.goalId);
@@ -505,7 +520,7 @@ export default function App() {
       if(demo) autonomy.resetOnProjectSwitch();
       setShowLauncher(location.pathname==='/');
       if (parsed.tab) setNav(parsed.tab);
-      if (parsed.nodeId) setSelectedId(parsed.nodeId);
+      setSelectedId(parsed.nodeId);
       setExpandedChartKey(parsed.chartKey);
       if (parsed.projectSlug && state?.config?.name) {
         const curSlug = toProjectSlug(stateKey);
@@ -1024,6 +1039,7 @@ export default function App() {
   function switchGoal(id: string) {
     if (id === autonomy.activeMissionId) return;
     setRunId(null);
+    if (!demo) setSelectedId(null);
     if (demo) {
       setDemoNode(null);
       window.history.pushState(null,'',demoUrl('/example/pulse',id));
@@ -1073,13 +1089,10 @@ export default function App() {
     setLeadInput({ids,prompt});
     setLeadOpen(true);
   };
-  const canBrowse = (nav === 'explore' || nav === 'compare') && !!state?.nodes.length;
+  const canBrowse = (nav === 'explore' || nav === 'compare') && !!state?.nodes.length && !parseLocation().goalId;
   const needsConnection = nav !== 'settings' && isAutonomyView && !canBrowse && !demo && !autonomy.hasToken;
   const welcome = showLauncher || needsConnection;
   const currentSection = !autonomy.snapshot && (settingsTab==='mission'||settingsTab==='protocols') ? 'project' : settingsTab;
-  const projectNodes = demo || autonomy.hasToken ? autonomy.index.nodes : state?.nodes ?? [];
-  const goalNodes = useMemo(() => nodesForGoal(projectNodes, autonomy.snapshot), [projectNodes, autonomy.snapshot]);
-  const workspaceNodes = demo ? goalNodes : projectNodes;
   const workerRunning = !!autonomy.index.worker?.running;
   const inResearch = !!state && !isAutonomyView && !welcome;
   const landing = welcome && (showLauncher || !state?.nodes.length);
@@ -1101,16 +1114,16 @@ export default function App() {
     setMessageTask(null);
     if (nav !== 'tasks' && nav !== 'conversation') setInitialTask(null);
     if (nav !== 'logs') previousPage.current = nav;
+    if (nav !== 'compare') setCompareInit(prev=>prev.left||prev.right||prev.blind?{left:null,right:null}:prev);
     if (nav !== 'dispatch') setOrchestrate(null);
     if (nav !== 'new-mission') setScope(undefined);
   }, [nav]);
   useEffect(()=>{
     if(!demo) return;
-    const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode,runId});
-    window.history.replaceState(null,'',demoUrl(target,autonomy.activeMissionId));
-  },[demo,nav,demoNode,runId,autonomy.activeMissionId]);
+    const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode,runId,comparison:compareInit});
+    window.history.replaceState(nav==='compare'&&compareInit.blind?{pair:compareInit}:null,'',demoUrl(target,autonomy.activeMissionId));
+  },[demo,nav,demoNode,runId,compareInit,autonomy.activeMissionId]);
   useEffect(()=>{
-    setCompareInit({left:null,right:null});
     setHighlightedFeedbackId(null);
     setPendingControl(null);
     setOrchestrate(null);
@@ -1149,7 +1162,7 @@ export default function App() {
         version={inResearch&&<NodePicker nodes={state.nodes} selectedNodeId={selectedId}
           onSelectNode={handleSelectNode} onOpenNewNode={readOnly?undefined:handleOpenNewNode}/>}
         nodeActions={inResearch&&node&&<>
-          {!readOnly&&<button className="lt-menu-item" onClick={()=>createExploration({nodes:[node.id],ideas:[]})}><Plus size={15}/>从这里探索</button>}
+          {!readOnly&&<button className="lt-menu-item" onClick={()=>createExploration({nodes:[node.id],ideas:[]})}><Plus size={15}/>以此新建目标</button>}
           <button className="lt-menu-item" onClick={()=>handleBrief('work',true)}>
             {copiedKey==='brief'?<Check size={15}/>:<Copy size={15}/>}{copiedKey==='brief'?'已复制':'复制交接'}
           </button>
@@ -1278,6 +1291,7 @@ export default function App() {
               onSelectNode={pickNode}
               onOpenNewMission={() => createExploration()}
               onOpenLogs={()=>handleSelectTab('logs')}
+              onEvaluations={()=>handleSelectTab('evaluations')} onRun={id=>handleSelectTab('runs',id)}
               snapshot={autonomy.snapshot}
               insights={autonomy.insights}
               nodes={goalNodes}
@@ -1294,14 +1308,16 @@ export default function App() {
             />
           )}
 
-          {nav === 'explore' && !welcome && (
-            <CausalTreeView
+          {(nav==='explore'||nav==='compare')&&!welcome&&autonomy.activeMissionId&&!autonomy.snapshot&&
+            <p className="p-5 text-ink-2" role="status">{autonomy.connectionError||'正在读取目标…'}</p>}
+          {nav === 'explore' && !welcome && (!autonomy.activeMissionId||autonomy.snapshot) && (
+            <CausalTreeView key={autonomy.activeMissionId}
               nodes={workspaceNodes}
               snapshot={autonomy.snapshot}
               client={autonomy.client}
               isDemo={autonomy.mode === 'demo'}
               lastVisitedSec={autonomy.lastVisitedSec}
-              selectedNodeId={workspaceNodes.find(n=>n.id===activeNodeId)?.id || workspaceNodes[0]?.id || null}
+              selectedNodeId={requestedNodeId}
               onSelectNode={pickNode}
               onConversation={openConversation}
               onExplore={createExploration}
@@ -1313,9 +1329,10 @@ export default function App() {
             />
           )}
 
-          {nav === 'compare' && !welcome && (
+          {nav === 'compare' && !welcome && (!autonomy.activeMissionId||autonomy.snapshot) && (
             <CompareStudio
               key={autonomy.activeMissionId}
+              onPair={setCompareInit}
               onChooseNode={pickNode}
               onOpenTree={()=>handleSelectTab('explore')}
               nodes={goalNodes}
@@ -1499,7 +1516,7 @@ export default function App() {
           setConnectOpen(false);
           setShowLauncher(false);
           if (scope) handleSelectTab('new-mission');
-          else if (showLauncher || !goalPages.includes(nav)) handleSelectTab('pulse');
+          else if (showLauncher || !isAutonomyView || formPage) handleSelectTab('pulse');
         }}/>}
       {openProject&&<OpenProject projects={projects} onClose={()=>setOpenProject(false)} onOpen={handleSwitchProject}/>}
       {pendingControl && (

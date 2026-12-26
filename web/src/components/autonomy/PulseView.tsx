@@ -1,6 +1,7 @@
+import { VersionForm } from './VersionForm';
 import { SectionTabs } from '../ui/controls';
 import { NextRound } from './NextRound';
-import { firstMetric, metricValue } from '../../autonomy/activity';
+import { scoreCoverage, runLabel, metricValue, firstMetric, taskResult } from '../../autonomy/activity';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
@@ -95,6 +96,8 @@ interface PulseViewProps {
   onExecuteAction: (cmd: AutonomyCommand, idempotencyKey?: string) => Promise<{ id: string }>;
   onFetchReport: (opts?: { node?: string | null; since?: number }) => Promise<string>;
   onJumpToNode: (nodeId: string) => void;
+  onEvaluations: ()=>void;
+  onRun: (id:string)=>void;
   onJumpToCompare: (leftId: string, rightId: string, blind?: boolean) => void;
   onHighlightFeedbackInTree: (feedbackId: string) => void;
 }
@@ -128,10 +131,11 @@ export function PulseView({
   onMarkVisitedNow,
   onExecuteAction,
   onFetchReport,
-  onJumpToNode,
+  onJumpToNode, onEvaluations, onRun,
   onJumpToCompare,
   onHighlightFeedbackInTree,
 }: PulseViewProps) {
+  const [newVersion,setNewVersion] = useState(false);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [roundOpen,setRoundOpen] = useState(false);
@@ -200,6 +204,7 @@ export function PulseView({
       .reverse();
   }, [snapshot]);
 
+  const jobs = useMemo(()=>new Map(snapshot?.tasks.map(t=>[t.id,t])),[snapshot]);
   const quickComparePair = useMemo<[string, string] | null>(() => {
     if (!snapshot) return null;
     const byNode = new Map<string, string>();
@@ -418,7 +423,10 @@ export function PulseView({
   const decisions = pendingEvents.filter((event) => event.kind === 'decision') as JournalEvent<DecisionBody>[];
   const otherDecisions = project?.decisions.filter((event) => event.mission !== activeMissionId) ?? [];
   const canSchedule = mission.state === 'active' && mission.spec.mode !== 'manual';
-  const canStart = mission.state === 'draft' || (canSchedule && !isDemo && workerRunning === false);
+  const queued = snapshot.tasks.filter(t=>t.state==='queued').length;
+  const finishedRuns=snapshot.tasks.filter(t=>t.kind==='run' && t.state==='done' && t.created>=(mission.round_started??mission.created)).length;
+  const canStart = mission.state === 'draft' || (canSchedule && !isDemo && workerRunning === false &&
+    (queued>0 || mission.spec.mode==='autonomous'));
   const unknown = snapshot.tasks.filter((t) => t.state === 'unknown').length;
   const currentStatus = unknown
     ? unknown + ' 个任务待核实'
@@ -430,9 +438,9 @@ export function PulseView({
           ? liveTasks.length + ' 个任务进行中'
           : mission.spec.mode === 'manual'
             ? '手动记录'
-            : canStart
-              ? '等待启动'
-              : '就绪';
+            : queued ? queued+' 个任务排队中'
+              : canStart ? '等待启动'
+              : finishedRuns ? '已完成 '+finishedRuns+' 次运行' : '就绪';
   const visuals = routes.flatMap((route) => {
     const image = route.artifacts.filter((a) => IMAGE_RE.test(a.body.name)).at(-1);
     return image ? [{ route, image }] : [];
@@ -461,6 +469,7 @@ export function PulseView({
     ['insights', '策略与偏好'],
     ['memory', '记忆'],
   ] as const;
+  const hasMatrix = snapshot.events.some(e=>e.kind==='batch' && e.body.protocols?.length);
   const visibleGoals = missions.slice(0, 3);
   if (!visibleGoals.some(goal=>goal.id===mission.id)) visibleGoals.splice(2, 1, mission);
   const scopeSize = (mission.spec.scope?.nodes.length ?? 0) + (mission.spec.scope?.ideas.length ?? 0);
@@ -488,7 +497,7 @@ export function PulseView({
               {(activate || mayResume) && (
                 <Button size="sm" onClick={() => (mayResume ? onResume?.() : onStart?.(mission.id))}>
                   <Play className="size-3.5" />
-                  {mayResume ? '继续探索' : '启动探索'}
+                  {mayResume ? '继续探索' : mission.state==='draft'?'启动探索':'启动项目队列'}
                 </Button>
               )}
             </div>
@@ -521,8 +530,8 @@ export function PulseView({
             )}
             {!!mission.round && <span>第 {mission.round} 轮</span>}
             {!!mission.round && mission.spec.mode !== 'manual' && snapshot.usage.round_tasks && <>
-              <span title="本轮已分配的 Lead 和子 Agent 任务">Agent 任务 {snapshot.usage.round_tasks.turns} / {mission.spec.limits.turns ?? '不限'}</span>
-              {!mission.spec.ideas_only && <span title="本轮已分配的实验命令">实验 {snapshot.usage.round_tasks.runs} / {mission.spec.limits.runs ?? '不限'}</span>}
+              {(mission.spec.providers.length>0||!!snapshot.usage.round_tasks.turns)&&<span title="本轮已分配的 Lead 和子 Agent 任务">Agent 任务 {snapshot.usage.round_tasks.turns} / {mission.spec.limits.turns ?? '不限'}</span>}
+              {!mission.spec.ideas_only && <span title="本轮已分配的实验命令">实验额度 {snapshot.usage.round_tasks.runs} / {mission.spec.limits.runs ?? '不限'}</span>}
             </>}
             {scopeSize > 0 && <span>指定 {scopeSize} 个起点</span>}
             {mission.changed > 0 && <span className="hidden md:inline">{formatUnixTime(mission.changed)} 更新</span>}
@@ -592,12 +601,17 @@ export function PulseView({
                 <SectionTabs className="hidden max-w-full sm:block" label="探索详情" panel="pulse-panel"
                   value={overviewSubTab} onChange={setOverviewSubTab}
                   options={compactTabs.map(([value,label])=>({value,label}))}/>
-                {quickComparePair && (
-                  <Button size="sm" variant="outline" className="mb-1" onClick={compare}>
+                <div className="mb-1 flex items-center gap-2">
+                {overviewSubTab==='results'&&!mission.spec.ideas_only&&<Button size="sm" variant="outline" onClick={()=>setNewVersion(true)}>
+                  <Plus size={14}/>新建方案版本
+                </Button>}
+                {hasMatrix ? <Button size="sm" variant="outline" onClick={onEvaluations}>评测矩阵 <ArrowUpRight size={14}/></Button> : quickComparePair && (
+                  <Button size="sm" variant="outline" onClick={compare}>
                     <GitCompare className="size-4" />
                     对照版本
                   </Button>
                 )}
+                </div>
               </div>
 
               <div
@@ -612,7 +626,7 @@ export function PulseView({
                       <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:gap-4">
                         {visuals.map(({ route, image }) => {
                           const node = route.node;
-                          const score = route.scores.at(-1)?.body;
+                          const score = route.scores.slice().reverse().find(e=>e.body.run===image.body.run)?.body;
                           return (
                             <article
                               key={node.id}
@@ -697,8 +711,8 @@ export function PulseView({
                                 <p className="mt-0.5 truncate text-copy-13 text-ink-2">{route.node.verdict}</p>
                               )}
                             </div>
-                            <span className="max-w-[8rem] shrink-0 truncate text-right text-copy-13 tabular-nums text-ink-2 sm:w-32">
-                              {firstMetric(route.scores.at(-1)?.body)}
+                            <span className="max-w-[9rem] shrink-0 truncate text-right text-copy-13 tabular-nums text-ink-2 sm:w-36">
+                              {scoreCoverage(route.scores)}
                             </span>
                             <StatusPill className="w-[5.25rem] shrink-0" tone={route.unknownCount ? 'orange' : route.runningCount || route.queuedCount ? 'accent' : route.status.tone}>
                               {route.unknownCount
@@ -1145,6 +1159,8 @@ export function PulseView({
         </BriefDialog>
       )}
 
+      {newVersion&&<VersionForm nodes={missionNodes} goal={mission.spec.goal} onExecute={onExecuteAction}
+        onClose={()=>setNewVersion(false)} onCreated={id=>{setNewVersion(false);onSelectNode?.(id);setOverviewSubTab('results')}}/>}
       {selectedSummary && (
         <BriefDialog wide title={mission.spec.goal} close={() => setSelectedRouteId(null)}>
           <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -1187,7 +1203,23 @@ export function PulseView({
               {selectedSummary.node.bet && <p className="text-ink">假设：{selectedSummary.node.bet}</p>}
               {selectedSummary.node.verdict && <MarkdownView text={selectedSummary.node.verdict} />}
 
-              {selectedSummary.scores.length > 0 && (
+              {selectedSummary.scores.length>1 ? <div className="grid gap-1">
+                <div className="flex items-center justify-between gap-2 text-copy-13">
+                  <span className="text-ink-2">{scoreCoverage(selectedSummary.scores)}</span>
+                  <Button size="sm" variant="ghost" onClick={onEvaluations}>评测矩阵 <ArrowUpRight size={14}/></Button>
+                </div>
+                <div className="max-h-48 divide-y divide-line overflow-auto">
+                  {[...selectedSummary.scores].reverse().map(({id,body})=>{
+                    const job=jobs.get(body.run);
+                    const proto=cohorts.find(c=>c.protocolId===body.protocol);
+                    return <button key={id} type="button" onClick={()=>onRun(body.run)}
+                      className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-copy-13 hover:bg-hover">
+                      <span className="min-w-0 flex-1 truncate">{runLabel(job)||proto?.protocol.name||body.run}</span>
+                      <span className="tabular-nums">{firstMetric(body)||body.text}</span><ChevronRight size={14}/>
+                    </button>;
+                  })}
+                </div>
+              </div> : selectedSummary.scores.length > 0 && (
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-copy-14 tabular-nums">
                   {Object.entries(selectedSummary.scores[selectedSummary.scores.length - 1].body.values || {}).map(
                     ([k, v]) => (
@@ -1250,7 +1282,7 @@ export function PulseView({
                             </StatusPill>
                           </td>
                           <td className="py-2 pr-3 text-ink-2">
-                            {t.summary || String(t.request?.instruction || '—')}
+                            {taskResult(t) || String(t.request?.instruction || '—')}
                           </td>
                           <td className="py-2 text-right font-mono text-ink-3 whitespace-nowrap">
                             {formatUnixTime(t.ended || t.started || t.created)}

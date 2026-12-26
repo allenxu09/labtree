@@ -1,4 +1,5 @@
-import { metricName, metricValue, firstMetric } from '../../autonomy/activity';
+import { VersionForm, type VersionSource } from './VersionForm';
+import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
 import { RunTimeline } from './RunTimeline';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -26,7 +27,7 @@ import {
 } from 'lucide-react';
 import type { AutonomyClient } from '../../autonomy/client';
 import {
-  buildNodeSummaries,
+  buildNodeSummaries, nodesForGoal,
   computeFeedbackImpact,
   formatUnixTime,
   NODE_STATUS_CN,
@@ -64,7 +65,7 @@ interface CausalTreeViewProps {
   highlightedFeedbackId: string | null;
   onHighlightFeedback: (id: string | null) => void;
   onJumpToCompare: (leftId: string, rightId: string, blind?: boolean) => void;
-  onExecuteAction: (cmd: AutonomyCommand) => Promise<{ id: string }>;
+  onExecuteAction: (cmd: AutonomyCommand,key?:string) => Promise<{ id: string }>;
 }
 
 interface TreeNodeData extends Record<string, unknown> {
@@ -104,7 +105,7 @@ function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
       <div className="mt-1 line-clamp-2 text-sm font-medium leading-snug text-ink">{node.title}</div>
 
       <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-line-soft pt-1.5 text-[13px] tabular-nums">
-        {metricPairs.length > 0 ? (
+        {summary.scores.length>1 ? <span className="truncate text-ink-2">{scoreCoverage(summary.scores)}</span> : metricPairs.length > 0 ? (
           <div className={cn('flex min-w-0 items-center gap-3', node.status === 'dead' && 'line-through text-ink-3')}>
             {metricPairs.map(([k, v]) => (
               <span key={k} className="truncate text-ink-2" title={k}>
@@ -216,14 +217,14 @@ export function CausalTreeView({
   client,
   isDemo,
   lastVisitedSec,
-  selectedNodeId,
+  selectedNodeId: requestedNode,
   onSelectNode, onExplore, onOrchestrate, onConversation,
   highlightedFeedbackId,
   onHighlightFeedback,
   onJumpToCompare,
   onExecuteAction,
 }: CausalTreeViewProps) {
-  const [missionOnly,setMissionOnly] = useState(false);
+  const [missionOnly,setMissionOnly] = useState(true);
   const [sinceLens, setSinceLens] = useState(false);
   const [view, setView] = useState<'process' | 'graph' | 'list'>();
   const hasRuns = !!snapshot?.tasks.some(t => t.kind==='run' && t.node);
@@ -233,15 +234,7 @@ export function CausalTreeView({
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [comparePick, setComparePick] = useState<string | null>(null);
 
-  const [forkOpen, setForkOpen] = useState(false);
-  const [forkId, setForkId] = useState('');
-  const [forkTitle, setForkTitle] = useState('');
-  const [forkParent, setForkParent] = useState<string>('');
-  const [forkContribNode, setForkContribNode] = useState<string>('');
-  const [forkContribText, setForkContribText] = useState('');
-  const [forkBet, setForkBet] = useState('');
-  const [forkIdeaId, setForkIdeaId] = useState<string | null>(null);
-  const [forkBusy, setForkBusy] = useState(false);
+  const [version, setVersion] = useState<VersionSource|null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
 
   const [verdictStatus, setVerdictStatus] = useState<AutonomyNodeStatus>('kept');
@@ -266,25 +259,8 @@ export function CausalTreeView({
     () => buildNodeSummaries(nodes, snapshot, lastVisitedSec),
     [nodes, snapshot, lastVisitedSec],
   );
-  // Keep canvas focused on nodes participating in the active mission when applicable
-  const visibleNodes = useMemo(() => {
-    if (!snapshot || !missionOnly) return nodes;
-    const activeIds = new Set<string>(snapshot.mission.spec.scope?.nodes || []);
-    for (const t of snapshot.tasks) {
-      if (t.node) activeIds.add(t.node);
-    }
-    for (const ev of snapshot.events) {
-      const b = ev.body as Record<string, unknown>;
-      if (typeof b.node === 'string' && b.node) activeIds.add(b.node);
-      if (typeof b.parent === 'string' && b.parent) activeIds.add(b.parent);
-      if (b.contributions && typeof b.contributions === 'object') {
-        for (const k of Object.keys(b.contributions as Record<string, unknown>)) activeIds.add(k);
-      }
-    }
-    if (activeIds.size === 0) return nodes;
-    const filtered = nodes.filter((n) => activeIds.has(n.id));
-    return filtered.length > 0 ? filtered : nodes;
-  }, [nodes, snapshot, missionOnly]);
+  const visibleNodes = useMemo(() => missionOnly ? nodesForGoal(nodes,snapshot) : nodes, [nodes,snapshot,missionOnly]);
+  const selectedNodeId = visibleNodes.find(n=>n.id===requestedNode)?.id ?? visibleNodes[0]?.id ?? null;
   const feedbackEvents = useMemo(
     () =>
       snapshot
@@ -351,46 +327,6 @@ export function CausalTreeView({
     setRightTab('inspector');
   };
 
-  const openForkModal = (opts?: { parent?: string; idea?: JournalEvent<IdeaBody> }) => {
-    setForkParent(opts?.parent ?? selectedNodeId ?? '');
-    setForkIdeaId(opts?.idea?.id ?? null);
-    setForkTitle(opts?.idea ? opts.idea.body.text.slice(0, 28) : '');
-    setForkBet(opts?.idea?.body.prediction || '');
-    setForkId(`node-${Date.now().toString(36).slice(-4)}`);
-    setForkContribNode('');
-    setForkContribText('');
-    setActionErr(null);
-    setForkOpen(true);
-  };
-
-  const handleCreateFork = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!forkId.trim() || !forkTitle.trim()) return;
-    setForkBusy(true);
-    setActionErr(null);
-    try {
-      const contributions: Record<string, string> = {};
-      if (forkContribNode && forkContribText.trim()) {
-        contributions[forkContribNode] = forkContribText.trim();
-      }
-      await onExecuteAction({
-        op: 'fork',
-        node: forkId.trim(),
-        title: forkTitle.trim(),
-        parent: forkParent || null,
-        contributions,
-        idea: forkIdeaId,
-        bet: forkBet.trim(),
-      });
-      setForkOpen(false);
-      onSelectNode(forkId.trim());
-    } catch (err) {
-      setActionErr(err instanceof Error ? err.message : '创建分叉失败');
-    } finally {
-      setForkBusy(false);
-    }
-  };
-
   const handleAddIdea = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newIdeaText.trim()) return;
@@ -451,6 +387,7 @@ export function CausalTreeView({
     }
   };
 
+  const canFork = !!snapshot && snapshot.mission.state!=='draft' && !snapshot.mission.spec.ideas_only;
   const writable = !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
   const mechanisms = snapshot?.mechanisms || {};
   const totalIdeas = snapshot?.ideas.length || 0;
@@ -459,7 +396,7 @@ export function CausalTreeView({
     (i) => mechFilter === '全部' || (i.body.mechanism || '未分类') === mechFilter,
   );
 
-  if (!nodes.length && !writable) return (
+  if (!visibleNodes.length && !writable && !canFork) return (
     <div className="flex h-full flex-col items-center justify-center gap-4">
       <h1 className="text-heading-16">还没有实验节点</h1>
       {snapshot ? <p className="text-ink-2">在简报中启动探索后，可以从这里分叉。</p> :
@@ -470,10 +407,10 @@ export function CausalTreeView({
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-page px-4 py-2.5 text-[13px] sm:px-6">
-        <h1 className="mr-auto text-sm font-medium">{process ? '本次探索' : visibleNodes.length + ' 个节点'}</h1>
+        <h1 className="mr-auto text-sm font-medium">{process ? '运行过程' : visibleNodes.length + ' 个方案版本'}</h1>
         {!process && writable && nodes.length>0 && <div className="flex items-center gap-2 max-lg:order-last max-lg:w-full">
           {!isDemo&&<select className="h-8 min-w-0 rounded-md border border-line px-2" aria-label="范围" value={missionOnly?'mission':'project'} onChange={(e)=>setMissionOnly(e.target.value==='mission')}>
-            <option value="project">整个项目</option><option value="mission">本次探索</option>
+            <option value="project">整个项目</option><option value="mission">当前目标</option>
           </select>}
           <button
             type="button"
@@ -546,13 +483,13 @@ export function CausalTreeView({
 
       <div className="flex min-h-0 flex-1 flex-col overflow-auto lg:flex-row lg:overflow-hidden">
         <div className={cn('relative min-h-[174px] min-w-0 shrink-0 bg-page lg:h-full lg:flex-1', process ? 'max-lg:h-[56dvh]' : 'max-lg:h-[34dvh]')}>
-          {nodes.length === 0 ? (
+          {visibleNodes.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-[13px] text-ink-2">
-              <p>还没有实验节点</p>
-              <Button size="sm" onClick={() => openForkModal()}>
+              <p>{canFork?'这个目标还没有方案版本。':'当前目标仅收集想法。'}</p>
+              {canFork&&<Button size="sm" onClick={() => setVersion({})}>
                 <Plus className="size-3.5" />
-                创建首个节点
-              </Button>
+                新建方案版本
+              </Button>}
             </div>
           ) : process && snapshot ? (
             <RunTimeline snapshot={snapshot} summaries={summaries} selectedId={selectedNodeId} select={handleNodeClick} conversation={onConversation}/>
@@ -652,7 +589,7 @@ export function CausalTreeView({
                       {selectedSummary.node.parent && <button className="hover:underline" onClick={() => handleNodeClick(selectedSummary.node.parent!,false)}>
                         继承自 {selectedSummary.node.parent}
                       </button>}
-                      <span className="font-medium tabular-nums">{firstMetric(selectedSummary.scores.at(-1)?.body)}</span>
+                      <span className="font-medium tabular-nums">{scoreCoverage(selectedSummary.scores)}</span>
                     </div>
                     {selectedSummary.node.bet && <details className="text-ink-2"><summary className="text-[13px]">实验假设</summary><MarkdownView text={selectedSummary.node.bet}/></details>}
                     {selectedSummary.node.verdict && <MarkdownView text={selectedSummary.node.verdict}/>}
@@ -666,20 +603,17 @@ export function CausalTreeView({
                       </div>
                     )}
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      <Button size="sm" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>从这里探索</Button>
-                      {writable && <>
-                      <Button size="sm" variant="outline" onClick={()=>onOrchestrate({kind:'run',node:selectedSummary.node.id})}>实验</Button>
-                      <Button size="sm" variant="outline" onClick={() => openForkModal({ parent: selectedSummary.node.id })}>
-                        <GitBranch className="size-3" />
-                        分叉
-                      </Button>
-                      </>}
-                      {nodes.length >= 2 && (
+                      {canFork&&<Button size="sm" onClick={() => setVersion({parent:selectedSummary.node.id})}>
+                        <GitBranch className="size-3"/>新建方案版本
+                      </Button>}
+                      {writable&&<Button size="sm" variant="outline" onClick={()=>onOrchestrate({kind:'run',node:selectedSummary.node.id})}>实验</Button>}
+                      <Button size="sm" variant="outline" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>以此新建目标</Button>
+                      {visibleNodes.length >= 2 && (
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            const other = nodes.find((n) => n.id !== selectedSummary.node.id);
+                            const other = visibleNodes.find((n) => n.id !== selectedSummary.node.id);
                             if (other) onJumpToCompare(selectedSummary.node.id, other.id, false);
                           }}
                         >
@@ -714,7 +648,7 @@ export function CausalTreeView({
                                 {TASK_STATE_META[t.state].label}
                               </StatusPill>
                             </div>
-                            <p className="text-ink-2">{t.summary || '—'}</p>
+                            <p className="text-ink-2">{taskResult(t) || '—'}</p>
                             <span className="font-mono text-ink-3">{formatUnixTime(t.ended || t.started || t.created)}</span>
                           </div>
                         ))}
@@ -889,11 +823,11 @@ export function CausalTreeView({
                       <p className="text-[13px] font-medium text-ink">{idea.body.text}</p>
                       {idea.body.probe && <p className="text-ink-2">验证：{idea.body.probe}</p>}
                       <div className="flex flex-wrap gap-3 pt-2 text-[13px]">
-                        <button type="button" onClick={()=>onExplore({nodes:[],ideas:[idea.id]})}>从想法探索</button>
+                        <button type="button" onClick={()=>onExplore({nodes:[],ideas:[idea.id]})}>以此新建目标</button>
                         <button type="button" onClick={()=>onOrchestrate({kind:'run',idea:idea.id})}>低成本验证</button>
                         <button
                           type="button"
-                          onClick={() => openForkModal({ idea })}
+                          disabled={!canFork} onClick={() => setVersion({idea,parent:selectedNodeId??undefined})}
                           className="font-medium text-accent-ink hover:underline cursor-pointer"
                         >
                           分叉
@@ -908,105 +842,9 @@ export function CausalTreeView({
         </aside>
       </div>
 
-      {/* Fork Modal */}
-      {forkOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-          onClick={() => setForkOpen(false)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            onSubmit={handleCreateFork}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-[8px] border border-line bg-surface shadow-overlay"
-          >
-            <div className="flex items-center justify-between border-b border-line px-4 py-3">
-              <h3 className="text-heading-14 text-ink">分叉或组合方案节点</h3>
-              <button type="button" onClick={() => setForkOpen(false)} className="rounded p-1 text-ink-3 hover:bg-hover cursor-pointer" aria-label="关闭">
-                <X className="size-4" />
-              </button>
-            </div>
-            <div className="flex flex-col gap-3 px-4 py-4 text-[13px]">
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="flex flex-col gap-1 font-medium text-ink">
-                  新节点 ID
-                  <input
-                    type="text"
-                    value={forkId}
-                    onChange={(e) => setForkId(e.target.value)}
-                    className="h-9 rounded-md border border-line px-2 font-mono font-normal"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 font-medium text-ink">
-                  主父节点
-                  <select
-                    value={forkParent}
-                    onChange={(e) => setForkParent(e.target.value)}
-                    className="h-9 rounded-md border border-line bg-surface px-2 font-normal"
-                  >
-                    <option value="">无（独立新路线）</option>
-                    {nodes.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.id} · {n.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <label className="flex flex-col gap-1 font-medium text-ink">
-                方案名称
-                <input
-                  type="text"
-                  value={forkTitle}
-                  onChange={(e) => setForkTitle(e.target.value)}
-                  className="h-9 rounded-md border border-line px-2 font-normal"
-                />
-              </label>
-              <div className="grid grid-cols-2 gap-2 border-t border-line pt-3">
-                <select
-                  value={forkContribNode}
-                  onChange={(e) => setForkContribNode(e.target.value)}
-                  className="h-9 rounded-md border border-line bg-surface px-2"
-                >
-                  <option value="">次级贡献来源（可选）</option>
-                  {nodes
-                    .filter((n) => n.id !== forkParent)
-                    .map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.id}
-                      </option>
-                    ))}
-                </select>
-                <input
-                  type="text"
-                  value={forkContribText}
-                  onChange={(e) => setForkContribText(e.target.value)}
-                  placeholder="贡献说明（不自动 Git 合并）"
-                  className="h-9 rounded-md border border-line px-2"
-                />
-              </div>
-              <label className="flex flex-col gap-1 font-medium text-ink">
-                核心假设
-                <input
-                  type="text"
-                  value={forkBet}
-                  onChange={(e) => setForkBet(e.target.value)}
-                  className="h-9 rounded-md border border-line px-2 font-normal"
-                />
-              </label>
-            </div>
-            <div className="flex justify-end gap-2 border-t border-line px-4 py-2.5">
-              <Button type="button" variant="outline" onClick={() => setForkOpen(false)}>
-                取消
-              </Button>
-              <Button type="submit" disabled={forkBusy || !forkId.trim() || !forkTitle.trim()}>
-                创建节点
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
+      {version&&snapshot&&<VersionForm goal={snapshot.mission.spec.goal} source={version} nodes={visibleNodes}
+        onExecute={onExecuteAction} onClose={()=>setVersion(null)}
+        onCreated={id=>{setVersion(null);onSelectNode(id);setRightTab('inspector');setView(window.innerWidth<768?'list':'graph')}}/>}
     </div>
   );
 }

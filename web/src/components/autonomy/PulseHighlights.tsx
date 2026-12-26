@@ -1,4 +1,4 @@
-import { readable } from '../../autonomy/activity';
+import { readable, taskResult } from '../../autonomy/activity';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
@@ -207,12 +207,21 @@ function highlights(snapshot: MissionSnapshot, routes: NodeSummary[], since: num
       text: '新增 ' + ideas.length + ' 个想法，最近提出了“' + plain(ideas.at(-1)!.body.text) + '”。',
       details: ideas.map((i) => '- ' + i.body.text).join('\n'),
     });
+  const results=fresh.filter(e=>e.kind==='score'&&e.body.origin==='program');
+  if (results.length>1) {
+    const versions=new Set(results.map(e=>e.body.node).filter(Boolean)).size;
+    const protocols=new Set(results.map(e=>e.body.protocol)).size;
+    rows.push({
+      icon:CheckCircle2,
+      text:[versions&&versions+' 个方案版本', protocols+' 个基准', '新增 '+results.length+' 条自动评分'].filter(Boolean).join(' · '),
+    });
+  }
   if (!rows.length) {
     const completed = recentTasks.filter((t) => t.state === 'done' && t.summary).at(-1);
     if (completed)
       rows.push({
         icon: CheckCircle2,
-        text: plain(completed.summary),
+        text: plain(taskResult(completed)),
         node: completed.node || undefined,
         details: completed.summary,
       });

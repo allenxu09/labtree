@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comparison, followUp, parallel, rejectionReason, runBatches, taskActivity } from '../src/autonomy/activity.ts';
+import { comparison, followUp, parallel, rejectionReason, runBatches, taskActivity, runLabel, scoreCoverage, taskResult } from '../src/autonomy/activity.ts';
 
 test('a dispatched batch is not necessarily parallel', () => {
   const tasks = [
@@ -68,4 +68,27 @@ test('cache coverage counts only measured requests and isolates first requests',
   assert.equal(totals.reused,1);
   assert.equal(totals.context,95);
   assert.equal(totals.partial,true);
+});
+
+test('grouped launches stay together, while cross-seed parent deltas and arbitrary last scores are hidden',()=>{
+  const run=(id,seed)=>({kind:'run',id,node:'n',origin:'human',request:{params:{benchmark:'edge',seed}}});
+  const a=run('a',0), b=run('b',42), c=run('c',0);
+  const groups=new Map([['a',{id:'batch-1'}],['b',{id:'batch-1'}]]);
+  assert.deepEqual(runBatches([a,b,c],groups),[[a,b],[c]]);
+  assert.equal(runLabel(a),'edge · seed 0');
+  const jobs=new Map([a,b,c].map(t=>[t.id,t]));
+  const score=(run,value,protocol='p')=>({body:{run,protocol,origin:'program',values:{accuracy:value}}});
+  const prior=score('a',.8), other=score('b',.9), current=score('c',.82);
+  assert.equal(comparison(current.body,[other],undefined,jobs),undefined);
+  assert.equal(comparison(current.body,[prior,other],undefined,jobs).text,'+2.00 个百分点');
+  assert.equal(scoreCoverage([prior]),'准确率 80.00%');
+  assert.equal(scoreCoverage([prior,other,score('c',.71,'new')]),'2 个基准 · 3 次评分');
+});
+
+test('a measured job summary exposes the seed, metrics and output count instead of raw JSON',()=>{
+  const job={kind:'run',request:{params:{benchmark:'边界',seed:0}},
+    summary:'Measured {"accuracy":0.925,"recall":0}, 2 outputs'};
+  assert.equal(taskResult(job),'边界 · seed 0 · 准确率 92.50% · 召回率 0.00% · 2 份成果');
+  assert.equal(taskResult({...job,kind:'agent'}),job.summary);
+  assert.equal(taskResult(job,'Measured {bad}, 2 outputs'),'Measured {bad}, 2 outputs');
 });

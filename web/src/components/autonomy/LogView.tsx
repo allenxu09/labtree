@@ -1,4 +1,4 @@
-import { rejectionReason, taskActivity, taskInstruction } from '../../autonomy/activity';
+import { metricName, metricValue, rejectionReason, taskActivity, taskInstruction, taskResult } from '../../autonomy/activity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Clock, Copy, Download, Filter, Pause, Play, Search, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -56,9 +56,10 @@ function describe(event: JournalEvent, task?: TaskRow, role?: string) {
   const b = event.body;
   const job = task ? [role, taskInstruction(task)].filter(Boolean).join(' · ') : b.task || '';
   switch (event.kind) {
+    case 'start': return (b.mode==='manual'?'创建记录目标':'启动探索')+' · '+b.goal;
     case 'state': return '探索' + (MISSION_STATE_META[b.state]?.label ?? b.state) + (b.reason ? ' · ' + b.reason : '');
     case 'rejected': return ['操作被拒绝', role, rejectionReason(b)].filter(Boolean).join(' · ');
-    case 'score': return ['评测', ...Object.entries(b.values ?? {}).map(([key, v]) => key + ' = ' + v), b.text].filter(Boolean).join(' · ');
+    case 'score': return ['评测', ...Object.entries(b.values ?? {}).map(([key, v]) => metricName(key) + ' ' + (typeof v==='number'?metricValue(key,v):v)), b.text].filter(Boolean).join(' · ');
     case 'artifact': return '保存产物 · ' + (b.label || b.name || b.path);
     case 'fork': return (Object.keys(b.contributions ?? {}).length ? '合并路线' : '新建分支') + ' · ' + (b.title || b.node);
     case 'batch': return [b.name, (b.members?.length??0)+' 次运行', b.target].join(' · ');
@@ -70,7 +71,7 @@ function describe(event: JournalEvent, task?: TaskRow, role?: string) {
     case 'claimed': return '领取任务 · ' + job;
     case 'queued': return '加入队列 · ' + job;
     case 'started': return '开始执行 · ' + job;
-    case 'result': return statusMessage(b.state, b.summary || job);
+    case 'result': return statusMessage(b.state, (task?taskResult(task,b.summary):b.summary) || job);
     default: return [names[event.kind] ?? event.kind, b.goal || b.text || b.instruction || b.reason || b.name || b.note || b.winner || b.action || job].filter(Boolean).join(' · ');
   }
 }
@@ -108,7 +109,7 @@ export function logRows(snapshot: MissionSnapshot): LogRow[] {
     rows.set(job.id, {
       id: job.id, time: job.ended ?? job.started ?? job.created, kind: job.kind, level,
       source: String(job.provider || job.request.command || taskTypes[job.kind]), node: job.node, task: job.id,
-      message: [job.node, statusMessage(job.state, job.summary || taskInstruction(job))].filter(Boolean).join(' · '),
+      message: [job.node, statusMessage(job.state, taskResult(job) || taskInstruction(job))].filter(Boolean).join(' · '),
       detail: { state: job.state, revision: job.final_revision || job.revision, exit_code: job.exit_code, devices: job.devices, request: job.request },
     });
   }

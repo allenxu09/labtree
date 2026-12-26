@@ -111,7 +111,6 @@ export function RegistryForm({ kind, snapshot, index, nodes, source, onExecute, 
   const evaluator = preferred || (evaluators.length === 1 ? evaluators[0] : '');
   const machines = compatible.filter(([, t]) => t.evaluators.includes(evaluator)).map(([id]) => id);
   const blocked = snapshot.mission.state === 'draft' ? '请先启动当前目标。'
-    : checkpoint && snapshot.mission.state === 'discussion' ? '请先启动一轮探索，再登记输入版本。'
     : checkpoint && !nodes.length ? '请先为当前目标创建或关联一个方案。'
     : !checkpoint && source && source.mission !== snapshot.mission.id ? '请选择当前目标的评测协议。'
     : !checkpoint && !commands.length ? '请先在同一台机器上授权运行命令和评测器，再登记可执行协议。' : '';

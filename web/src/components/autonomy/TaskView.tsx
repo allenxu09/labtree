@@ -1,5 +1,5 @@
 import { runtimeTotals } from '../../autonomy/usage';
-import { taskActivity, taskInstruction, rejectionReason } from '../../autonomy/activity';
+import { taskActivity, taskInstruction, taskResult, rejectionReason } from '../../autonomy/activity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRightLeft, ChevronDown, ChevronRight, Eye, History, MessageSquare, Search } from 'lucide-react';
 import { formatDuration, formatUnixTime, LIVE_TASK_STATES, TASK_STATE_META } from '../../autonomy/lineage';
@@ -76,7 +76,7 @@ function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: s
     <div className="space-y-3 border-t border-line bg-inset px-3 py-4 text-sm sm:px-4 [overflow-wrap:anywhere]">
       <p className="font-medium">{taskInstruction(task) || task.id}</p>
       {rejected.map(e => <p key={e.id} className="text-copy-13 text-orange">操作 {e.body.action + 1} 被拒 · {rejectionReason(e.body)}</p>)}
-      {task.summary && <MarkdownView text={task.summary} />}
+      {task.summary && <MarkdownView text={taskResult(task)} />}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-copy-13 text-ink-2">
         <code>{task.id}</code>
         {task.node && <button className="underline underline-offset-2 hover:text-ink" onClick={() => onJumpToNode(task.node!)}>{task.node}</button>}

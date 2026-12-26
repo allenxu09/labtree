@@ -380,6 +380,12 @@ class SessionTest(unittest.TestCase):
         self.assertFalse(self.advance())
         self.assertEqual(self.state()["mission"]["state"], "discussion")
         self.assertFalse(self.jobs())
+        self.send("fork", node="design-a", title="Version A")
+        self.send("fork", node="design-b", title="Version B", parent="design-a")
+        self.send("checkpoint", node="design-b", name="B", version="v1")
+        self.assertFalse(self.advance())
+        self.assertFalse(self.jobs())
+        self.assertEqual(self.state()["mission"]["state"], "discussion")
         with self.assertRaises(ValueError):
             self.send("lead", intent="execute", text="run")
         self.send(

@@ -479,13 +479,18 @@ export function buildNodeSummaries(
     }
   }
 
-  if (['completed','stopped'].includes(snapshot.mission.state)) {
-    for (const route of map.values()) {
-      if (route.node.status !== 'bet' || !(route.forkEvent || route.tasks.length || route.scores.length)) continue;
-      if (route.scores.length) route.status = { label: '已评测', tone: 'accent' };
-      else if (route.failedCount) route.status = { label: '运行失败', tone: 'red' };
-      else route.status = { label: '未评测', tone: 'neutral' };
-    }
+  const finished=['completed','stopped'].includes(snapshot.mission.state);
+  for (const route of map.values()) {
+    if (route.node.status !== 'bet' || !(route.forkEvent || route.tasks.length || route.scores.length)) continue;
+    if (route.unknownCount) route.status = { label: '待核实', tone: 'orange' };
+    else if (route.runningCount || route.queuedCount || route.heldCount) continue;
+    else if (route.scores.length) {
+      // Imported scores can describe a baseline still under exploration.
+      if (finished || route.scores.some(s=>taskById.get(s.body.run)?.state==='done')) {
+        route.status = { label: '已评测', tone: 'accent' };
+      }
+    } else if (route.failedCount) route.status = { label: '运行失败', tone: 'red' };
+    else route.status = { label: finished?'未评测':'待验证', tone: 'neutral' };
   }
   return map;
 }

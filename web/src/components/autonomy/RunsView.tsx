@@ -1,7 +1,7 @@
 import { gpuUsage } from '../../autonomy/compute';
 import { useMemo, useState } from 'react';
 import { AtSign, ChevronRight, File, FlaskConical, GitBranch, History, Inbox, ListChecks, Plus, Search, Table2 } from 'lucide-react';
-import { firstMetric, metricName, metricValue, taskInstruction } from '../../autonomy/activity';
+import { firstMetric, metricName, metricValue, taskInstruction, taskResult } from '../../autonomy/activity';
 import { formatDuration, formatUnixTime, TASK_STATE_META } from '../../autonomy/lineage';
 import { matchingRuns, runIndex, runStatus, runSteps, type RunRecord } from '../../autonomy/runs';
 import type { AutonomyNode, MissionSnapshot, ScoreBody, TaskRow, TaskState } from '../../autonomy/types';
@@ -194,7 +194,7 @@ function RunDetails({ run, data, actions }: { run: RunRecord; data: ReturnType<t
       </button> : <p>{versionName(run)}</p>}
       {group ? <p className="text-ink-2">{commandName(run)} · {group.body.name}</p> : taskInstruction(task) && <p className="max-h-40 overflow-auto whitespace-pre-wrap text-ink-2">{taskInstruction(task)}</p>}
       {task.summary && !(task.state==='done' && scores.length && task.summary.startsWith('Measured ')) && <p className={cn('max-h-48 overflow-auto whitespace-pre-wrap',
-        task.state === 'failed' && 'text-red', task.state === 'unknown' && 'text-orange')}>{task.summary}</p>}
+        task.state === 'failed' && 'text-red', task.state === 'unknown' && 'text-orange')}>{taskResult(task)}</p>}
       {task.state === 'unknown' && <p className="text-orange">请先核实原作业是否退出，避免重复启动。</p>}
       <div className="flex flex-wrap gap-2 pt-1">
         <Button size="sm" onClick={() => { onSelectRun(null); onReference([task.id], ask); }}><AtSign size={14}/>引用到 Lead</Button>

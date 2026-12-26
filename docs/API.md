@@ -142,7 +142,7 @@ GPU 任务的 `claimed` 事件和 `task.usage.gpu_hourly_usd` 记录领取时的
 
 | 层级 | 状态及界面语义 |
 |---|---|
-| 目标 | draft 仅保存、预算未开始，discussion 只讨论，active 可派发，waiting 等待输入或结果，paused 不再派发，draining 等在途工作结束，finishing 处理已排队的工作，stopping 等待终止，completed 正常完成，stopped 已停止 |
+| 目标 | draft 仅保存、预算未开始，discussion 讨论与手动登记，active 可派发，waiting 等待输入或结果，paused 不再派发，draining 等在途工作结束，finishing 处理已排队的工作，stopping 等待终止，completed 正常完成，stopped 已停止 |
 | 任务 | queued 排队，held 暂缓，starting 已领取，running 执行中，stopping 或 killing 终止请求中，done 成功，failed 执行失败，cancelled 已取消，unknown 失联待核查，interrupted 已确认中断 |
 | 实验节点 | bet、kept、dead、parked 沿用科研版。作业失败不能直接判为 dead |
 | 人类反馈 | working、accepted、deferred、done、resolved 来自后续 reply。保留原消息与处理结果 |
@@ -233,7 +233,7 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 
 ### 长期目标与多轮运行
 
-项目共享代码、数据、授权和实验树。每个 `mission` 代表一个长期目标，有独立的对话、节点引用、评测协议和预算。已有的 mission ID 沿用原值。创建 `discussion` 目标不会启动调度器，也不会开始计时。可使用上面的只读追问功能。
+项目共享代码、数据、授权和实验树。每个 `mission` 代表一个长期目标，有独立的对话、节点引用、评测协议和预算。已有的 mission ID 沿用原值。创建 `discussion` 目标不会启动调度器，也不会开始计时。可使用上面的只读追问功能。人可以手动登记方案版本（`fork`）、输入版本（`checkpoint`）和基准（`protocol`）。仅登记版本不会派发任务，运行仍需显式开始一轮。
 
 用户可对 discussion、completed、stopped 状态的目标提交 `next_round`。此动作在同一目标中启动新一轮并沿用工具、协议与授权。先检查所有旧任务是否已退出。新一轮的时间、实验和 Agent 任务限额独立计算，GPU 和费用上限沿用原授权。列表仍保留旧轮次的任务。通过 `mission.round`、`mission.round_started` 和日志中的 `round` 事件定位边界。相同请求重试需复用 Idempotency-Key。
 

@@ -24,3 +24,13 @@ test('history carries the goal and exact run only on matching routes',()=>{
     assert.equal(parsed.chartKey,tab==='charts'?'accuracy':null);
   }
 });
+
+test('a named comparison survives Back or reload but blind mode hides the version IDs',()=>{
+  const options={projectName:'测试',tab:'compare',goalId:'g',nodeId:'base'};
+  const pair={left:'artifact-a',right:'artifact-b'};
+  const url=new URL(buildRouteUrl({...options,comparison:pair}),'http://localhost');
+  assert.deepEqual(parseLocation(url.pathname,url.search).comparison,pair);
+  const blind=buildRouteUrl({...options,comparison:{...pair,blind:true}});
+  assert.match(blind,/blind=1/);
+  assert.doesNotMatch(blind,/node=|left=|right=|artifact-/);
+});

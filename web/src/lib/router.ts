@@ -1,7 +1,14 @@
 import type { LabTreeState, ProjectEntry } from '../types';
 import type { NavView } from '../components/Sidebar';
 
+export interface ComparisonLink {
+  left: string | null;
+  right: string | null;
+  blind?: boolean;
+}
+
 export interface ParsedRoute {
+  comparison: ComparisonLink;
   projectSlug: string | null;
   tab: NavView | null;
   nodeId: string | null;
@@ -115,11 +122,16 @@ export function parseLocation(
 
   const runId = tab === 'runs' || tab === 'artifacts' ? params.get('run') || null : null;
   const goalId = params.get('goal') || null;
-  return { projectSlug, tab, nodeId, chartKey, runId, goalId, nosse };
+  const blind=tab==='compare' && params.get('blind')==='1';
+  const comparison=tab==='compare' && !blind
+    ? {left:params.get('left'),right:params.get('right')}
+    : {left:null,right:null,blind};
+  return { projectSlug, tab, nodeId, chartKey, runId, goalId, comparison, nosse };
 }
 
 export function buildRouteUrl(opts: {
   projectName: string;
+  comparison?: ComparisonLink;
   tab: NavView;
   nodeId?: string | null;
   chartKey?: string | null;
@@ -130,7 +142,13 @@ export function buildRouteUrl(opts: {
   const slug = toProjectSlug(opts.projectName);
   const seg = TAB_TO_SEGMENT[opts.tab] || 'overview';
   const params = new URLSearchParams();
-  if (opts.nodeId) params.set('node', opts.nodeId);
+  if (opts.tab==='compare' && opts.comparison?.blind) {
+    params.set('blind','1');
+  } else {
+    if (opts.nodeId) params.set('node', opts.nodeId);
+    if (opts.tab==='compare' && opts.comparison?.left) params.set('left',opts.comparison.left);
+    if (opts.tab==='compare' && opts.comparison?.right) params.set('right',opts.comparison.right);
+  }
   if (opts.tab === 'charts' && opts.chartKey) params.set('chart', opts.chartKey);
   if (opts.goalId) params.set('goal', opts.goalId);
   if ((opts.tab === 'runs' || opts.tab === 'artifacts') && opts.runId) params.set('run', opts.runId);
