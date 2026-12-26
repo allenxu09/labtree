@@ -113,6 +113,12 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 - `reply` 回应反馈、决策或消息。回复和实际调整预算是独立操作。阻塞分支恢复时检查 held 队列。消息在后续调用读取，不注入已发送的提示词。
 - 已有历史不会因修改目标重算。换协议用新 protocol 的 supersedes。自动评测和人工评价分开。运行文件以该次 output 目录为根。小文件自动快照，大文件用 reference 登记并在读取时比对摘要。
 
+### 算力与费用
+
+`GET /api/autonomy` 的 `targets` 包含 `host`、`devices`、`reserved`、`hourly_rate`。每台机器的单价单位为美元 / GPU 小时，缺少价格用 `null` 表示。预览返回单次任务按时限运行的 `gpu_hours_per_run` 和预览单价。改价后必须重新预览 GPU 计划，已经完成的结果仍能复用。
+
+GPU 任务的 `claimed` 事件和 `task.usage.gpu_hourly_usd` 记录领取时的已知价格。`usage.round_gpu` 分别给出本轮已用 `seconds`、含预留的 `committed_seconds`、估算 `estimated_usd` 与含预留的 `committed_usd`。任一已用任务价格未知时金额为 `null`。估算与供应商上报的 `reported_usd` 分离，详见[调度和预算范围](COMPUTE.md)。
+
 ### 登记输入、评测和实验组
 
 使用已启用的独立项目。完整运行示例见[从零跑 CPU 评测](EXPERIMENTS.md)。以下前两行分别提交至 `/missions/{mid}/actions`，将返回的实际 ID 代入第三行，先提交至 `/missions/{mid}/plan`。命令和评测器名称来自同一目标机器的本机策略。

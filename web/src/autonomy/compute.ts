@@ -25,7 +25,8 @@ function machinesFor(index: AutonomyIndexResponse, tasks: Map<string, TaskRow>) 
   });
 }
 
-function gpuUsage(task: TaskRow, now: number, rate?: number | null) {
+export function gpuUsage(task: TaskRow, now: number) {
+  const rate = task.usage?.gpu_hourly_usd;
   const count = task.devices.length;
   if (!count && !(task.started != null && Number(task.request.gpus) > 0)) {
     return { hours: 0, cost: 0, committed: 0 };
@@ -84,16 +85,21 @@ export function computeOverview(snapshot: MissionSnapshot, index: AutonomyIndexR
 
   let hours: number | null = 0;
   let cost: number | null = 0;
+  let roundCost: number | null = 0;
+  let committedCost: number | null = 0;
   let roundHours: number | null = 0;
   let committed: number | null = 0;
   const rows = tasks.map(task => {
     const target = typeof task.request.target === 'string' ? task.request.target : null;
-    const machine = target ? targets.get(target) : undefined;
-    const usage = gpuUsage(task, now, machine?.target.hourly_rate);
+    const usage = gpuUsage(task, now);
     hours = sum(hours, usage.hours);
     cost = sum(cost, usage.cost);
     if (task.created >= roundStart) {
       roundHours = sum(roundHours, usage.hours);
+      roundCost = sum(roundCost, usage.cost);
+      const rate = task.usage?.gpu_hourly_usd;
+      const amount = usage.committed===0 ? 0 : usage.committed==null || rate==null ? null : usage.committed*rate;
+      committedCost = sum(committedCost,amount);
       committed = sum(committed, usage.committed);
     }
     const deps = Array.isArray(task.request.after) ? task.request.after.map(dependency) : [];
@@ -126,6 +132,11 @@ export function computeOverview(snapshot: MissionSnapshot, index: AutonomyIndexR
     if (target && index.targets && !machine) return '机器已不在授权列表';
     if (machine) {
       if (!machine.target.commands.includes(String(task.request.command))) return '命令已不在授权列表';
+      if (requested && limits.cost_usd!=null) {
+        const rate=machine.target.hourly_rate;
+        if (rate==null || committedCost==null) return 'GPU 单价或本轮历史费用未知';
+        if (rate>0 && (limits.cost_usd-committedCost)*3600 < rate*requested) return '本轮费用已用完或已预留';
+      }
       const pool = machine.devices.filter(d => !d.reserved);
       if (pool.length < requested) return '未预留的授权设备不足';
       if (pool.filter(d => !d.leased).length < requested) return '等待机器释放设备租约';
@@ -139,7 +150,7 @@ export function computeOverview(snapshot: MissionSnapshot, index: AutonomyIndexR
   const history = rows.filter(r => !occupying(r.task) && !waiting(r.task))
     .sort((a, b) => (b.task.ended ?? b.task.created) - (a.task.ended ?? a.task.created));
   return {
-    machines, queue, history, hours, cost, roundHours, committed, deadline, parallel, gpuCount,
+    machines, queue, history, hours, cost, roundCost, committedCost, roundHours, committed, deadline, parallel, gpuCount,
     occupied: live.length, unknown: unknown.length, waiting: queue.length - live.length,
   };
 }

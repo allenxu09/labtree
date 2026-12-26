@@ -289,6 +289,7 @@ export interface ProtocolFrontier {
 
 export interface AutonomyUsage {
   round_tasks?: { turns: number; runs: number };
+  round_gpu?: { seconds: number; committed_seconds: number; estimated_usd: number|null; committed_usd: number|null };
   gpu_seconds: number;
   elapsed: number;
   reported_usd: number | null;
@@ -454,6 +455,8 @@ export interface BatchPlan {
   remaining: number | null;
   blocked: string;
   over_budget: boolean;
+  hourly_rate?: number | null;
+  gpu_hours_per_run?: number;
 }
 
 export type AutonomyCommand =

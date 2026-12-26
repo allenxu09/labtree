@@ -10,6 +10,7 @@ from collections import Counter
 from functools import lru_cache
 
 from .insights import strategies
+from .resources import gpu_budget
 from .storage import atomic, encode, find, history, key, record, rows, tasks
 
 
@@ -243,6 +244,7 @@ def overview(db, mid):
         "usage": {
             "round_tasks": {"turns": allocated_count(db, mid, False), "runs": allocated_count(db, mid, True)},
             "gpu_seconds": gpu_seconds,
+            "round_gpu": gpu_budget(items, started, time.time()),
             "elapsed": 0 if current["state"] in ("draft","discussion") else (finished or time.time()) - started,
             "reported_usd": sum(t["usage"].get("cost_usd", 0) for t in items)
             if items and all("cost_usd" in t["usage"] for t in items)

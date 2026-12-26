@@ -124,11 +124,11 @@ def tick(store, db, mid, now):
     available = limits.gpus - sum(len(t["devices"]) for t in live)
     # Reserve the remaining duration of active runs, preventing two parallel
     # jobs from both spending the same GPU-hour allowance.
-    used = sum(
-        len(t["devices"]) * max(0, (t["ended"] or max(now, t["deadline"])) - t["started"])
-        for t in jobs
-        if t["started"] and t["created"] >= m["round_started"]
-    )
+    gpu = resources.gpu_budget(jobs, m["round_started"], now)
+    used = gpu["committed_seconds"]
+    dollars_left = None
+    if limits.cost_usd is not None and gpu["committed_usd"] is not None:
+        dollars_left = limits.cost_usd - gpu["committed_usd"]
     seconds_left = limits.gpu_hours * 3600 - used if limits.gpu_hours is not None else float("inf")
     access = access_for(store)
     cooldown = {e["body"]["provider"]: e["body"]["until"] for e in history(db, mid, "provider_blocked")}
@@ -193,6 +193,18 @@ def tick(store, db, mid, now):
             if not target or req.command not in target.commands or req.gpus > len(target.schedulable):
                 set_state(db, mid, "paused", "Compute authorization changed")
                 break
+            if req.gpus and limits.cost_usd is not None:
+                blocked_price = resources.price_block(limits, target)
+                if blocked_price or dollars_left is None:
+                    set_state(db, mid, "paused", blocked_price or "本轮存在未知 GPU 费用，请先核实。")
+                    break
+                if target.hourly_rate:
+                    timeout = min(timeout, dollars_left * 3600 / req.gpus / target.hourly_rate)
+                    if timeout < 1:
+                        if not current:
+                            set_state(db, mid, "paused", "本轮 GPU 费用预算已用完。")
+                            break
+                        continue
             devices = resources.reserve(store, ident, target, req.gpus)
             if devices is None:
                 continue
@@ -217,12 +229,17 @@ def tick(store, db, mid, now):
         if question and question["intent"] == "execute" and state == "waiting":
             set_state(db, mid, "active", "Lead instruction")
         attempt = key("attempt")
+        pricing = {}
+        if devices and target.hourly_rate is not None:
+            pricing["gpu_hourly_usd"] = target.hourly_rate
+            if dollars_left is not None:
+                dollars_left -= target.hourly_rate * len(devices) * timeout / 3600
         db.execute(
-            "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=?,devices=? "
+            "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=?,devices=?,usage=? "
             "WHERE id=?",
-            (now, now + timeout, attempt, provider, encode(devices), ident),
+            (now, now + timeout, attempt, provider, encode(devices), encode(pricing), ident),
         )
-        record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": devices})
+        record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": devices, **pricing})
         free -= 1
         available -= req.gpus
         seconds_left -= req.gpus * timeout

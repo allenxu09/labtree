@@ -47,6 +47,7 @@ export function ComputeView({ snapshot, index, isDemo, onTask, onControl, onDisp
   const worker = index.worker?.running;
   const gpu = limits.gpus>0 || data.gpuCount>0 || !!data.hours || data.machines.some(m=>m.devices.length);
   const completed = data.history.filter(r=>r.task.state==='done').length;
+  const priceWarning = limits.cost_usd!=null && data.committedCost!=null && data.committedCost>=limits.cost_usd;
   const warning = limits.gpu_hours != null && data.committed != null && data.committed >= limits.gpu_hours;
 
   async function start() {
@@ -105,11 +106,12 @@ export function ComputeView({ snapshot, index, isDemo, onTask, onControl, onDisp
         {gpu?<><Metric label="GPU 占用 / 上限" value={`${data.gpuCount} / ${limits.gpus}`} detail="当前目标分配的设备" className="border-l"/>
         <Metric label="本轮 GPU 小时" className="@3xl:border-l" value={`${hours(data.roundHours)}${limits.gpu_hours == null ? '' : ' / ' + limits.gpu_hours}`}
           detail={`含预留 ${hours(data.committed)}${warning ? ' · 已达上限' : ''}`} warning={warning}/>
-        <Metric label="目标 GPU 费用估算" className="border-l" value={usd(data.cost)}
-          detail={data.hours == null ? '缺少用时或分配记录' : `累计 ${hours(data.hours)} GPU 小时${data.cost == null ? ' · 缺单价' : ''}`}/>
+        <Metric label="本轮 GPU 估算" className="border-l" warning={priceWarning}
+          value={usd(data.roundCost)+(limits.cost_usd==null?'':' / '+usd(limits.cost_usd))}
+          detail={data.committedCost==null?'缺少原单价或用时':'含预留 '+usd(data.committedCost)+(priceWarning?' · 已达上限':'')}/>
         </>:<Metric label="已完成任务" className="border-l" value={String(completed)} detail={'共 '+data.history.length+' 项已结束'}/>}
       </dl>
-      {gpu&&<p className="mt-2 text-xs text-ink-3">按本目标各轮任务的设备数、占用时长和当前单价估算，仅含 GPU 费用。{data.unknown > 0 && '未知任务暂按占用至今估算。'}</p>}
+      {gpu&&<p className="mt-2 text-xs text-ink-3">目标累计 {hours(data.hours)} GPU 小时，按领取任务时的单价估算 {usd(data.cost)}。不含整机租期和空闲费用。{data.unknown > 0 && '未知任务暂按占用至今估算。'}</p>}
     </div>
     <Machines machines={data.machines} onTask={onTask}/>
     <Queue key={mission.id} data={data} isDemo={isDemo} onTask={onTask} onControl={onControl} controllable={controllable} now={now}/>
@@ -210,7 +212,7 @@ function Queue({ data, now, onTask, onControl, controllable, isDemo }: Pick<Prop
           </div>
           <div className="col-start-1 min-w-0 text-ink-2 @3xl:col-auto">
             <p className="truncate" title={location}>{location}{run && ` · ${hardware}`}</p>
-            {!!task.devices.length && <p className="text-xs text-ink-3">{hours(usage.hours)} GPU 小时 · 估算 {usd(usage.cost)}</p>}
+            {!!task.devices.length && <p className="text-xs text-ink-3">{hours(usage.hours)} GPU 小时 · 估算 {usd(usage.cost)}{task.usage?.gpu_hourly_usd!=null?' · $'+task.usage.gpu_hourly_usd+'/卡时':''}</p>}
           </div>
           <div className="col-start-1 flex flex-wrap gap-x-2 text-xs text-ink-2 @3xl:col-auto @3xl:block">
             <p>{current && task.started == null ? '已等 ' + formatDuration(Math.max(0, now - task.created))

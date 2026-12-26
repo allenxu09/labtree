@@ -151,6 +151,8 @@ export function BatchPlanner({ snapshot, index, nodes, client, initial, onExecut
   const evaluations = authorized.map(({ id, body }) =>
     ({ value: id, label: [body.name, body.dataset_version, body.split, body.command].filter(Boolean).join(' · ') }));
   const selection = review && reviewSelection(review.plan, requested);
+  const projectedHours=(review?.plan.gpu_hours_per_run??0)*(selection?.only.length??0);
+  const projectedCost=review?.plan.hourly_rate==null?null:projectedHours*review.plan.hourly_rate;
   const running = index.worker?.running;
   const launch = start && !running;
   const locked = !!busy || !!retry;
@@ -292,6 +294,10 @@ export function BatchPlanner({ snapshot, index, nodes, client, initial, onExecut
               <strong className="font-medium text-ink">本次新增 {selection.only.length} 次运行</strong>
               {' · '}本轮剩余额度 {review.plan.remaining ?? '不限'} · 共 {review.plan.cells.length} 项，可派发 {review.plan.count} 项
             </p>
+            {projectedHours>0&&<p className="text-copy-13 text-ink-2">
+              按每次用满时限估算 {Number(projectedHours.toFixed(4))} GPU 小时 · {projectedCost==null?'单价未知':'$'+projectedCost.toFixed(2)}
+              {limits.cost_usd!=null&&' · 本轮费用上限 $'+limits.cost_usd}
+            </p>}
             {!!selection.omitted && <p role="status" className="text-copy-13 text-orange">
               原选的 {selection.omitted} 项已变更或不可派发，已从本次提交中排除。请核对剩余选择。
             </p>}

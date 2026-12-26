@@ -6,7 +6,7 @@ const target = { remote: true, host: 'box', commands: ['eval'], devices: ['0', '
 const index = { worker: { running: true }, project: { path: '/example' }, targets: { gpu: target }, leases: [] };
 const request = { target: 'gpu', command: 'eval', gpus: 1 };
 const task = (id, state, data) => ({
-  mission: 'goal', kind: 'run', id, state, request, created: 3600, started: null, ended: null,
+  mission: 'goal', kind: 'run', id, state, request, usage: {gpu_hourly_usd:2}, created: 3600, started: null, ended: null,
   node: 'a', devices: [], deadline: null, ...data,
 });
 const event = (kind, body) => ({ id: kind, kind, mission: 'goal', body });
@@ -36,13 +36,17 @@ test('counts uncertain slots, includes failed compute, and separates round reser
   assert.equal(data.roundHours, 1);
   assert.equal(data.committed, 2);
   assert.equal(data.cost, 3);
+  assert.equal(data.roundCost, 2);
+  assert.equal(data.committedCost, 4);
 });
 
 test('only assigned devices count, and missing prices, missing times and free GPU time stay distinct', () => {
   const done = task('done', 'done', { started: 3600, ended: 7200, devices: ['0'] });
   const price = hourly_rate => ({ ...index, targets: { gpu: { ...target, hourly_rate } } });
-  assert.equal(overview([done], { resources: price(null) }).cost, null);
-  assert.equal(overview([done], { resources: price(0) }).cost, 0);
+  assert.equal(overview([done], { resources: price(null) }).cost, 2);
+  assert.equal(overview([done], { resources: price(9) }).cost, 2);
+  assert.equal(overview([{...done,usage:{}}], { resources: price(9) }).cost, null);
+  assert.equal(overview([{...done,usage:{gpu_hourly_usd:0}}], { resources: price(9) }).cost, 0);
   assert.equal(overview([task('new', 'queued')], { resources: price(null) }).cost, 0);
   assert.equal(overview([{ ...done, ended: null }]).hours, null);
   assert.equal(overview([{ ...done, started: null }]).cost, null);
@@ -94,4 +98,15 @@ test('tracks dependencies through retries and respects pending decisions and GPU
   tasks[1] = { ...tasks[1], state: 'running', ended: null };
   tasks[2] = task('next', 'queued');
   assert.match(overview(tasks, { events, limits: { gpu_hours: 1.25 } }).queue.at(-1).reason, /预算/);
+});
+
+test('cost limits reserve unfinished work and require a known rate for paid dispatch',()=>{
+  const live=task('working','running',{started:5400,deadline:9000,devices:['0']});
+  const pending=task('queued','queued');
+  const capped=overview([live, pending],{limits:{cost_usd:2}});
+  assert.equal(capped.roundCost,1);
+  assert.equal(capped.committedCost,2);
+  assert.match(capped.queue.at(-1).reason,/费用已用完/);
+  const unknown=overview([pending],{limits:{cost_usd:5},resources:{...index,targets:{gpu:{...target,hourly_rate:null}}}});
+  assert.match(unknown.queue[0].reason,/未知/);
 });

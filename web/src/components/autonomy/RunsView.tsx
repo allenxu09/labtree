@@ -1,3 +1,4 @@
+import { gpuUsage } from '../../autonomy/compute';
 import { useMemo, useState } from 'react';
 import { AtSign, ChevronRight, File, FlaskConical, GitBranch, History, Inbox, ListChecks, Plus, Search, Table2 } from 'lucide-react';
 import { firstMetric, metricName, metricValue, taskInstruction } from '../../autonomy/activity';
@@ -169,6 +170,7 @@ const stepTime = new Intl.DateTimeFormat('zh-CN', {
 
 function RunDetails({ run, data, actions }: { run: RunRecord; data: ReturnType<typeof runIndex>; actions: Props }) {
   const { task, group, params, attempts, files, scores, version } = run;
+  const spend = gpuUsage(task,Date.now()/1000);
   const { onTask, onNode, onArtifacts, onEvaluation, onSelectRun, onReference } = actions;
   const { request } = task;
   const protocol = typeof request.protocol === 'string' ? data.references.get(request.protocol) : undefined;
@@ -251,6 +253,7 @@ function RunDetails({ run, data, actions }: { run: RunRecord; data: ReturnType<t
         <dt>运行机器</dt><dd>{String(request.target || '未记录')}</dd>
         <dt>设备</dt><dd>{task.devices.length ? 'GPU ' + task.devices.join('、') :
           Number(request.gpus) > 0 ? `申请 ${request.gpus} 张 GPU` : 'CPU'}</dd>
+        {!!task.devices.length&&<><dt>GPU 费用估算</dt><dd>{spend.cost==null?'未知':'$'+spend.cost.toFixed(4)+' · 每卡时 $'+task.usage.gpu_hourly_usd}</dd></>}
         {params.seed!=null&&<><dt>随机种子</dt><dd>{String(params.seed)}</dd></>}
         {request.protocol != null && <><dt>指定协议</dt><dd>{protocol?.body.name} <code>{String(request.protocol)}</code></dd></>}
         {request.idea != null && <><dt>想法 ID</dt><dd><code>{String(request.idea)}</code></dd></>}

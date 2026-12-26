@@ -11,6 +11,7 @@ import time
 
 from . import workspace
 from .evidence import allocated_count, artifact, digest, evaluator_version
+from .resources import price_block
 from .schema import Dispatch
 from .storage import access_for, find, history, mission, record, tasks
 from .workspace import MODEL_FILE
@@ -280,12 +281,26 @@ def preview(store, db, mid, cmd):
         blocked = "本轮已到期。"
     elif cmd.gpus > min(spec.limits.gpus, len(target.schedulable)):
         blocked = "所需 GPU 超过本轮或机器授权。"
+    elif cmd.gpus and price_block(spec.limits, target):
+        blocked = price_block(spec.limits, target)
     elif remaining is not None and count > remaining:
         over_budget = True
         blocked = f"本轮还可派发 {remaining} 次实验，请减少选择或调整预算。"
     # Selection can be narrowed after preview. A changed task/result/input requires review.
+    price = target.hourly_rate if cmd.gpus else 0
+    duration = min(spec.limits.task_seconds, cmd.timeout or spec.limits.task_seconds)
     full = fingerprint(
-        [mid, m["round_started"], cmd.target, cmd.gpus, cmd.timeout, cmd.force, cells]
+        [
+            mid,
+            m["round_started"],
+            cmd.target,
+            cmd.gpus,
+            cmd.timeout,
+            cmd.force,
+            price,
+            duration,
+            cells,
+        ]
     )
     plan_id = full if cmd.only is None else fingerprint([full, sorted(selected)])
     return {
@@ -293,6 +308,8 @@ def preview(store, db, mid, cmd):
         "cells": cells,
         "count": count,
         "remaining": remaining,
+        "hourly_rate": price,
+        "gpu_hours_per_run": cmd.gpus * duration / 3600,
         "blocked": blocked,
         "over_budget": over_budget,
     }

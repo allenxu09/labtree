@@ -18,7 +18,16 @@ from pydantic import ValidationError
 
 from labtree.store import LabTreeStore
 
-from . import agents, batches, checkpoints, continuity, profiles, resources, ssh, workspace
+from . import (
+    agents,
+    batches,
+    checkpoints,
+    continuity,
+    profiles,
+    resources,
+    ssh,
+    workspace,
+)
 from .evidence import attach, digest, evaluator_version, output_dir, score
 from .schema import Artifact, Dispatch, Handoff, Score, parse_command
 from .service import apply, handoff, lead_request, pending_blockers, queue, scoped
@@ -243,7 +252,7 @@ def finish(
                 None if unknown else time.time(),
                 summary[:8000],
                 session,
-                encode(usage or {}),
+                encode(usage) if usage is not None else row["usage"],
                 final,
                 code,
                 ident,

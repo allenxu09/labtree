@@ -8,7 +8,7 @@ import time
 from . import batches, budget
 from . import schema as s
 from .evidence import allocated_count, attach, evaluator_version, score
-from .resources import release
+from .resources import gpu_budget, price_block, release
 from .storage import (
     access_for,
     atomic,
@@ -20,6 +20,7 @@ from .storage import (
     mission,
     record,
     set_state,
+    tasks,
 )
 
 TERMINAL = ("completed", "stopped")
@@ -157,6 +158,8 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
             raise ValueError("Choose a command from the selected target's operator allowlist")
         if cmd.gpus > min(spec.limits.gpus, len(target.schedulable)):
             raise ValueError("Insufficient allocated GPUs")
+        if cmd.gpus and (blocked_price := price_block(spec.limits, target)):
+            raise ValueError(blocked_price)
         if cmd.protocol:
             protocol = scoped(db, mid, cmd.protocol, "protocol")
             if protocol["evaluator"] and protocol["evaluator"] not in target.evaluators:
@@ -499,22 +502,19 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
                     raise ValueError(
                         f"{used} matching tasks already allocated. Cancel waiting work before reducing the cap."
                     )
-            reserved = db.execute(
-                "SELECT coalesce(sum(json_array_length(devices)),0), "
-                "coalesce(sum(json_array_length(devices)*(coalesce(ended,deadline)-started)),0) "
-                "FROM tasks WHERE mission=? AND ended IS NULL AND started IS NOT NULL",
-                (mid,),
-            ).fetchone()
-            if reserved[0] > updated.limits.gpus:
+            jobs = tasks(db, mid)
+            reserved = sum(len(t["devices"]) for t in jobs if t["ended"] is None)
+            if reserved > updated.limits.gpus:
                 raise ValueError("Stop excess GPU jobs before reducing the device count")
-            if updated.limits.gpu_hours is not None:
-                spent = db.execute(
-                    "SELECT coalesce(sum(json_array_length(devices)*(ended-started)),0) FROM tasks "
-                    "WHERE mission=? AND ended IS NOT NULL AND created>=?",
-                    (mid, m["round_started"]),
-                ).fetchone()[0]
-                if reserved[1] + spent > updated.limits.gpu_hours * 3600:
-                    raise ValueError("GPU-hour limit below spent and reserved time")
+            totals = gpu_budget(jobs, m["round_started"], time.time())
+            if (updated.limits.gpu_hours is not None and
+                    totals["committed_seconds"] > updated.limits.gpu_hours * 3600):
+                raise ValueError("GPU-hour limit below spent and reserved time")
+            if updated.limits.cost_usd is not None:
+                if totals["committed_usd"] is None:
+                    raise ValueError("存在未记录单价的 GPU 任务，无法核实本轮费用。")
+                if totals["committed_usd"] > updated.limits.cost_usd:
+                    raise ValueError("费用上限低于本轮已用与预留的 GPU 费用。")
         if not spec.draft:
             validate_spec(store, updated)
         if "providers" in delta or "mode" in delta:
