@@ -1,3 +1,4 @@
+import { fileLabel } from '../../autonomy/artifacts';
 import { metricName } from './PulseHighlights';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -74,6 +75,7 @@ export function CompareStudio({
   const writable = !!snapshot && snapshot.mission.state !== 'draft';
   const candidates = useMemo<CompareCandidate[]>(() => {
     const out: CompareCandidate[] = [];
+    const scoresByRun = new Map<string, JournalEvent<ScoreBody>>();
     const scoresByNode = new Map<string, JournalEvent<ScoreBody>>();
     const arts: JournalEvent<ArtifactBody>[] = [];
 
@@ -81,6 +83,7 @@ export function CompareStudio({
       for (const ev of snapshot.events) {
         if (ev.kind === 'score') {
           const s = ev as JournalEvent<ScoreBody>;
+          scoresByRun.set(s.body.run, s);
           if (s.body.node) scoresByNode.set(s.body.node, s);
         } else if (ev.kind === 'artifact') {
           arts.push(ev as JournalEvent<ArtifactBody>);
@@ -88,14 +91,16 @@ export function CompareStudio({
       }
     }
 
+    const jobs = new Map(snapshot?.tasks.map(t=>[t.id,t]));
+    const titles = new Map(nodes.map(n=>[n.id,n.title]));
     for (const a of arts) {
       out.push({
         id: a.id,
         nodeId: a.body.node,
         title: a.body.label || a.body.name,
-        subtitle: `${a.body.node || '项目'} · ${a.body.name}`,
+        subtitle: fileLabel(a.body,jobs.get(a.body.run),a.body.node ? titles.get(a.body.node) : undefined),
         artifact: a,
-        latestScore: a.body.node ? scoresByNode.get(a.body.node) ?? null : null,
+        latestScore: scoresByRun.get(a.body.run) ?? null,
       });
     }
 
@@ -255,11 +260,12 @@ export function CompareStudio({
     const out: { id: string; label: string; kind: string }[] = [];
     for (const n of nodes) out.push({ id: n.id, label: `${n.id} · ${n.title}`, kind: '节点' });
     if (snapshot) {
+      const jobs = new Map(snapshot.tasks.map(t=>[t.id,t]));
       for (const t of snapshot.tasks) out.push({ id: t.id, label: `${t.id} (${t.state})`, kind: '任务' });
       for (const ev of snapshot.events) {
         if (ev.kind === 'artifact') {
           const b = ev.body as unknown as ArtifactBody;
-          out.push({ id: ev.id, label: `${b.label || b.name}`, kind: '产物' });
+          out.push({ id: ev.id, label: fileLabel(b,jobs.get(b.run)), kind: '成果' });
         }
       }
     }

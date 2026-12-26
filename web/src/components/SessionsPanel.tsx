@@ -5,6 +5,7 @@ import { cn } from '../lib/utils';
 import type { ResearchNode, SessionItem, SessionRecord, SessionsResponse } from '../types';
 
 interface SessionsPanelProps {
+  readOnly?: boolean;
   node: ResearchNode;
   onLinked: () => Promise<void>;
 }
@@ -47,7 +48,7 @@ function formatCreatedAt(ts: string): string {
   return ts.replace(/^\d{4}-/, '').replace(/:\d{2}\s*UTC\+8$/, '');
 }
 
-export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
+export function SessionsPanel({ node, onLinked, readOnly }: SessionsPanelProps) {
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerData, setPickerData] = useState<SessionsResponse | null>(null);
@@ -207,7 +208,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
           )}
         </div>
 
-        <button
+        {!readOnly&&<button
           type="button"
           onClick={handleTogglePicker}
           className={cn(
@@ -219,14 +220,14 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
         >
           {pickerOpen ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
           <span>{pickerOpen ? '收起补录' : '补录会话'}</span>
-        </button>
+        </button>}
       </div>
 
       {/* Strictly recorded sessions for THIS node ONLY + live running status */}
       {visibleRecords.length === 0 ? (
         <div className="rounded-lg border border-dashed border-line-strong bg-inset p-5 text-center text-[13.5px] text-ink-2">
           {records.length === 0 ? (
-            '本节点还没有关联会话。可用「补录会话」添加已有记录。'
+            readOnly?'本节点没有关联会话。':'本节点还没有关联会话。可用「补录会话」添加已有记录。'
           ) : (
             '当前角色筛选下无会话记录'
           )}
@@ -284,7 +285,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
                       <Copy className="h-3 w-3" />
                     )}
                   </button>
-                  <button
+                  {!readOnly&&<button
                     type="button"
                     disabled={busyId === rec.id}
                     onClick={() => handleRemove(rec.id)}
@@ -292,7 +293,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
                     title="从本节点移除记录"
                   >
                     <X className="h-3.5 w-3.5" />
-                  </button>
+                  </button>}
                 </div>
               </div>
             );
@@ -301,7 +302,7 @@ export function SessionsPanel({ node, onLinked }: SessionsPanelProps) {
       )}
 
       {/* Optional On-Demand Backfill Drawer */}
-      {pickerOpen && (
+      {!readOnly && pickerOpen && (
         <div className="rounded-lg border border-[#E5E8EB] bg-[#FAFAFB] p-4 space-y-3">
           <form onSubmit={handleManualAdd} className="flex flex-wrap items-center gap-2">
             <select

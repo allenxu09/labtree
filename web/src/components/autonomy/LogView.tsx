@@ -41,7 +41,7 @@ const stateNames: Record<string, string> = Object.fromEntries(Object.entries(TAS
 const names: Record<string, string> = {
   discussion: '创建目标', round: '启动新一轮', draft: '保存草稿', start: '启动探索', change: '调整探索设置', idea: '提出想法', protocol: '登记评测协议',
   decision: '请求决策', memory: '记录经验', feedback: '收到反馈', message: '留言', reply: '回应',
-  lead: '发给 Lead', lead_reply: 'Lead 回复', cancelled: '任务取消', cancel_request: '请求终止',
+  checkpoint: '登记输入版本', batch: '派发实验组', lead: '发给 Lead', lead_reply: 'Lead 回复', cancelled: '任务取消', cancel_request: '请求终止',
   lost: '执行状态待核查', reconnected: '重新连接', rejected: '操作被拒绝', reconciled: '已核实任务状态',
   control: '控制请求', verdict: '实验结论', provider_blocked: '模型暂不可用',
 };
@@ -61,6 +61,8 @@ function describe(event: JournalEvent, task?: TaskRow, role?: string) {
     case 'score': return ['评测', ...Object.entries(b.values ?? {}).map(([key, v]) => key + ' = ' + v), b.text].filter(Boolean).join(' · ');
     case 'artifact': return '保存产物 · ' + (b.label || b.name || b.path);
     case 'fork': return (Object.keys(b.contributions ?? {}).length ? '合并路线' : '新建分支') + ' · ' + (b.title || b.node);
+    case 'batch': return [b.name, (b.members?.length??0)+' 次运行', b.target].join(' · ');
+    case 'checkpoint': return [b.name, b.version, b.node].filter(Boolean).join(' · ');
     case 'sample': return '独立采样 · ' + (b.members?.length ?? b.count) + ' 个任务 · ' + b.instruction;
     case 'handoff': case 'recovery': return retries[event.kind] + ' · ' + b.previous + ' → ' + b.task;
     case 'provider': return ['调用模型', b.provider, b.model, b.effort, b.transport, b.continued_from ? '续接会话' : b.reset ? '重建会话' : ''].filter(Boolean).join(' · ');

@@ -44,7 +44,8 @@ export function demoIndex(bundle: DemoBundle, mid: string | null): AutonomyIndex
   return {
     ...bundle.index, missions,
     nodes: bundle.index.nodes.filter(n=>owned.has(n.id) || (science && n.id==='sci-base')),
-    leases: science ? bundle.index.leases : {},
+    leases: science ? bundle.index.leases : [],
+    targets: science ? bundle.index.targets : {local:{commands:['build_bird'],evaluators:['check'],devices:[],remote:false,host:'local'}},
     project: {
       name: science ? '小样本训练' : birdProject, path:'',
       ideas:snapshots.flatMap(s=>s.ideas),
@@ -857,7 +858,7 @@ export function createDemoBundle(): DemoBundle {
         mission: midSci,
         kind: 'run',
         state: 'done',
-        request: { op: 'dispatch', kind: 'run', node: 'sci-stable', command: 'train', params: { seed: 1, ema: true } },
+        request: { op: 'dispatch', kind: 'run', node: 'sci-stable', command: 'train', target: 'demo-gpu', gpus: 1, params: { seed: 1, ema: true } },
         origin: 'human',
         node: 'sci-stable',
         created: now - 4.5 * h,
@@ -878,7 +879,7 @@ export function createDemoBundle(): DemoBundle {
         mission: midSci,
         kind: 'run',
         state: 'failed',
-        request: { op: 'dispatch', kind: 'run', node: 'sci-stable', command: 'train', params: { seed: 3, batch_size: 64 } },
+        request: { op: 'dispatch', kind: 'run', node: 'sci-stable', command: 'train', target: 'demo-gpu', gpus: 1, params: { seed: 3, batch_size: 64 } },
         origin: 'human',
         node: 'sci-stable',
         created: now - 1.6 * h,
@@ -899,7 +900,7 @@ export function createDemoBundle(): DemoBundle {
         mission: midSci,
         kind: 'run',
         state: 'unknown',
-        request: { op: 'dispatch', kind: 'run', node: 'sci-stable', command: 'train', params: { seed: 4, batch_size: 32 } },
+        request: { op: 'dispatch', kind: 'run', node: 'sci-stable', command: 'train', target: 'demo-gpu', gpus: 1, params: { seed: 4, batch_size: 32 } },
         origin: 'human',
         node: 'sci-stable',
         created: now - 1.0 * h,
@@ -982,8 +983,8 @@ export function createDemoBundle(): DemoBundle {
     index: {
       missions: [birdSnapshot.mission, ...moreGoals.map(s => s.mission), sciSnapshot.mission],
       providers: ['codex', 'claude', 'agy'],
-      targets: { local: {commands: ['build_bird','train'], evaluators: ['check'], devices: ['0'], remote: false} },
-      leases: { 'local:gpu1': { mission: midSci, task: 'run-sci-remote-chk', state: 'unknown' } },
+      targets: { 'demo-gpu': {commands: ['train'], evaluators: ['check'], devices: ['gpu0','gpu1'], remote: true, host:'demo-gpu', hourly_rate:1.8} },
+      leases: [{host:'demo-gpu',device:'gpu1',project:'示例',task:'run-sci-remote-chk',started:now-h}],
       nodes,
     },
     snapshots: {

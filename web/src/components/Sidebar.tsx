@@ -11,7 +11,7 @@ import type {
   ResearchNode,
 } from '../types';
 
-export type NavView = 'conversation' | 'settings' | 'new-mission' | 'dispatch' | 'pulse' | 'logs' | 'tasks' | 'explore' | 'compare' | 'overview' | 'charts' | 'storyline' | 'notes';
+export type NavView = 'runs' | 'evaluations' | 'compute' | 'artifacts' | 'conversation' | 'settings' | 'new-mission' | 'dispatch' | 'pulse' | 'logs' | 'tasks' | 'explore' | 'compare' | 'overview' | 'charts' | 'storyline' | 'notes';
 export type SeriesMode = 'grouped' | 'seeds';
 
 const NODE_DOT: Record<NodeStatus, string> = {

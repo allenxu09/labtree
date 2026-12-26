@@ -1,7 +1,7 @@
 import { motion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Activity, BookOpen, Bot, Box, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown,
+  Activity, Archive, Cpu, Table2, BookOpen, Bot, Box, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown,
   Columns2, Ellipsis, Folder, FolderOpen, GitBranch, Layers3, List, Menu, MessageSquare, MessagesSquare,
   PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, SlidersHorizontal,
   SquareChartGantt, Terminal, Unplug, X,
@@ -17,9 +17,12 @@ export const pages = {
   settings: ['设置', Settings], 'new-mission': ['新建目标', Plus], dispatch: ['手动编排', SlidersHorizontal],
   pulse: ['简报', SquareChartGantt], explore: ['演化树', GitBranch], compare: ['对照', Columns2],
   tasks: ['任务', Box], conversation: ['会话', MessageSquare], logs: ['日志', List], overview: ['实验', Activity],
+  runs: ['实验', Activity], evaluations: ['评测', Table2], compute: ['算力', Cpu], artifacts: ['成果', Archive],
   charts: ['曲线', ChartNoAxesCombined], storyline: ['论文', BookOpen], notes: ['协作', MessagesSquare],
 } as const;
 export const primaryPages: NavView[] = ['pulse','explore','compare','tasks','conversation','logs'];
+export const goalPages: NavView[] = ['runs','evaluations','compute','artifacts'];
+export const snapshotPages: NavView[] = ['overview','charts','notes'];
 export const researchPages: NavView[] = ['overview','charts','storyline','notes'];
 
 type Popover = 'pages' | 'actions' | 'projects' | 'create' | 'engine' | 'mobile';
@@ -31,7 +34,7 @@ interface Props {
   onExplore:()=>void; onOrchestrate:()=>void; onLead?:()=>void; onAttach?:()=>void; leadOpen:boolean;
   researchPanel?:ReactNode; version?:ReactNode; nodeActions?:ReactNode;
   filterRef:(el:HTMLDivElement|null)=>void; onBack:()=>void;
-  hasResearch:boolean; tools?:ReactNode; compact:boolean; onCollapse:()=>void;
+  readOnly:boolean; hasResearch:boolean; tools?:ReactNode; compact:boolean; onCollapse:()=>void;
 }
 
 export function WorkspaceHeader(p:Props) {
@@ -88,8 +91,9 @@ export function WorkspaceHeader(p:Props) {
   const switchTo=async(path:string)=>{
     try{await p.onProject(path);setMenu(null)}catch(e){setError((e as Error).message)}
   };
-  const quickTabs:NavView[]=['pulse','overview','charts'];
-  const remaining=[...primaryPages,...researchPages].filter(key=>!quickTabs.includes(key));
+  const quickTabs:NavView[]=p.readOnly?snapshotPages:['pulse',a.snapshot?'runs':'overview','charts'];
+  const secondary = [...(a.snapshot?goalPages:[]), ...(research?researchPages.slice(a.snapshot?1:0):[])];
+  const remaining=[...primaryPages,...secondary].filter(key=>!quickTabs.includes(key));
   const navItems=(items:NavView[],iconsOnly=false)=>items.map(key=>{
     const [label,Icon]=pages[key];
     const count=key==='pulse'?badge:key==='tasks'?live:0;
@@ -124,10 +128,10 @@ export function WorkspaceHeader(p:Props) {
         <nav aria-label="工作区" className="relative flex shrink-0 items-center justify-between border-b border-line pb-2">
           {quickTabs.map(key=><button key={key} className="lt-top-button" aria-current={p.view===key?'page':undefined}
             onClick={()=>choose(()=>{setDrawer(false);p.onTab(key)})}>{pages[key][0]}</button>)}
-          <button aria-label="更多页面" aria-expanded={menu==='pages'} aria-current={remaining.includes(p.view)?'page':undefined}
+          {!p.readOnly&&<button aria-label="更多页面" aria-expanded={menu==='pages'} aria-current={remaining.includes(p.view)?'page':undefined}
             className="lt-top-button gap-1!" onClick={e=>open('pages',e.currentTarget)}>
             {remaining.includes(p.view)?pages[p.view][0]:'更多'}<ChevronDown size={13}/>
-          </button>
+          </button>}
           {menu==='pages'&&<div ref={popup} className="lt-menu right-0 w-52">
             {navItems(remaining)}
             {research&&<button className="lt-menu-item" onClick={()=>choose(p.onSettings)}><Settings size={16}/>设置</button>}
@@ -156,7 +160,7 @@ export function WorkspaceHeader(p:Props) {
         <div ref={p.filterRef} className="min-h-0 flex-1 overflow-y-auto pt-2"/>
       </div>:<nav className="mt-2.5 flex flex-1 flex-col gap-px overflow-y-auto" aria-label="工作区">
         {navItems(primaryPages,compact)}
-        {research&&<><div className="mx-2 my-2.5 border-t border-line"/>{navItems(researchPages,compact)}</>}
+        {secondary.length>0&&<><div className="mx-2 my-2.5 border-t border-line"/>{navItems(secondary,compact)}</>}
       </nav>}
       {compact&&<button onClick={p.onCollapse} className="lt-nav justify-center" aria-label="展开导航" title="展开导航"><PanelLeftOpen size={16}/></button>}
       {!filters&&<button className={cn('lt-nav',compact&&'justify-center')} onClick={p.onHome} aria-label="项目与示例" title="项目与示例"><Layers3 size={16}/>{!compact&&'项目与示例'}</button>}
@@ -171,7 +175,7 @@ export function WorkspaceHeader(p:Props) {
           {menu==='mobile'&&<div ref={popup} className="lt-menu left-2 w-64">
             <button className="lt-menu-item" onClick={()=>choose(p.onSearch)}><Search size={16}/>搜索</button>
             {navItems(primaryPages)}
-            {research&&<><div className="my-2 border-t border-line"/>{navItems(researchPages)}</>}
+            {secondary.length>0&&<><div className="my-2 border-t border-line"/>{navItems(secondary)}</>}
             {(research||a.snapshot)&&<button className="lt-menu-item" onClick={()=>choose(p.onSettings)}><Settings size={16}/>设置</button>}
             <button className="lt-menu-item" onClick={()=>choose(p.onHome)}><Layers3 size={16}/>项目与示例</button>
           </div>}
@@ -191,6 +195,7 @@ export function WorkspaceHeader(p:Props) {
             {example&&!query&&<button className="lt-menu-item bg-hover" onClick={()=>setMenu(null)}><Box size={15}/>{p.current}<Check size={15} className="ml-auto"/></button>}
             {projects.map(project=><button key={project.path} className="lt-menu-item" onClick={()=>void switchTo(project.path)}>
               <Folder size={15}/><span className="truncate" title={project.path}>{project.name}</span>
+              {project.legacy&&<span className="shrink-0 text-xs text-ink-2">{project.legacy.mode==='readonly'?'只读':'副本'} · {project.legacy.revision.slice(0,6)}</span>}
               {!example&&project.path===p.path&&<Check size={15} className="ml-auto"/>}
             </button>)}
             {!projects.length&&query&&<p className="p-3 text-ink-3">没有匹配的项目</p>}
@@ -218,7 +223,7 @@ export function WorkspaceHeader(p:Props) {
       {!p.welcome&&!p.researchPanel&&<span className="pointer-events-none whitespace-nowrap font-medium tracking-tight max-md:text-[13px] md:absolute md:left-1/2 md:-translate-x-1/2">{pages[p.view][0]}</span>}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {p.tools}
-        <div className={cn("relative",example&&"md:hidden")}>
+        {!p.readOnly&&<div className={cn("relative",example&&"md:hidden")}>
           <button aria-label="自主引擎" aria-expanded={menu==='engine'} onClick={e=>open('engine',e.currentTarget)}
             className="lt-top-button text-[13px] text-ink-2" title={engine}>
             <span className={cn('size-2 rounded-full',example?'bg-orange':active?'bg-green':a.connectionError?'bg-red':'bg-ink-3')}/>
@@ -235,9 +240,9 @@ export function WorkspaceHeader(p:Props) {
               <button className="lt-menu-item" onClick={()=>choose(p.onConnect)}>{a.hasToken?'更换令牌':'连接项目'}</button>}
             {a.hasToken&&<button className="lt-menu-item" onClick={()=>choose(a.resetOnProjectSwitch)}><Unplug size={15}/>断开连接</button>}
           </div>}
-        </div>
-        {p.welcome&&research&&<button className="lt-top-button" onClick={p.onSettings} aria-label="设置"><Settings size={16}/>设置</button>}
-        {!p.welcome&&<div className="relative">
+        </div>}
+        {p.welcome&&!p.readOnly&&research&&<button className="lt-top-button" onClick={p.onSettings} aria-label="设置"><Settings size={16}/>设置</button>}
+        {!p.welcome&&!p.readOnly&&<div className="relative">
           <button className="lt-top-button" aria-expanded={menu==='create'} aria-label="新建" onClick={e=>open('create',e.currentTarget)}><Plus size={17}/><span className="hidden sm:inline">新建</span></button>
           {menu==='create'&&<div ref={popup} className="lt-menu right-0 w-52">
             <button className="lt-menu-item" onClick={()=>choose(p.onExplore)}><GitBranch size={16}/>新建目标</button>

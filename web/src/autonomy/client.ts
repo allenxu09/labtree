@@ -1,6 +1,8 @@
 import type {
   AutonomyCommand,
   AutonomyIndexResponse,
+  BatchCommand,
+  BatchPlan,
   BudgetPreviewResponse,
   MemoryRecord,
   Provider,
@@ -190,6 +192,16 @@ export class AutonomyClient {
     const res = await fetch(`${this.baseUrl}/memory${qs ? `?${qs}` : ''}`, {
       headers: buildHeaders(this.token),
       cache: 'no-store',
+    });
+    if (!res.ok) throw await parseError(res);
+    return res.json();
+  }
+
+  async previewBatch(mid: string, command: BatchCommand, signal?: AbortSignal): Promise<BatchPlan> {
+    const res = await fetch(`${this.baseUrl}/missions/${encodeURIComponent(mid)}/plan`, {
+      method: 'POST', signal,
+      headers: buildHeaders(this.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(command),
     });
     if (!res.ok) throw await parseError(res);
     return res.json();

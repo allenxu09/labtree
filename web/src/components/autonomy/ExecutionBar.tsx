@@ -1,3 +1,4 @@
+import { fileLabel } from '../../autonomy/artifacts';
 import { taskInstruction } from '../../autonomy/activity';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
@@ -16,6 +17,8 @@ import { MarkdownView } from './MarkdownView';
 interface ExecutionBarProps {
   snapshot: MissionSnapshot;
   nodes: AutonomyNode[];
+  incoming: {ids:string[];prompt:string}|null;
+  onReceived: () => void;
   message: TaskRow | null;
   setMessage: (value: TaskRow | null) => void;
   leadOpen: boolean;
@@ -47,7 +50,7 @@ export function canHandoff(task: TaskRow) {
 }
 
 export function ExecutionBar({
-  snapshot, nodes = [], isDemo, workerRunning, onRequestControl, onSendMessage,
+  snapshot, nodes = [], incoming, onReceived, isDemo, workerRunning, onRequestControl, onSendMessage,
   onExecuteAction, onOrchestrate, onSettings, onConversation, onStart, message, setMessage, leadOpen, setLeadOpen, pinned, setPinned,
 }: ExecutionBarProps) {
   const { mission, tasks, events } = snapshot;
@@ -79,6 +82,13 @@ export function ExecutionBar({
   const scroll = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLDetailsElement>(null);
 
+  useEffect(()=>{
+    if(!incoming)return;
+    setIntent('discuss');
+    setReferences(ids=>[...new Set([...ids,...incoming.ids])]);
+    if(incoming.prompt)setDrafts(prev=>({...prev,lead:[prev.lead,incoming.prompt].filter(Boolean).join('\n')}));
+    onReceived();
+  },[incoming,onReceived]);
   const terminal = ['discussion', 'completed', 'stopped', 'stopping'].includes(state);
   const followUp = (state === 'completed' || state === 'discussion') && spec.mode !== 'manual' && spec.providers.length > 0;
   const responding = followUp && tasks.some(t => t.kind === 'lead' && ['queued','starting','running'].includes(t.state));
@@ -92,10 +102,12 @@ export function ExecutionBar({
     spec.mode === 'manual' ? '手动模式仅记录实验' : !active ? '恢复后可讨论' :
     !spec.providers.length ? '请先配置模型' : '';
   const conversation = events.filter((e) => e.kind === 'lead' || e.kind === 'lead_reply' || e.kind === 'message');
+  const jobs = new Map(tasks.map(t=>[t.id,t]));
+  const titles = new Map(nodes.map(n=>[n.id,n.title]));
   const refs = [
     ...nodes.map((n) => ({ id: n.id, label: n.title, type: '节点' })),
     ...snapshot.ideas.map((e) => ({ id: e.id, label: e.body.text, type: '想法' })),
-    ...events.filter((e) => e.kind === 'artifact').map((e) => ({ id: e.id, label: String(e.body.label || e.body.name || e.id), type: '产物' })),
+    ...events.filter((e) => e.kind === 'artifact').map((e) => ({ id: e.id, label: fileLabel(e.body,jobs.get(e.body.run),titles.get(e.body.node)), type: '成果' })),
     ...tasks.map((t) => ({ id: t.id, label: taskInstruction(t) || t.id, type: '任务' })),
   ];
   const filtered = refs.filter((r) => (r.label + r.id).toLowerCase().includes(query.toLowerCase()));
@@ -126,7 +138,7 @@ export function ExecutionBar({
   }, [message,leadOpen,docked]);
   const send = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!text.trim() || busy || (!message && (leadReason || (currentIntent === 'execute' && blocked)))) return;
+    if (!text.trim() || text.trim().length>32000 || busy || (!message && (leadReason || (currentIntent === 'execute' && blocked)))) return;
     setBusy(true);
     setError('');
     setReceipt('');
@@ -278,7 +290,9 @@ export function ExecutionBar({
           </div>
         )}
 
+        {!message && leadReason && text && <p className="pt-2 text-xs text-ink-2">草稿未发送 · {leadReason}</p>}
         <div className="flex flex-wrap items-center gap-1 py-3">
+          {text.trim().length>32000&&<p role="alert" className="w-full text-xs text-red">超出单条消息上限，缩短草稿后再发送。</p>}
           <form onSubmit={send} className="flex w-full min-w-0 items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 focus-within:border-ink sm:gap-1">
             {!message && !leadReason && <>
               <div className="relative shrink-0">
@@ -298,7 +312,7 @@ export function ExecutionBar({
             </>}
             <textarea ref={composer} rows={1} aria-label={message ? '定向留言' : '发送给 Lead'} value={text} placeholder={intentHint}
               className="min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-base leading-5 placeholder:whitespace-nowrap focus:outline-none sm:text-sm"
-              disabled={busy || (!!leadReason && !message)}
+              disabled={busy}
               onChange={(e) => { setText(e.target.value); if (!message && /(^|\s)@$/.test(e.target.value) && panel !== 'refs') open('refs'); }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -307,7 +321,7 @@ export function ExecutionBar({
                 }
               }} />
             <Button type="submit" size="icon" className={cn(buttonStyle, 'shrink-0')} aria-label={message ? '发送留言' : '发送给 Lead'}
-              disabled={!text.trim() || busy || (!message && (!!leadReason || (currentIntent === 'execute' && blocked)))}>
+              disabled={!text.trim() || text.trim().length>32000 || busy || (!message && (!!leadReason || (currentIntent === 'execute' && blocked)))}>
               <ArrowUp className="size-4" />
             </Button>
           </form>

@@ -135,7 +135,16 @@ export interface ProjectConfig {
   } | null;
 }
 
+export interface LegacySnapshot {
+  mode: 'readonly' | 'import';
+  source: string;
+  revision: string;
+  created_at: string;
+}
+
 export interface LabTreeState {
+  project_id?: string;
+  legacy?: LegacySnapshot | null;
   config: ProjectConfig;
   repo_root: string;
   code: RepoMeta;
@@ -483,6 +492,8 @@ export interface SessionsResponse {
 }
 
 export interface ProjectEntry {
+  project_id?: string;
+  legacy?: LegacySnapshot | null;
   path: string;
   name: string;
   subtitle: string;
@@ -492,6 +503,7 @@ export interface ProjectEntry {
 }
 
 export interface ProjectsResponse {
+  legacy?: LegacySnapshot | null;
   onboarding?: {cli: string; home: string};
   current: string;
   projects: ProjectEntry[];

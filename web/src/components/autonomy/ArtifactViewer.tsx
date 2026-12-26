@@ -1,3 +1,4 @@
+import { jsonLinesTable } from '../../autonomy/artifacts';
 import { MarkdownView } from './MarkdownView';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -63,7 +64,7 @@ function classifyArtifact(name: string, mime?: string): ViewerKind {
   }
   if (ext === 'md' || ext === 'markdown' || mime === 'text/markdown') return 'markdown';
   if (ext === 'diff' || ext === 'patch') return 'diff';
-  if (ext === 'csv' || ext === 'tsv' || mime === 'text/csv') return 'csv';
+  if (ext === 'csv' || ext === 'tsv' || ext === 'jsonl' || ext === 'ndjson' || mime === 'text/csv') return 'csv';
   if (['txt', 'json', 'yaml', 'yml', 'toml', 'log', 'py', 'ts', 'tsx', 'rs', 'sh'].includes(ext) || mime?.startsWith('text/')) {
     return 'text';
   }
@@ -174,7 +175,7 @@ export function ArtifactViewer({
         const { blob } = await client.fetchArtifactBlob(effective.id);
         if (cancelled) return;
         if (kind === 'markdown' || kind === 'text' || kind === 'diff' || kind === 'csv') {
-          const txt = await blob.text();
+          const txt = await (/\.(jsonl|ndjson)$/i.test(effective.body.name) ? blob.slice(0,1024*1024) : blob).text();
           if (!cancelled) setTextContent(txt);
         } else {
           const typedBlob = blob.slice(0, blob.size, inferSafeMime(effective.body.name, blob.type));
@@ -276,7 +277,9 @@ export function ArtifactViewer({
     if (sel.length >= 2) setSelectedQuote(sel.slice(0, 160));
   };
 
-  const csvRows = useMemo(() => (kind === 'csv' && textContent ? parseCsvRows(textContent) : []), [kind, textContent]);
+  const jsonLines = /\.(jsonl|ndjson)$/i.test(effective.body.name);
+  const csvRows = useMemo(() => (kind === 'csv' && textContent
+    ? jsonLines ? jsonLinesTable(textContent) : parseCsvRows(textContent) : []), [kind, textContent, jsonLines]);
   const visibleCsvRows = csvExpanded ? csvRows : csvRows.slice(0, 9);
 
   return (
@@ -418,6 +421,9 @@ export function ArtifactViewer({
           </div>
         )}
 
+        {!loading && !loadError && kind === 'csv' && jsonLines && !csvRows.length && (
+          <p className="p-4 text-copy-13 text-ink-2">没有可预览的 JSON 对象行，请下载原文件查看。</p>
+        )}
         {!loading && !loadError && kind === 'csv' && csvRows.length > 0 && (
           <div className="flex flex-col">
             <div className="overflow-x-auto">
@@ -444,7 +450,7 @@ export function ArtifactViewer({
             {csvRows.length > 9 && (
               <div className="flex items-center justify-between border-t border-line bg-inset/60 px-3 py-1.5 text-[12px] text-ink-2">
                 <span>
-                  显示 {visibleCsvRows.length - 1} / {csvRows.length - 1} 行
+                  {jsonLines?'预览前 '+(visibleCsvRows.length-1)+' 行 · 最多 100 行、12 列':'显示 '+(visibleCsvRows.length-1)+' / '+(csvRows.length-1)+' 行'}
                 </span>
                 <button
                   type="button"

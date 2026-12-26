@@ -191,8 +191,8 @@ export function useAutonomy(initialDemo: string | null = null) {
       setMode('live');
       setLiveIndex(idx);
       setConnectionError(null);
-      let last: string | null = null;
-      try { if (restoring) last = sessionStorage.getItem(MISSION_KEY); } catch { /* Storage disabled */ }
+      let last = new URLSearchParams(location.search).get('goal');
+      try { if (restoring && !last) last = sessionStorage.getItem(MISSION_KEY); } catch { /* Storage disabled */ }
       currentMid.current = idx.missions.find(m => m.id === last)?.id ?? idx.missions[0]?.id ?? null;
       await refreshLive(testClient, currentMid.current);
     }, [refreshLive],

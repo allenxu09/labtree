@@ -198,6 +198,9 @@ export interface MemoryBody {
 
 export interface ProtocolBody {
   op: 'protocol';
+  command?: string | null;
+  dataset_version?: string;
+  params?: RunParams;
   name: string;
   directions: Record<string, 'min' | 'max'>;
   dataset: string;
@@ -222,6 +225,7 @@ export interface ScoreBody {
 
 export interface ArtifactBody {
   op: 'artifact';
+  logical_path?: string;
   run: string;
   path: string;
   name: string;
@@ -310,11 +314,11 @@ export interface AutonomyNode {
 
 export interface AutonomyIndexResponse {
   worker?: { running: boolean; pid: number | null };
-  targets?: Record<string, { commands: string[]; evaluators: string[]; devices: string[]; remote: boolean }>;
+  targets?: Record<string, { commands: string[]; evaluators: string[]; devices: string[]; remote: boolean; host?: string; reserved?: string[]; hourly_rate?: number | null }>;
   project?: {name: string; path: string; ideas: JournalEvent[]; artifacts: JournalEvent[]; decisions: JournalEvent[]; scores: JournalEvent[]};
   missions: MissionRow[];
   providers: Provider[];
-  leases: Record<string, unknown>;
+  leases: Record<string, unknown> | {host:string; device:string; project:string; task:string; started:number}[];
   nodes: AutonomyNode[];
 }
 
@@ -395,7 +399,66 @@ export interface MissionInsightsResponse {
   preferences: LearnedPreference[];
 }
 
+export type RunParams = Record<string, string | number | boolean>;
+
+export interface CheckpointBody {
+  op: 'checkpoint';
+  node: string;
+  name: string;
+  version: string;
+  artifact?: string | null;
+  params?: RunParams;
+}
+
+export interface BatchCommand {
+  op: 'batch';
+  name: string;
+  nodes?: string[];
+  checkpoints?: string[];
+  protocols?: string[];
+  command?: string | null;
+  target: string;
+  gpus?: number;
+  timeout?: number | null;
+  seeds: number[];
+  params?: RunParams;
+  axes?: Record<string, Array<string | number | boolean>>;
+  cases?: RunParams[];
+  force?: boolean;
+  only?: string[];
+  plan_id?: string;
+  start?: boolean;
+}
+
+export interface BatchCell {
+  key: string;
+  node: string;
+  checkpoint: string | null;
+  protocol: string | null;
+  command: string;
+  params: RunParams;
+  seed: number;
+  variant: RunParams;
+  code: string;
+  task: string | null;
+  attempts: string[];
+  state: TaskState | 'missing' | 'invalid';
+  score: string | null;
+  eligible: boolean;
+}
+
+export interface BatchPlan {
+  plan_id: string;
+  cells: BatchCell[];
+  count: number;
+  remaining: number | null;
+  blocked: string;
+  over_budget: boolean;
+}
+
 export type AutonomyCommand =
+  | CheckpointBody
+  | BatchCommand
   | { op: 'next_round'; instruction: string; limits: Budget }
   | { op: 'lead'; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute'; text: string; targets: string[] }
   | {
@@ -453,6 +516,9 @@ export type AutonomyCommand =
     }
   | {
       op: 'protocol';
+      command?: string | null;
+      dataset_version?: string;
+      params?: RunParams;
       name: string;
       directions?: Record<string, 'min' | 'max'>;
       dataset?: string;

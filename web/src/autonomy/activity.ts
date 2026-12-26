@@ -1,10 +1,10 @@
 import type { JournalEvent, MissionSnapshot, ScoreBody, TaskRow } from './types';
 
 export const metricName = (key: string) => ({
-  bricks: '积木', contour: '轮廓', variance: '方差', acc: '准确率', accuracy: '准确率', similarity: '相似度',
+  bricks: '积木', contour: '轮廓', variance: '方差', acc: '准确率', accuracy: '准确率', recall: '召回率', precision: '精确率', f1: 'F1', similarity: '相似度',
 } as Record<string, string>)[key] || key;
 
-const ratio = (key: string, value: number) => ['acc','accuracy'].includes(key) && value >= 0 && value <= 1;
+const ratio = (key: string, value: number) => ['acc','accuracy','recall','precision','f1'].includes(key) && value >= 0 && value <= 1;
 export function metricValue(key: string, value: number) {
   return ratio(key,value) ? (100 * value).toFixed(2) + '%' : String(value);
 }

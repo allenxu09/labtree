@@ -4,7 +4,7 @@
 
 <h1 align="center">labtree</h1>
 
-**Alpha preview** · See the [product plan](docs/PRODUCT.md), [design system](docs/DESIGN.md), [isolated setup](docs/ARCHITECTURE.md) and [API](docs/API.md). Use this checkout’s `.venv/bin/labtree` and port 8876. Skip the global install and skill replacement below to preserve an existing research setup.
+**Alpha preview** · See the [product plan](docs/PRODUCT.md), [design system](docs/DESIGN.md), [isolated setup](docs/ARCHITECTURE.md) [CPU benchmark walkthrough](docs/EXPERIMENTS.md), [legacy project import](docs/LEGACY.md) and [API](docs/API.md). Use this checkout’s `.venv/bin/labtree` and port 8876. Skip the global install and skill replacement below to preserve an existing research setup.
 
 <p align="center">
   <strong>Agent-maintained research evolution tree &amp; local experiment workbench.</strong>

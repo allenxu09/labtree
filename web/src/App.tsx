@@ -4,15 +4,16 @@ import { MotionConfig } from 'motion/react';
 import { useAppearance } from './lib/theme';
 import { SectionTabs } from './components/ui/controls';
 import { ConversationView } from './components/autonomy/ConversationView';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Eye, SlidersHorizontal, Plus } from 'lucide-react';
 import { AgentLink } from './components/autonomy/AgentLink';
 import { LogView } from './components/autonomy/LogView';
 import { TaskView } from './components/autonomy/TaskView';
-import { WorkspaceHeader } from './components/autonomy/WorkspaceHeader';
+import { WorkspaceHeader, goalPages, snapshotPages } from './components/autonomy/WorkspaceHeader';
 import { OpenProject, Welcome } from './components/autonomy/Welcome';
 import { OrchestratePanel, type OrchestratePreset } from './components/autonomy/OrchestratePanel';
 import {
+  bindProject,
   createNode,
   createProject,
   fetchBrief,
@@ -54,7 +55,7 @@ import { Button } from './components/ui/button';
 import { pickDistinctColor } from './lib/colors';
 import { publishHoverReadout } from './lib/hoverStore';
 import { loadUserPrefs, saveUserPrefs, type UserPrefs } from './lib/prefs';
-import { buildRouteUrl, parseLocation, toProjectSlug } from './lib/router';
+import { buildRouteUrl, parseLocation, matchesProject, projectKey, toProjectSlug } from './lib/router';
 import {
   loadCustomSeriesColors,
   loadHiddenSeries,
@@ -81,6 +82,11 @@ import type {
   SignalKind,
 } from './types';
 
+const EvaluationView = lazy(()=>import('./components/autonomy/EvaluationView').then(m=>({default:m.EvaluationView})));
+const RunsView = lazy(()=>import('./components/autonomy/RunsView').then(m=>({default:m.RunsView})));
+const ArtifactsView = lazy(()=>import('./components/autonomy/ArtifactsView').then(m=>({default:m.ArtifactsView})));
+const ComputeView = lazy(()=>import('./components/autonomy/ComputeView').then(m=>({default:m.ComputeView})));
+
 type SettingsTab = 'mission' | 'protocols' | ProjectTab;
 const sections = {mission:'目标设置', protocols:'评测协议', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
 const formPages: NavView[] = ['settings', 'new-mission', 'dispatch'];
@@ -99,7 +105,8 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(initialRouteRef.current.nodeId);
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
   const { reducedMotion } = useAppearance(prefs);
-  const [nav, setNav] = useState<NavView>(() => {
+  const [runId,setRunId] = useState(initialRouteRef.current.runId);
+  const [selectedTab, setNav] = useState<NavView>(() => {
     if (initialRouteRef.current.tab) return initialRouteRef.current.tab;
     const dt = loadUserPrefs().defaultTab;
     return dt === 'explore' || dt === 'overview' || dt === 'charts' || dt === 'storyline'
@@ -117,6 +124,10 @@ export default function App() {
   const [orchestrate,setOrchestrate] = useState<OrchestratePreset|null>(null);
   const [scope,setScope] = useState<ExplorationScope>();
   const demo = autonomy.mode === 'demo';
+  const readOnly = !demo && state?.legacy?.mode === 'readonly';
+  const nav = readOnly && !snapshotPages.includes(selectedTab) ? 'overview' : selectedTab;
+  const stateKey = state ? projectKey(state) : '';
+  useLayoutEffect(()=>bindProject(state?.project_id),[state?.project_id]);
   const projectTitle = autonomy.index.project?.name ?? state?.config.name ?? '';
   const [startError, setStartError] = useState('');
   const pickNode = demo ? setDemoNode : setSelectedId;
@@ -133,6 +144,7 @@ export default function App() {
   const previousPage = useRef<NavView>('pulse');
   const compact = prefs.compactNavigation;
   const [attachOpen,setAttachOpen] = useState(false);
+  const [leadInput,setLeadInput]=useState<{ids:string[];prompt:string}|null>(null);
   const [leadOpen, setLeadOpen] = useState(false);
   const [leadPinned, setLeadPinned] = useState(false);
   const [messageTask, setMessageTask] = useState<TaskRow|null>(null);
@@ -211,6 +223,8 @@ export default function App() {
         tab: NavView;
         nodeId?: string | null;
         chartKey?: string | null;
+        runId?: string | null;
+        goalId?: string | null;
       },
       mode: 'push' | 'replace' = 'replace',
     ) => {
@@ -219,6 +233,8 @@ export default function App() {
         tab: opts.tab,
         nodeId: opts.nodeId,
         chartKey: opts.chartKey,
+        runId: opts.runId,
+        goalId: opts.goalId,
         nosse: initialRouteRef.current.nosse,
       });
       const current = `${window.location.pathname}${window.location.search}`;
@@ -261,16 +277,16 @@ export default function App() {
   }, []);
 
   const loadState = useCallback(
-    async (silent = false) => {
+    async (silent = false, expectedPath?:string) => {
       try {
-        const data = await fetchState();
+        const data = await fetchState(expectedPath);
         const sig = JSON.stringify(data);
         if (sig !== stateSigRef.current) {
           stateSigRef.current = sig;
           setState(data);
         }
         loadPaper(silent);
-        const savedUi = loadProjectUiState(data.config.name);
+        const savedUi = loadProjectUiState(projectKey(data));
         if (!routeHydratedRef.current) {
           routeHydratedRef.current = true;
           if (!initialRouteRef.current.tab) {
@@ -364,7 +380,7 @@ export default function App() {
       setSmoothOverrides((prev) => {
         const next = { ...prev, [metricKey]: smooth };
         if (state?.config?.name) {
-          patchProjectUiState(state.config.name, { smoothOverrides: next });
+          patchProjectUiState(stateKey, { smoothOverrides: next });
         }
         return next;
       });
@@ -399,12 +415,12 @@ export default function App() {
           : prev,
       );
       try {
-        await setMetricSmooth(metricKey, smooth, selectedId);
+        if (state?.legacy?.mode !== 'readonly') await setMetricSmooth(metricKey, smooth, selectedId);
       } catch {
         // local override still preserved even if backend call fails
       }
     },
-    [selectedId, state?.config?.name],
+    [selectedId, stateKey, state?.legacy?.mode],
   );
 
   const gpuIntervalMs = Math.max(5, state?.config?.gpu_probe?.interval_seconds || 10) * 1000;
@@ -417,13 +433,9 @@ export default function App() {
       const wantedSlug = initialRouteRef.current.projectSlug;
       if (wantedSlug && wantedSlug !== 'example' && !projectSlugSwitchedRef.current && st && projList.length > 0) {
         projectSlugSwitchedRef.current = true;
-        const curSlug = toProjectSlug(st.config.name);
+        const curSlug = toProjectSlug(projectKey(st));
         if (curSlug !== wantedSlug) {
-          const match = projList.find(
-            (p) =>
-              toProjectSlug(p.name) === wantedSlug ||
-              toProjectSlug(p.path.split('/').pop() || '') === wantedSlug,
-          );
+          const match = projList.find(p=>matchesProject(p,wantedSlug));
           if (match && match.path !== st.repo_root) {
             autonomy.resetOnProjectSwitch();
             const res = await switchProject(match.path);
@@ -434,7 +446,7 @@ export default function App() {
             paperSigRef.current = '';
             gpuSigRef.current = '';
             routeHydratedRef.current = false;
-            await loadState(false);
+            await loadState(false,res.current);
           }
         }
       }
@@ -453,28 +465,35 @@ export default function App() {
     if (!state?.config?.name || demo || showLauncher || (!state.nodes.length && !autonomy.hasToken && nav==='pulse')) return;
     pushOrReplaceUrl(
       {
-        projectName: state.config.name,
+        projectName: stateKey,
         tab: nav,
         nodeId: selectedId,
         chartKey: nav === 'charts' ? expandedChartKey : null,
+        runId,
+        goalId: autonomy.activeMissionId ?? parseLocation().goalId,
       },
       'replace',
     );
-  }, [state?.config?.name, nav, selectedId, expandedChartKey, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
+  }, [stateKey, nav, selectedId, expandedChartKey, runId, autonomy.activeMissionId, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
 
   // Persist tab & node selection per project
   useEffect(() => {
     if (!state?.config?.name || demo || showLauncher || (!state.nodes.length && !autonomy.hasToken && nav==='pulse')) return;
-    patchProjectUiState(state.config.name, {
+    patchProjectUiState(stateKey, {
       ...(!formPages.includes(nav) && { lastTab: nav }),
       ...(selectedId ? { lastNodeId: selectedId } : {}),
     });
-  }, [state?.config?.name, nav, selectedId, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
+  }, [stateKey, nav, selectedId, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
 
   // Support browser Back / Forward across tabs, nodes, lightboxes, and projects
   useEffect(() => {
     const onPopState = async () => {
       const parsed = parseLocation();
+      setRunId(parsed.runId);
+      if (parsed.goalId && parsed.goalId !== autonomy.activeMissionId && !demo &&
+          parsed.projectSlug === toProjectSlug(stateKey) && autonomy.index.missions.some(m=>m.id===parsed.goalId)) {
+        void autonomy.selectMission(parsed.goalId);
+      }
       if (parsed.projectSlug === 'example') {
         const id = demoGoal(location.search);
         if(!demo || id!==autonomy.activeMissionId) autonomy.enterDemo(id);
@@ -489,13 +508,9 @@ export default function App() {
       if (parsed.nodeId) setSelectedId(parsed.nodeId);
       setExpandedChartKey(parsed.chartKey);
       if (parsed.projectSlug && state?.config?.name) {
-        const curSlug = toProjectSlug(state.config.name);
+        const curSlug = toProjectSlug(stateKey);
         if (curSlug !== parsed.projectSlug && projects.length > 0) {
-          const match = projects.find(
-            (p) =>
-              toProjectSlug(p.name) === parsed.projectSlug ||
-              toProjectSlug(p.path.split('/').pop() || '') === parsed.projectSlug,
-          );
+          const match = projects.find(p=>matchesProject(p,parsed.projectSlug!));
           if (match && match.path !== state.repo_root) {
             autonomy.resetOnProjectSwitch();
             const res = await switchProject(match.path);
@@ -504,7 +519,7 @@ export default function App() {
             curvesSigRef.current = '';
             paperSigRef.current = '';
             gpuSigRef.current = '';
-            await loadState(false);
+            await loadState(false,res.current);
             await loadGpu(true, true);
           }
         }
@@ -512,7 +527,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [state?.config?.name, state?.repo_root, projects, loadState, loadGpu, demo, autonomy.enterDemo, autonomy.resetOnProjectSwitch, autonomy.activeMissionId]);
+  }, [stateKey, state?.repo_root, projects, loadState, loadGpu, demo, autonomy.enterDemo, autonomy.resetOnProjectSwitch, autonomy.activeMissionId, autonomy.selectMission, autonomy.index.missions]);
 
   useEffect(() => {
     if (demo || !state?.config.gpu_probe) return;
@@ -577,7 +592,7 @@ export default function App() {
 
   // Restore user's persisted per-(project, node, seriesMode) curve visibility
   useEffect(() => {
-    const projName = state?.config?.name;
+    const projName = stateKey;
     if (!projName || !selectedId || activeSeries.length === 0) return;
     const saved = loadHiddenSeries(projName, selectedId, seriesMode);
     if (saved !== null) {
@@ -593,18 +608,18 @@ export default function App() {
     } else {
       setHiddenIds(new Set());
     }
-  }, [state?.config?.name, selectedId, seriesMode, curves?.source, activeSeriesKey]);
+  }, [stateKey, selectedId, seriesMode, curves?.source, activeSeriesKey]);
 
   const [customColors, setCustomColors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!state?.config?.name) return;
-    setCustomColors(loadCustomSeriesColors(state.config.name));
-  }, [state?.config?.name]);
+    setCustomColors(loadCustomSeriesColors(stateKey));
+  }, [stateKey]);
 
   const handleChangeSeriesColor = useCallback(
     (seriesId: string, color: string | null) => {
-      const projName = state?.config?.name;
+      const projName = stateKey;
       setCustomColors((prev) => {
         const next = { ...prev };
         if (color) next[seriesId] = color;
@@ -613,14 +628,14 @@ export default function App() {
         return next;
       });
     },
-    [state?.config?.name],
+    [stateKey],
   );
 
   // Sticky + perceptually separated color assignment:
   // 1) User-picked colors win; 2) Existing auto-assigned runs keep their color;
   // 3) Newly seen runs pick the color with max perceptual distance from adjacent & visible runs.
   const colorMap = useMemo(() => {
-    const projName = state?.config?.name || '';
+    const projName = stateKey || '';
     const saved = projName ? loadSeriesColors(projName) : {};
     const m = new Map<string, string>();
     const used = new Set<string>();
@@ -663,7 +678,7 @@ export default function App() {
       if (projName) saveSeriesColors(projName, nextSaved);
     }
     return m;
-  }, [state?.config?.name, activeSeries, customColors, hiddenIds]);
+  }, [stateKey, activeSeries, customColors, hiddenIds]);
 
   const copyText = useCallback(async (key: string, text: string) => {
     try {
@@ -706,12 +721,13 @@ export default function App() {
   }, []);
 
   const handleSelectTab = useCallback(
-    (nextTab: NavView) => {
+    (nextTab: NavView, nextRun:string|null=null) => {
+      setRunId(nextRun);
       setShowLauncher(false);
       if (formPages.includes(nextTab) && !formPages.includes(nav)) returnTab.current = nav;
       setNav(nextTab);
       if(demo) {
-        const target=buildRouteUrl({projectName:'example',tab:nextTab,nodeId:demoNode});
+        const target=buildRouteUrl({projectName:'example',tab:nextTab,nodeId:demoNode,runId:nextRun});
         window.history.pushState(null,'',demoUrl(target,autonomy.activeMissionId));
         return;
       }
@@ -719,16 +735,18 @@ export default function App() {
       if (state?.config?.name) {
         pushOrReplaceUrl(
           {
-            projectName: state.config.name,
+            projectName: stateKey,
             tab: nextTab,
+            goalId: autonomy.activeMissionId,
+            runId: nextRun,
             nodeId: selectedId,
             chartKey: nextTab === 'charts' ? expandedChartKey : null,
           },
-          'push',
+          nextTab===nav && !nextRun ? 'replace' : 'push',
         );
       }
     },
-    [state?.config?.name, selectedId, expandedChartKey, pushOrReplaceUrl,demo,demoNode,autonomy.activeMissionId,nav],
+    [stateKey, selectedId, expandedChartKey, pushOrReplaceUrl,demo,demoNode,autonomy.activeMissionId,nav],
   );
 
   const handleSelectNode = useCallback(
@@ -737,7 +755,7 @@ export default function App() {
       if (state?.config?.name) {
         pushOrReplaceUrl(
           {
-            projectName: state.config.name,
+            projectName: stateKey,
             tab: nav,
             nodeId: nextNodeId,
             chartKey: nav === 'charts' ? expandedChartKey : null,
@@ -746,7 +764,7 @@ export default function App() {
         );
       }
     },
-    [state?.config?.name, nav, expandedChartKey, pushOrReplaceUrl],
+    [stateKey, nav, expandedChartKey, pushOrReplaceUrl],
   );
 
   const handleExpandedChartChange = useCallback(
@@ -755,7 +773,7 @@ export default function App() {
       if (state?.config?.name) {
         pushOrReplaceUrl(
           {
-            projectName: state.config.name,
+            projectName: stateKey,
             tab: nav,
             nodeId: selectedId,
             chartKey: nextKey,
@@ -764,17 +782,17 @@ export default function App() {
         );
       }
     },
-    [state?.config?.name, nav, selectedId, pushOrReplaceUrl],
+    [stateKey, nav, selectedId, pushOrReplaceUrl],
   );
 
   const handleSeriesModeChange = useCallback(
     (nextMode: SeriesMode) => {
       setSeriesMode(nextMode);
       if (state?.config?.name) {
-        patchProjectUiState(state.config.name, { seriesMode: nextMode });
+        patchProjectUiState(stateKey, { seriesMode: nextMode });
       }
     },
-    [state?.config?.name],
+    [stateKey],
   );
 
   const handleToggleSeries = useCallback(
@@ -790,12 +808,12 @@ export default function App() {
         if (next.has(id)) next.delete(id);
         else next.add(id);
         if (state?.config?.name && selectedId) {
-          saveHiddenSeries(state.config.name, selectedId, seriesMode, next);
+          saveHiddenSeries(stateKey, selectedId, seriesMode, next);
         }
         return next;
       });
     },
-    [state?.config?.name, selectedId, seriesMode, focusedIds],
+    [stateKey, selectedId, seriesMode, focusedIds],
   );
 
   const focusCurves = (ids: string[]) => {
@@ -806,13 +824,14 @@ export default function App() {
   };
 
   const handleSwitchProject = useCallback(
-    async (path: string) => {
-      if (!demo && path === state?.repo_root && autonomy.hasToken) {
+    async (path: string, mode?: 'readonly'|'import') => {
+      if (!mode && !demo && path === state?.repo_root && autonomy.hasToken) {
         setShowLauncher(false);
         setNav('pulse');
         return;
       }
-      const res = await switchProject(path);
+      const res = await switchProject(path,mode);
+      setRunId(null);
       autonomy.resetOnProjectSwitch();
       setShowLauncher(false);
       setProjects(res.projects || []);
@@ -824,10 +843,10 @@ export default function App() {
       setSelectedId(null);
       setCurves(null);
       setExpandedChartKey(null);
-      const nextState = await loadState();
+      const nextState = await loadState(false,res.current);
       if (nextState) {
-        const savedUi = loadProjectUiState(nextState.config.name);
-        const nextTab = savedUi.lastTab || (nextState.nodes.length?'overview':'pulse');
+        const savedUi = loadProjectUiState(projectKey(nextState));
+        const nextTab = nextState.legacy ? 'overview' : savedUi.lastTab || (nextState.nodes.length?'overview':'pulse');
         const nextNode =
           (savedUi.lastNodeId && nextState.nodes.some((n) => n.id === savedUi.lastNodeId)
             ? savedUi.lastNodeId
@@ -837,7 +856,7 @@ export default function App() {
         setSelectedId(nextNode);
         if (savedUi.seriesMode) setSeriesMode(savedUi.seriesMode);
         pushOrReplaceUrl(
-          { projectName: nextState.config.name, tab: nextTab, nodeId: nextNode, chartKey: null },
+          { projectName: projectKey(nextState), tab: nextTab, nodeId: nextNode, chartKey: null },
           'push',
         );
       }
@@ -866,7 +885,7 @@ export default function App() {
     setProjects(res.projects || []);
     setSelectedId(null);
     setCurves(null);
-    await loadState();
+    await loadState(false,res.current);
     setConnectOpen(true);
     await loadGpu(true);
   };
@@ -913,9 +932,9 @@ export default function App() {
   );
   useEffect(() => {
     if (!state?.config?.name) return;
-    const saved = loadProjectUiState(state.config.name).smoothOverrides;
+    const saved = loadProjectUiState(stateKey).smoothOverrides;
     setSmoothOverrides(saved ? { ...saved } : {});
-  }, [state?.config?.name]);
+  }, [stateKey]);
 
   const tableMetrics = useMemo(
     () => (node?.effective_metrics || state?.config.metrics || curves?.available_metrics || []).filter((m) => m.in_table),
@@ -932,7 +951,7 @@ export default function App() {
   }, [curves?.available_metrics, node?.effective_metrics, state?.config.metrics, smoothOverrides]);
 
   const formPage = formPages.includes(nav);
-  const isAutonomyView = formPage || nav === 'conversation' || nav === 'pulse' || nav === 'explore' || nav === 'compare' || nav === 'logs' || nav === 'tasks';
+  const isAutonomyView = formPage || goalPages.includes(nav) || nav === 'conversation' || nav === 'pulse' || nav === 'explore' || nav === 'compare' || nav === 'logs' || nav === 'tasks';
 
   const handleRequestControl = (
     action: ControlAction,
@@ -1004,10 +1023,12 @@ export default function App() {
 
   function switchGoal(id: string) {
     if (id === autonomy.activeMissionId) return;
+    setRunId(null);
     if (demo) {
       setDemoNode(null);
       window.history.pushState(null,'',demoUrl('/example/pulse',id));
     }
+    if (!demo && stateKey) pushOrReplaceUrl({projectName:stateKey,tab:'pulse',goalId:id},'push');
     void autonomy.selectMission(id);
     setNav('pulse');
   }
@@ -1015,6 +1036,7 @@ export default function App() {
     autonomy.enterDemo(id);
     setNav('pulse');
     setDemoNode(null);
+    setRunId(null);
     setShowLauncher(false);
     window.history.pushState(null,'',demoUrl('/example/pulse',id));
   }
@@ -1044,6 +1066,12 @@ export default function App() {
   const start=async(id:string)=>{
     setStartError('');
     try { await autonomy.startMission(id); } catch(err){setStartError((err as Error).message)}
+  };
+  const showTask = (id:string)=>{setInitialTask(id);handleSelectTab('tasks')};
+  const reference = (ids:string[],prompt:string)=>{
+    setMessageTask(null);
+    setLeadInput({ids,prompt});
+    setLeadOpen(true);
   };
   const canBrowse = (nav === 'explore' || nav === 'compare') && !!state?.nodes.length;
   const needsConnection = nav !== 'settings' && isAutonomyView && !canBrowse && !demo && !autonomy.hasToken;
@@ -1078,9 +1106,9 @@ export default function App() {
   }, [nav]);
   useEffect(()=>{
     if(!demo) return;
-    const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode});
+    const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode,runId});
     window.history.replaceState(null,'',demoUrl(target,autonomy.activeMissionId));
-  },[demo,nav,demoNode,autonomy.activeMissionId]);
+  },[demo,nav,demoNode,runId,autonomy.activeMissionId]);
   useEffect(()=>{
     setCompareInit({left:null,right:null});
     setHighlightedFeedbackId(null);
@@ -1091,6 +1119,7 @@ export default function App() {
     setInitialTask(null);
     setLeadOpen(false);
     setLeadPinned(false);
+    setLeadInput(null);
     setStartError('');
   },[autonomy.activeMissionId,state?.repo_root]);
   useEffect(()=>{document.title=(!landing&&projectTitle?projectTitle+' · ':'')+'LabTree'},[projectTitle,landing]);
@@ -1100,7 +1129,7 @@ export default function App() {
     <div data-compact={inResearch ? !sidebarOpen : compact} data-research={inResearch} className={cn('relative flex h-dvh min-w-0 flex-col overflow-hidden bg-page', !landing&&'lt-shell', !prefs.animationsEnabled && 'no-motion')}>
       <WorkspaceHeader
         current={landing?'':projectTitle} path={state?.repo_root} projects={projects} view={nav}
-        welcome={landing} autonomy={autonomy}
+        welcome={landing} readOnly={readOnly} autonomy={autonomy}
         onGoal={switchGoal} filterRef={setFilterHost} onBack={()=>handleSelectTab(previousPage.current)}
         compact={inResearch ? !sidebarOpen : compact} onCollapse={inResearch ? handleToggleSidebar : ()=>handleChangePrefs({...prefs,compactNavigation:!compact})}
         researchPanel={inResearch&&<SidebarSeriesSection
@@ -1118,14 +1147,14 @@ export default function App() {
           aliases={state.config.aliases}
         />}
         version={inResearch&&<NodePicker nodes={state.nodes} selectedNodeId={selectedId}
-          onSelectNode={handleSelectNode} onOpenNewNode={handleOpenNewNode}/>}
+          onSelectNode={handleSelectNode} onOpenNewNode={readOnly?undefined:handleOpenNewNode}/>}
         nodeActions={inResearch&&node&&<>
-          <button className="lt-menu-item" onClick={()=>createExploration({nodes:[node.id],ideas:[]})}><Plus size={15}/>从这里探索</button>
+          {!readOnly&&<button className="lt-menu-item" onClick={()=>createExploration({nodes:[node.id],ideas:[]})}><Plus size={15}/>从这里探索</button>}
           <button className="lt-menu-item" onClick={()=>handleBrief('work',true)}>
             {copiedKey==='brief'?<Check size={15}/>:<Copy size={15}/>}{copiedKey==='brief'?'已复制':'复制交接'}
           </button>
           <button className="lt-menu-item" onClick={()=>handleBrief('work')}><Eye size={15}/>预览交接</button>
-          <button className="lt-menu-item" onClick={()=>setStatusModalOpen(true)}><SlidersHorizontal size={15}/>更新信号与状态</button>
+          {!readOnly&&<button className="lt-menu-item" onClick={()=>setStatusModalOpen(true)}><SlidersHorizontal size={15}/>更新信号与状态</button>}
         </>}
         onExplore={()=>createExploration()} onOrchestrate={openDispatch}
         onAttach={!welcome&&autonomy.snapshot?()=>setAttachOpen(true):undefined}
@@ -1148,6 +1177,14 @@ export default function App() {
               />
           :undefined}
       />
+      {!demo && !welcome && state?.legacy && <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2 text-copy-13">
+        <span className="font-medium">{state.legacy.mode==='readonly'?'只读快照':'独立副本'}</span>
+        <span className="min-w-0 flex-1 truncate text-ink-2" title={state.legacy.source}>{state.legacy.source}</span>
+        <code title={state.legacy.revision}>{state.legacy.revision.slice(0,8)}</code>
+        {state.legacy.mode==='readonly'&&<Button variant="outline" size="sm" onClick={()=>{
+          void handleSwitchProject(state.repo_root,'import').catch(error=>setStartError(String(error)));
+        }}>独立导入</Button>}
+      </div>}
       {startError&&<button className="bg-red-tint px-4 py-2 text-red" onClick={()=>setStartError('')}>{startError} ×</button>}
       <div className="relative flex min-h-0 flex-1">
         <div className={cn('flex min-w-0 flex-1 flex-col', (nav==='overview'||nav==='notes')&&'@container/overview')}>
@@ -1204,6 +1241,30 @@ export default function App() {
               onRequestControl={handleRequestControl} onOrchestrate={openDispatch}
               onMessage={task=>{setLeadOpen(false);setMessageTask(task)}}/>
           ) : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择探索</Button></div>)}
+          {goalPages.includes(nav) && !welcome && (autonomy.snapshot ?
+            <Suspense fallback={<p className="p-5 text-ink-2">正在加载…</p>}>
+              {nav==='runs'&&<RunsView key={autonomy.snapshot.mission.id}
+                snapshot={autonomy.snapshot} nodes={goalNodes} isDemo={demo} workerRunning={workerRunning}
+                initialRun={runId} onSelectRun={id=>handleSelectTab('runs',id)}
+                onTask={showTask} onNode={handleJumpToAutonomyNode} onArtifacts={id=>handleSelectTab('artifacts',id)}
+                onEvaluation={()=>handleSelectTab('evaluations')} onDispatch={openDispatch}
+                onLegacy={!demo&&state?.nodes.some(n=>n.metrics.length || n.metrics_source)?()=>handleSelectTab('overview'):undefined}
+                onReference={reference}/>}
+              {nav==='evaluations'&&<EvaluationView key={autonomy.snapshot.mission.id}
+                snapshot={autonomy.snapshot} index={autonomy.index} nodes={goalNodes}
+                isDemo={demo} client={autonomy.client} onExecute={autonomy.executeAction}
+                onRun={id=>handleSelectTab('runs',id)} onNode={handleJumpToAutonomyNode} onReference={reference}
+                onStart={()=>autonomy.startMission(autonomy.snapshot!.mission.id)}/>}
+              {nav==='artifacts'&&<ArtifactsView key={autonomy.snapshot.mission.id}
+                snapshot={autonomy.snapshot} nodes={goalNodes} isDemo={demo} client={autonomy.client}
+                initialRun={runId} onSelectRun={id=>handleSelectTab('artifacts',id)}
+                onTask={showTask} onRun={id=>handleSelectTab('runs',id)} onNode={handleJumpToAutonomyNode} onCompare={handleJumpToCompare}
+                onReference={id=>reference([id],'')}/>}
+              {nav==='compute'&&<ComputeView key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot}
+                index={autonomy.index} isDemo={demo} onControl={handleRequestControl} onTask={showTask}
+                onDispatch={()=>openDispatch({kind:'run'})} onStart={()=>autonomy.startMission(autonomy.snapshot!.mission.id)}/>}
+            </Suspense>
+            : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择目标</Button></div>)}
           {nav === 'pulse' && !welcome && (
             <PulseView
               key={autonomy.activeMissionId}
@@ -1319,7 +1380,7 @@ export default function App() {
                 setSelectedId(nid);
                 setNav('overview');
                 pushOrReplaceUrl(
-                  { projectName: state.config.name, tab: 'overview', nodeId: nid, chartKey: null },
+                  { projectName: stateKey, tab: 'overview', nodeId: nid, chartKey: null },
                   'push',
                 );
               }}
@@ -1327,7 +1388,7 @@ export default function App() {
                 setSelectedId(nid);
                 setNav('charts');
                 pushOrReplaceUrl(
-                  { projectName: state.config.name, tab: 'charts', nodeId: nid, chartKey: null },
+                  { projectName: stateKey, tab: 'charts', nodeId: nid, chartKey: null },
                   'push',
                 );
               }}
@@ -1339,18 +1400,18 @@ export default function App() {
           ) : !node ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-20 text-center">
               <div className="text-[15px] font-medium text-[#374151]">当前项目还没有版本节点</div>
-              <Button
+              {!readOnly&&<Button
                 onClick={() => {
                   setNewNodeParentId(null);
                   setNewNodeOpen(true);
                 }}
               >
                 创建第一个版本节点
-              </Button>
+              </Button>}
             </div>
           ) : nav === 'charts' ? (
             <SwanCharts
-              projectName={state.config.name}
+              projectName={stateKey}
               metrics={chartMetrics}
               series={activeSeries}
               hiddenIds={displayedHidden}
@@ -1368,7 +1429,7 @@ export default function App() {
           ) : nav === 'overview' ? null : (
             <div className="mx-auto w-full max-w-6xl space-y-7 bg-white px-4 py-6 sm:px-8">
               <CollaborationPanel key={node.id} node={node} repo={state.repo_root} onCopy={copyText} copiedKey={copiedKey} />
-              <SessionsPanel node={node} onLinked={async () => { await loadState(); }} />
+              <SessionsPanel readOnly={readOnly} node={node} onLinked={async () => { await loadState(); }} />
 
               {node.key_files.length > 0 && (
                 <section className="space-y-3">
@@ -1418,6 +1479,7 @@ export default function App() {
             onOrchestrate={openDispatch} onConversation={()=>openConversation()} onSettings={()=>openSettings()}
             snapshot={autonomy.snapshot}
             leadOpen={leadOpen} setLeadOpen={setLeadOpen}
+            incoming={leadInput} onReceived={()=>setLeadInput(null)}
             message={messageTask} setMessage={setMessageTask}
             pinned={leadPinned} setPinned={setLeadPinned}
             isDemo={autonomy.mode === 'demo'}
@@ -1436,7 +1498,8 @@ export default function App() {
           await autonomy.connectWithToken(token);
           setConnectOpen(false);
           setShowLauncher(false);
-          handleSelectTab(scope ? 'new-mission' : 'pulse');
+          if (scope) handleSelectTab('new-mission');
+          else if (showLauncher || !goalPages.includes(nav)) handleSelectTab('pulse');
         }}/>}
       {openProject&&<OpenProject projects={projects} onClose={()=>setOpenProject(false)} onOpen={handleSwitchProject}/>}
       {pendingControl && (
@@ -1452,7 +1515,7 @@ export default function App() {
 
       <CommandPalette
         open={paletteOpen}
-        research={!!state&&!demo}
+        readOnly={readOnly} research={!!state&&!demo}
         nodes={workspaceNodes}
         snapshot={autonomy.snapshot}
         onSelect={handlePaletteSelect}

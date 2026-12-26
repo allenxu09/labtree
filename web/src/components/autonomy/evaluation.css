@@ -1,0 +1,15 @@
+.lt-evaluation { border-spacing:0; border-collapse:separate; }
+.lt-evaluation th { background:var(--inset); }
+.lt-evaluation td { background:var(--surface); border-top:1px solid var(--line); transition:background-color var(--motion-fast); }
+.lt-evaluation tbody tr:hover td { background:var(--page); }
+.lt-evaluation :is(th,td) { padding:4px 10px; min-width:162px; max-width:260px; text-align:right; }
+.lt-evaluation th button { justify-content:flex-end; }
+.lt-evaluation :is(th,td):first-child {
+  position:sticky; left:0; z-index:1; max-width:220px; min-width:156px;
+  text-align:left; border-right:1px solid var(--line); padding-inline:16px;
+}
+.lt-evaluation th:first-child button { justify-content:flex-start; }
+@media(max-width:540px){
+  .lt-evaluation :is(th,td):first-child { min-width:120px; max-width:126px; padding-inline:10px; }
+  .lt-evaluation :is(th,td) { min-width:147px; padding-inline:5px; }
+}

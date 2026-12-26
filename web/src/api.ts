@@ -7,6 +7,7 @@ import type {
   GpuProbeResponse,
   GpuTestResponse,
   LabTreeState,
+  LegacySnapshot,
   NodeStatus,
   PaperClaim,
   PaperLink,
@@ -17,10 +18,33 @@ import type {
   SessionsResponse,
 } from './types';
 
-export async function fetchState(): Promise<LabTreeState> {
+// Pin writes to the project actually rendered in this tab. Project creation and
+// switching carry an explicit path, so they never depend on the current project.
+let renderedProject: string | undefined;
+
+export function bindProject(id?: string) {
+  renderedProject = id;
+}
+
+async function writeProject(url: string, options: RequestInit) {
+  const headers = new Headers(options.headers);
+  if (renderedProject) headers.set('X-LabTree-Project', renderedProject);
+  const res = await fetch(url, {...options, headers});
+  if (res.status === 409 || res.status === 403) {
+    const error = await res.clone().json().catch(() => null);
+    if (error?.detail) throw new Error(error.detail);
+  }
+  return res;
+}
+
+export async function fetchState(expectedPath?:string): Promise<LabTreeState> {
   const res = await fetch('/api/state');
   if (!res.ok) throw new Error(`Failed to load state (${res.status})`);
-  return res.json();
+  const state:LabTreeState = await res.json();
+  if (expectedPath ? expectedPath !== state.repo_root : renderedProject && renderedProject !== state.project_id) {
+    throw new Error('项目已在另一个标签页切换。请重新打开当前项目。');
+  }
+  return state;
 }
 
 export async function fetchGpu(force = false): Promise<GpuProbeResponse> {
@@ -50,7 +74,7 @@ export async function fetchMultiRunCurves(paths: string[]): Promise<CurveRespons
 }
 
 export async function triggerRsync(): Promise<{ ok: boolean; output?: string; error?: string }> {
-  const res = await fetch('/api/gpu/rsync', { method: 'POST' });
+  const res = await writeProject('/api/gpu/rsync', { method: 'POST' });
   return res.json();
 }
 
@@ -71,7 +95,7 @@ export async function updateNodeStatus(
   passCriteria?: string,
   eta?: string,
 ): Promise<void> {
-  const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/status`, {
+  const res = await writeProject(`/api/nodes/${encodeURIComponent(nodeId)}/status`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -96,7 +120,7 @@ export async function linkNodeSession(
   sessionId: string,
   meta?: { source?: string; role?: string; title?: string },
 ): Promise<void> {
-  const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/sessions`, {
+  const res = await writeProject(`/api/nodes/${encodeURIComponent(nodeId)}/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -110,7 +134,7 @@ export async function linkNodeSession(
 }
 
 export async function unlinkNodeSession(nodeId: string, sessionId: string): Promise<void> {
-  const res = await fetch(`/api/nodes/${encodeURIComponent(nodeId)}/sessions/remove`, {
+  const res = await writeProject(`/api/nodes/${encodeURIComponent(nodeId)}/sessions/remove`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ session_id: sessionId }),
@@ -124,11 +148,11 @@ export async function fetchProjects(): Promise<ProjectsResponse> {
   return res.json();
 }
 
-export async function switchProject(path: string): Promise<ProjectsResponse> {
+export async function switchProject(path: string, mode?: LegacySnapshot['mode']): Promise<ProjectsResponse> {
   const res = await fetch('/api/projects/switch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path }),
+    body: JSON.stringify({ path, mode }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -166,7 +190,7 @@ export async function createNode(payload: {
   pass_criteria?: string;
   metrics_source?: string;
 }): Promise<{ id: string }> {
-  const res = await fetch('/api/nodes', {
+  const res = await writeProject('/api/nodes', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -204,7 +228,7 @@ export async function saveConfig(payload: {
     auto_sync_cooldown_seconds?: number;
   } | null;
 }): Promise<void> {
-  const res = await fetch('/api/config', {
+  const res = await writeProject('/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -222,7 +246,7 @@ export async function fetchPaper(): Promise<PaperOverviewResponse> {
 }
 
 export async function savePaperLinks(links: PaperLink[]): Promise<void> {
-  const res = await fetch('/api/paper/links', {
+  const res = await writeProject('/api/paper/links', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ links }),
@@ -231,7 +255,7 @@ export async function savePaperLinks(links: PaperLink[]): Promise<void> {
 }
 
 export async function savePaperClaims(claims: PaperClaim[]): Promise<void> {
-  const res = await fetch('/api/paper/claims', {
+  const res = await writeProject('/api/paper/claims', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ claims }),
@@ -257,7 +281,7 @@ export async function markDeliverableSynced(payload: {
   file?: string;
   node_ids?: string[];
 }): Promise<void> {
-  const res = await fetch('/api/paper/deliverable-synced', {
+  const res = await writeProject('/api/paper/deliverable-synced', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -266,7 +290,7 @@ export async function markDeliverableSynced(payload: {
 }
 
 export async function markPaperSynced(nodeId?: string): Promise<void> {
-  const res = await fetch('/api/paper/mark-synced', {
+  const res = await writeProject('/api/paper/mark-synced', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ node_id: nodeId || null }),
@@ -281,7 +305,7 @@ export async function testGpuProbe(
   command?: string,
   timeoutSeconds?: number,
 ): Promise<GpuTestResponse> {
-  const res = await fetch('/api/gpu/test', {
+  const res = await writeProject('/api/gpu/test', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ command, timeout_seconds: timeoutSeconds }),
@@ -301,7 +325,7 @@ export async function setMetricSmooth(
   smooth: boolean,
   nodeId?: string | null,
 ): Promise<void> {
-  const res = await fetch('/api/metrics/smooth', {
+  const res = await writeProject('/api/metrics/smooth', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

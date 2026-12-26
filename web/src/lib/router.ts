@@ -1,3 +1,4 @@
+import type { LabTreeState, ProjectEntry } from '../types';
 import type { NavView } from '../components/Sidebar';
 
 export interface ParsedRoute {
@@ -5,11 +6,17 @@ export interface ParsedRoute {
   tab: NavView | null;
   nodeId: string | null;
   chartKey: string | null;
+  runId: string | null;
+  goalId: string | null;
   nosse: boolean;
 }
 
 const TAB_TO_SEGMENT: Record<NavView, string> = {
   settings: 'settings',
+  runs: 'runs',
+  evaluations: 'evaluations',
+  compute: 'compute',
+  artifacts: 'artifacts',
   'new-mission': 'new-mission',
   dispatch: 'dispatch',
   conversation: 'conversation',
@@ -26,6 +33,10 @@ const TAB_TO_SEGMENT: Record<NavView, string> = {
 
 const SEGMENT_TO_TAB: Record<string, NavView> = {
   settings: 'settings',
+  runs: 'runs',
+  evaluations: 'evaluations',
+  compute: 'compute',
+  artifacts: 'artifacts',
   'new-mission': 'new-mission',
   dispatch: 'dispatch',
   conversation: 'conversation',
@@ -59,6 +70,20 @@ export function toProjectSlug(nameOrPath: string): string {
   return base || 'project';
 }
 
+// Snapshots and imports intentionally keep the source name. Their stable local
+// identifiers keep bookmarks, display preferences and history independent.
+export function projectKey(project: LabTreeState | ProjectEntry): string {
+  const name = 'config' in project ? project.config.name : project.name;
+  if (!project.legacy) return name;
+  const path = 'path' in project ? project.path : project.repo_root;
+  return [name, project.legacy.mode, project.project_id?.slice(0,16) || path.split('/').pop()].join('-');
+}
+
+export function matchesProject(project: ProjectEntry, slug: string) {
+  return toProjectSlug(projectKey(project)) === slug ||
+    (!project.legacy && toProjectSlug(project.path.split('/').pop() || '') === slug);
+}
+
 export function parseLocation(
   pathname = window.location.pathname,
   search = window.location.search,
@@ -88,7 +113,9 @@ export function parseLocation(
   const chartKey = params.get('chart') || null;
   const nosse = params.get('nosse') === '1';
 
-  return { projectSlug, tab, nodeId, chartKey, nosse };
+  const runId = tab === 'runs' || tab === 'artifacts' ? params.get('run') || null : null;
+  const goalId = params.get('goal') || null;
+  return { projectSlug, tab, nodeId, chartKey, runId, goalId, nosse };
 }
 
 export function buildRouteUrl(opts: {
@@ -96,6 +123,8 @@ export function buildRouteUrl(opts: {
   tab: NavView;
   nodeId?: string | null;
   chartKey?: string | null;
+  runId?: string | null;
+  goalId?: string | null;
   nosse?: boolean;
 }): string {
   const slug = toProjectSlug(opts.projectName);
@@ -103,6 +132,8 @@ export function buildRouteUrl(opts: {
   const params = new URLSearchParams();
   if (opts.nodeId) params.set('node', opts.nodeId);
   if (opts.tab === 'charts' && opts.chartKey) params.set('chart', opts.chartKey);
+  if (opts.goalId) params.set('goal', opts.goalId);
+  if ((opts.tab === 'runs' || opts.tab === 'artifacts') && opts.runId) params.set('run', opts.runId);
   if (opts.nosse) params.set('nosse', '1');
   const qs = params.toString();
   return `/${encodeURIComponent(slug)}/${seg}${qs ? `?${qs}` : ''}`;

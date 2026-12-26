@@ -4,7 +4,7 @@ import { FileImage, GitBranch, MessageSquare, PlayCircle, Search } from 'lucide-
 import type { AutonomyNode, MissionSnapshot } from '../../autonomy/types';
 import { TASK_STATE_META } from '../../autonomy/lineage';
 import type { NavView } from '../Sidebar';
-import { pages, primaryPages, researchPages } from './WorkspaceHeader';
+import { pages, primaryPages, goalPages, researchPages, snapshotPages } from './WorkspaceHeader';
 
 export interface PaletteItem {
   id: string;
@@ -19,12 +19,13 @@ interface CommandPaletteProps {
   nodes: AutonomyNode[];
   snapshot: MissionSnapshot | null;
   research: boolean;
+  readOnly: boolean;
   onSelect: (item: PaletteItem) => void;
   onClose: () => void;
 }
 
 const icons = { node: GitBranch, task: PlayCircle, artifact: FileImage, feedback: MessageSquare, decision: MessageSquare };
-export function CommandPalette({ open, nodes, snapshot, research, onSelect, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, nodes, snapshot, research, readOnly, onSelect, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -40,7 +41,7 @@ export function CommandPalette({ open, nodes, snapshot, research, onSelect, onCl
 
   const items = useMemo<PaletteItem[]>(() => {
     if (!open) return [];
-    const tabs: NavView[] = [...primaryPages, ...(research ? researchPages : []), 'settings'];
+    const tabs: NavView[] = readOnly ? snapshotPages : [...primaryPages, ...(snapshot ? goalPages : []), ...(research ? researchPages.slice(snapshot?1:0) : []), 'settings'];
     const out: PaletteItem[] = tabs.map(page => ({
       id:page, kind:'page', page, title:pages[page][0], subtitle:page === 'settings' ? '探索设置 · 模型 · 预算 · 评测协议' : '工作区',
     }));
@@ -64,7 +65,7 @@ export function CommandPalette({ open, nodes, snapshot, research, onSelect, onCl
     }
     const q = query.trim().toLowerCase();
     return out.filter(i=>[i.title,i.id,i.subtitle].some(v=>v.toLowerCase().includes(q))).slice(0,40);
-  }, [open, nodes, snapshot, research, query]);
+  }, [open, nodes, snapshot, research, readOnly, query]);
 
   const go=(item:PaletteItem)=>{onClose();onSelect(item)};
   if(!open) return null;

@@ -6,10 +6,10 @@
 
 | 领域 | alpha 代码入口 | 下一步 |
 | --- | --- | --- |
-| 核心状态 | `labtree/store.py`，`labtree/autonomy/{storage,service,schema}.py` | [统一对象关系](DATA_MODEL.md)、权限边界和历史项目导入 |
+| 核心状态 | `labtree/{store,legacy}.py`，`labtree/autonomy/{storage,service,schema}.py` | [统一对象关系](DATA_MODEL.md)、备份与恢复验证 |
 | Agent | `agents.py`、`continuity.py`、`profiles.py`、各工具适配器 | [分支会话、委派与工具接入](AGENTS.md) |
 | 执行 | `scheduler.py`、`runner.py`、`workspace.py`、`resources.py`、`ssh.py`、`remote.py` | [机器队列、费用与常驻控制](COMPUTE.md) |
-| 实验与证据 | `evidence.py`、`checkpoints.py`、`labtree/metrics.py` | 实验组、模型注册、评测矩阵与缺项补跑 |
+| 实验与证据 | `batches.py`、`evidence.py`、`checkpoints.py`、`labtree/metrics.py` | 外部结果接入及运行环境复现 |
 | 成果与知识 | `evidence.py`、`insights.py`、`labtree/paper.py` | 成果血缘、精确论文引用与快照 |
 | 接口 | FastAPI、CLI、SSE，`web/src` 下的 React、TypeScript、Vite、Tailwind | [公共组件](DESIGN.md)、全站[动效](MOTION.md)，MCP 复用已授权动作 |
 
@@ -17,7 +17,7 @@
 
 ## 保持既有科研环境独立
 
-**仍有共享写入。** `LABTREE_HOME` 隔离注册表、授权和运行配置。`runtime.db` 位于项目自身的 `.labtree/` 下，`service.py` 中的 `fork` 与 `verdict` 还会调用 `store.add_node` 和 `store.update_node` 写入原实验树。旧版项目和新版指向同一目录时，独立端口或 Git 工作区无法防止交叉写入。
+**写入边界**　完整版 UI 首次打开未授权的旧目录时生成[只读快照](LEGACY.md)。独立导入后，`runtime.db`、`fork` 和 `verdict` 只写副本。直接对原目录执行本机 `autonomy enable` 仍会使该目录可写。不同端口或 Git 工作区本身不能隔离写入。
 
 本分支可以和 main 共用 Git 对象库。开发和验收使用分开的源码、虚拟环境、项目目录、注册表、端口及后台进程。在 labtree-autonomy 工作区使用下面的命令。不要把当前科研仓库当作演示项目，也不要全局安装或覆盖已安装的 Skill。
 
@@ -40,13 +40,10 @@ uv sync --frozen
 
 `examples/preview` 只用于隔离版，初次运行会建空项目和空许可。生产项目需要另行明确启用。切换 Git 工作区不等于同时运行两个版本时可以共享同一个实验目录。不要让两个版本同时写一份实验数据。
 
-### 旧项目接入目标（尚未交付）
+### 旧项目与独立样例
 
-- **只读，默认**。查看既有记录。索引和界面偏好写入独立位置，源目录不落库、不写树、不自动同步、不启动任务。
-- **独立导入**。明确导入版本和保留的外部引用。此后的记录进入新的项目目录，原件保持不变。
-- **完整管理**。先预览影响范围，备份并验证恢复路径，获得明确授权后再迁移。保留可回滚的旧版本。
-
-上述策略应同时覆盖旧版 API、CLI、Agent 和后台进程。验收时用临时项目检查文件清单、内容及无意写入，覆盖读取、切换、重连和被拒的写入。**当前联调只使用独立样例。**
+- [只读快照与独立导入](LEGACY.md)保留实验树、已记录指标和来源摘要。原地迁移的备份、恢复和回滚仍待实现。
+- [真实 CPU 评测](EXPERIMENTS.md)可从网页启动整批任务，或在已完成 17 项的基础上补齐最后一项。运行侧使用独立临时目录。
 
 ## 实际操作
 

@@ -81,7 +81,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
   const destination = providers.find(p => p !== handoffs.find(t => t.id === preset?.task)?.provider) || providers[0];
   const [handoffTool, setHandoffTool] = useState(destination);
   const modelTool = kind === 'handoff' ? handoffTool : kind === 'sample' ? selected[0] : tool;
-  const maxGPU = Math.min(spec.limits.gpus, machine?.devices.length ?? 0);
+  const maxGPU = Math.min(spec.limits.gpus, machine?.devices.filter(id=>!machine.reserved?.includes(id)).length ?? 0);
   const dispatch = kind === 'sample' || kind === 'agent' || kind === 'run';
   const agent = kind === 'sample' || kind === 'agent';
   const inherited = agent && context !== 'fresh';
