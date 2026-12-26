@@ -367,6 +367,22 @@ export function buildProtocolCohorts(snapshot: MissionSnapshot): ProtocolCohort[
   return cohorts;
 }
 
+/** Only include versions referenced by the selected goal, including explicitly imported starting points. */
+export function nodesForGoal(nodes: AutonomyNode[], snapshot: MissionSnapshot | null) {
+  if (!snapshot) return nodes;
+  const ids = new Set<string>(snapshot.mission.spec.scope?.nodes ?? []);
+  for (const t of snapshot.tasks) if (t.node) ids.add(t.node);
+  for (const ev of snapshot.events) {
+    const b = ev.body as Record<string, unknown>;
+    if (typeof b.node === 'string' && b.node) ids.add(b.node);
+    if (typeof b.parent === 'string' && b.parent) ids.add(b.parent);
+    if (b.contributions && typeof b.contributions === 'object') {
+      for (const k of Object.keys(b.contributions as Record<string, unknown>)) ids.add(k);
+    }
+  }
+  return nodes.filter((n) => ids.has(n.id));
+}
+
 export function buildNodeSummaries(
   nodes: AutonomyNode[],
   snapshot: MissionSnapshot | null,

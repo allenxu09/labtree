@@ -120,7 +120,7 @@ export function PulseView({
   onOpenNewMission,
   snapshot,
   insights,
-  nodes,
+  nodes: missionNodes,
   onSettings,
   client,
   isDemo,
@@ -172,21 +172,6 @@ export function PulseView({
     setCorrectingMem(null);
     setMemSearch('');
   }, [activeMissionId]);
-
-  const missionNodes = useMemo(() => {
-    if (!snapshot) return nodes;
-    const ids = new Set<string>(snapshot.mission.spec.scope?.nodes ?? []);
-    for (const t of snapshot.tasks) if (t.node) ids.add(t.node);
-    for (const ev of snapshot.events) {
-      const b = ev.body as Record<string, unknown>;
-      if (typeof b.node === 'string' && b.node) ids.add(b.node);
-      if (typeof b.parent === 'string' && b.parent) ids.add(b.parent);
-      if (b.contributions && typeof b.contributions === 'object') {
-        for (const k of Object.keys(b.contributions as Record<string, unknown>)) ids.add(k);
-      }
-    }
-    return nodes.filter((n) => ids.has(n.id));
-  }, [nodes, snapshot]);
 
   const nodeSummaries = useMemo(
     () => buildNodeSummaries(missionNodes, snapshot, lastVisitedSec),
@@ -463,48 +448,71 @@ export function PulseView({
     onSelectNode?.(id);
   };
   const compare = () => {
-    if (quickComparePair) onJumpToCompare(...quickComparePair, true);
+    if (quickComparePair) onJumpToCompare(...quickComparePair);
   };
   const tone = unknown ? 'orange' : canStart ? 'neutral' : missionMeta.tone;
   const mayResume = mission.state === 'paused' && !!onResume;
   const activate = canStart && !!onStart;
   const canRun = !isDemo && mission.spec.mode !== 'manual' && ['completed','discussion','stopped'].includes(mission.state);
   const compactTabs = [
-    ['results', '路线成果'],
+    ['results', '方案版本 · ' + routes.length],
     ['scores', '评测'],
     ['receipts', '回执'],
     ['insights', '策略与偏好'],
     ['memory', '记忆'],
   ] as const;
+  const visibleGoals = missions.slice(0, 3);
+  if (!visibleGoals.some(goal=>goal.id===mission.id)) visibleGoals.splice(2, 1, mission);
   const scopeSize = (mission.spec.scope?.nodes.length ?? 0) + (mission.spec.scope?.ideas.length ?? 0);
   return (
     <div className="h-full min-h-0 overflow-y-auto bg-page text-ink">
       <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-4 p-4 md:p-6">
-        <header className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
-          <h1 className="truncate text-base font-medium leading-6" title={mission.spec.goal}>
-            {mission.spec.goal}
-          </h1>
-          <div className="row-span-1 flex items-center gap-2 sm:row-span-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onSettings('mission')}
-            >
-              <Settings2 className="size-4" />
-              探索设置
-            </Button>
-            {canRun && <Button size="sm" aria-expanded={roundOpen} onClick={()=>setRoundOpen(!roundOpen)}>
-              <Play size={14}/>{mission.state==='discussion'?'启动运行':'继续运行'}
-            </Button>}
-            {(activate || mayResume) && (
-              <Button size="sm" onClick={() => (mayResume ? onResume?.() : onStart?.(mission.id))}>
-                <Play className="size-3.5" />
-                {mayResume ? '继续探索' : '启动探索'}
+        <header className="grid min-w-0 gap-3">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <h1 className="min-w-0 break-words text-heading-18">
+              {project?.name || '项目简报'}
+            </h1>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onSettings('mission')}
+              >
+                <Settings2 className="size-4" />
+                目标设置
               </Button>
-            )}
+              {canRun && <Button size="sm" aria-expanded={roundOpen} onClick={()=>setRoundOpen(!roundOpen)}>
+                <Play size={14}/>{mission.state==='discussion'?'启动运行':'继续运行'}
+              </Button>}
+              {(activate || mayResume) && (
+                <Button size="sm" onClick={() => (mayResume ? onResume?.() : onStart?.(mission.id))}>
+                  <Play className="size-3.5" />
+                  {mayResume ? '继续探索' : '启动探索'}
+                </Button>
+              )}
+            </div>
           </div>
-          <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-3 sm:col-span-1">
+          <div className="flex min-w-0 items-center gap-2 text-copy-13">
+            <button type="button" aria-label="全部目标" aria-haspopup="dialog" onClick={()=>setHistoryOpen(true)}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md text-ink-2 hover:text-ink">
+              {missions.length} 个目标<ChevronDown size={14}/>
+            </button>
+            <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong"/>
+            <nav aria-label="项目目标" className="flex min-w-0 items-center gap-1">
+              {visibleGoals.map(goal=><button key={goal.id} type="button"
+                onClick={()=>goal.id===mission.id ? setHistoryOpen(true) : onSelectMission(goal.id)}
+                title={goal.spec.goal} aria-current={goal.id===mission.id?'true':undefined}
+                className={cn('min-h-8 min-w-0 rounded-md px-2.5 py-1 text-left text-ink-2 transition-colors hover:bg-hover',
+                  goal.id===mission.id?'line-clamp-2 break-words bg-hover-2 font-medium text-ink':'max-w-60 truncate max-sm:hidden')}>
+                {goal.spec.goal}
+              </button>)}
+            </nav>
+            <Button variant="ghost" size="icon" title="新建目标" aria-label="新建目标" onClick={onOpenNewMission}>
+              <Plus size={15}/>
+            </Button>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-3">
             <StatusPill tone={tone} className="text-copy-13">
               {currentStatus}
             </StatusPill>
@@ -518,16 +526,8 @@ export function PulseView({
             </>}
             {scopeSize > 0 && <span>指定 {scopeSize} 个起点</span>}
             {mission.changed > 0 && <span className="hidden md:inline">{formatUnixTime(mission.changed)} 更新</span>}
-            <button
-              type="button"
-              onClick={() => setHistoryOpen(true)}
-              aria-label="切换目标"
-              className="inline-flex min-h-5 cursor-pointer items-center gap-1 text-ink-2 hover:text-ink"
-            >
-              全部目标
-              {otherDecisions.length > 0 && <span className="text-orange">· {otherDecisions.length} 项待决定</span>}
-              <ChevronDown className="size-3.5" />
-            </button>
+            {otherDecisions.length>0 && <button type="button" onClick={()=>setHistoryOpen(true)}
+              className="text-orange hover:underline">其他目标有 {otherDecisions.length} 项待决定</button>}
           </div>
         </header>
 
@@ -595,7 +595,7 @@ export function PulseView({
                 {quickComparePair && (
                   <Button size="sm" variant="outline" className="mb-1" onClick={compare}>
                     <GitCompare className="size-4" />
-                    并排盲评
+                    对照版本
                   </Button>
                 )}
               </div>
@@ -720,7 +720,7 @@ export function PulseView({
                       <p className="py-2.5 text-sm text-ink-2">
                         {snapshot.ideas.length
                           ? '已收集 ' + snapshot.ideas.length + ' 个想法。进入演化树可选择验证方向。'
-                          : '这次探索还没有实验路线。'}
+                          : '这个目标还没有方案版本。'}
                       </p>
                     )}
                     <section className="mt-1 min-w-0 rounded-md border border-line bg-surface px-4 py-3">
@@ -1122,7 +1122,7 @@ export function PulseView({
                   </span>
                 </span>
                 {activeMissionId === m.id ? (
-                  <Check className="size-4 shrink-0" aria-label="当前探索" />
+                  <Check className="size-4 shrink-0" aria-label="当前目标" />
                 ) : (
                   <span className="shrink-0 text-copy-13 text-ink-3">
                     {m.state === 'active' ? '已启用' : MISSION_STATE_META[m.state]?.label || m.state}
@@ -1146,8 +1146,12 @@ export function PulseView({
       )}
 
       {selectedSummary && (
-        <BriefDialog wide title={selectedSummary.node.title} close={() => setSelectedRouteId(null)}>
+        <BriefDialog wide title={mission.spec.goal} close={() => setSelectedRouteId(null)}>
           <div className="mb-4 flex flex-wrap items-center gap-2">
+            <select aria-label="切换方案版本" value={selectedSummary.node.id} onChange={e=>inspect(e.target.value)}
+              className="h-8 min-w-0 max-w-full truncate rounded-md border border-line bg-surface px-2 text-sm font-medium">
+              {missionNodes.map(node=><option key={node.id} value={node.id}>{node.title}</option>)}
+            </select>
             <StatusPill tone={selectedSummary.status.tone} className="mr-auto">
               {selectedSummary.status.label}
             </StatusPill>
@@ -1164,7 +1168,7 @@ export function PulseView({
                 }}
               >
                 <GitCompare className="size-4" />
-                对比
+                对照版本
               </Button>
             )}
           </div>

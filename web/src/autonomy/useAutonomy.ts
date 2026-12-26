@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AutonomyApiError, AutonomyClient, createIdempotencyKey } from './client';
-import { applyDemoAction, createDemoBundle, createDemoMission, type DemoBundle } from './demoData';
+import { applyDemoAction, createDemoBundle, createDemoMission, demoIndex, type DemoBundle } from './demoData';
 import type {
   AutonomyCommand,
   AutonomyIndexResponse,
@@ -60,7 +60,9 @@ export function useAutonomy(initialDemo: string | null = null) {
   const [liveIndex, setLiveIndex] = useState<AutonomyIndexResponse | null>(null);
   const [liveSnapshot, setLiveSnapshot] = useState<MissionSnapshot | null>(null);
   const [liveInsights, setLiveInsights] = useState<MissionInsightsResponse | null>(null);
-  const [activeMissionId, setActiveMissionId] = useState<string | null>(initialDemo);
+  const [activeMissionId, setActiveMissionId] = useState<string | null>(()=>initialDemo && !demoBundle.snapshots[initialDemo]
+    ? initialDemo.startsWith('mission-demo-sci')?'mission-demo-sci':'mission-demo-bird'
+    : initialDemo);
   const generation = useRef(0);
   const request = useRef(0);
   const currentMid = useRef<string | null>(null);
@@ -81,11 +83,7 @@ export function useAutonomy(initialDemo: string | null = null) {
   }, [mode, token]);
 
   const index: AutonomyIndexResponse = useMemo(() => {
-    if (mode === 'demo') {
-      const isScience = !!activeMissionId?.startsWith('mission-demo-sci');
-      return {...demoBundle.index, missions: demoBundle.index.missions.filter(m=>isScience===m.id.startsWith('mission-demo-sci')), nodes: demoBundle.index.nodes.filter(n => isScience === n.id.startsWith('sci-')),
-        leases: isScience ? demoBundle.index.leases : {}};
-    }
+    if (mode === 'demo') return demoIndex(demoBundle, activeMissionId);
     return (
       liveIndex || {
         missions: [],
@@ -94,7 +92,7 @@ export function useAutonomy(initialDemo: string | null = null) {
         nodes: [],
       }
     );
-  }, [mode, demoBundle.index, liveIndex, activeMissionId]);
+  }, [mode, demoBundle, liveIndex, activeMissionId]);
 
   const snapshot: MissionSnapshot | null = useMemo(() => {
     if (mode === 'demo') {
@@ -235,8 +233,8 @@ export function useAutonomy(initialDemo: string | null = null) {
   const enterDemo = useCallback((mid = 'mission-demo-bird') => {
     resetOnProjectSwitch();
     setMode('demo');
-    setActiveMissionId(mid);
-  }, [resetOnProjectSwitch]);
+    setActiveMissionId(demoBundle.snapshots[mid] ? mid : mid.startsWith('mission-demo-sci') ? 'mission-demo-sci':'mission-demo-bird');
+  }, [demoBundle.snapshots, resetOnProjectSwitch]);
 
   // Subscribe to authenticated SSE stream in live mode
   useEffect(() => {

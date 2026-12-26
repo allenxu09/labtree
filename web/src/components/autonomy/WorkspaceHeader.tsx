@@ -26,7 +26,7 @@ type Popover = 'pages' | 'actions' | 'projects' | 'create' | 'engine' | 'mobile'
 interface Props {
   current:string; path?:string; projects:ProjectEntry[]; view:NavView; welcome:boolean;
   autonomy:ReturnType<typeof useAutonomy>; onNew:()=>void; onOpen:()=>void; onConnect:()=>void;
-  onProject:(path:string)=>Promise<void>; onTab:(tab:NavView)=>void;
+  onGoal:(id:string)=>void; onProject:(path:string)=>Promise<void>; onTab:(tab:NavView)=>void;
   onSearch:()=>void; onSettings:()=>void; onHome:()=>void;
   onExplore:()=>void; onOrchestrate:()=>void; onLead?:()=>void; onAttach?:()=>void; leadOpen:boolean;
   researchPanel?:ReactNode; version?:ReactNode; nodeActions?:ReactNode;
@@ -144,10 +144,10 @@ export function WorkspaceHeader(p:Props) {
         {!compact&&<button onClick={p.onCollapse} className="lt-icon" aria-label="收起导航" title="收起导航"><PanelLeftClose size={16}/></button>}
       </div>
       {search}
-      {!compact && !filters && a.index.missions.length > 1 && <label className="mt-2 flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-copy-13 text-ink-2">
+      {!compact && !filters && p.view!=='pulse' && a.index.missions.length > 1 && <label className="mt-2 flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-copy-13 text-ink-2">
         目标
         <select aria-label="当前目标" value={a.activeMissionId || ''} className="min-w-0 flex-1 truncate text-ink"
-          onChange={e=>{void a.selectMission(e.target.value);p.onTab('pulse')}}>
+          onChange={e=>p.onGoal(e.target.value)}>
           {a.index.missions.map(m=><option key={m.id} value={m.id}>{m.spec.goal}</option>)}
         </select>
       </label>}

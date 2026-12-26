@@ -1,3 +1,5 @@
+import { nodesForGoal } from './autonomy/lineage';
+import { demoGoal, demoUrl } from './autonomy/demoData';
 import { MotionConfig } from 'motion/react';
 import { useAppearance } from './lib/theme';
 import { SectionTabs } from './components/ui/controls';
@@ -80,13 +82,13 @@ import type {
 } from './types';
 
 type SettingsTab = 'mission' | 'protocols' | ProjectTab;
-const sections = {mission:'探索设置', protocols:'评测协议', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
+const sections = {mission:'目标设置', protocols:'评测协议', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
 const formPages: NavView[] = ['settings', 'new-mission', 'dispatch'];
 
 export default function App() {
   const initialRouteRef = useRef(parseLocation());
   const initialExample = initialRouteRef.current.projectSlug === 'example'
-    ? new URLSearchParams(location.search).get('sample') === 'science' ? 'mission-demo-sci' : 'mission-demo-bird'
+    ? demoGoal(location.search)
     : null;
   const routeHydratedRef = useRef(false);
   const projectSlugSwitchedRef = useRef(false);
@@ -115,7 +117,7 @@ export default function App() {
   const [orchestrate,setOrchestrate] = useState<OrchestratePreset|null>(null);
   const [scope,setScope] = useState<ExplorationScope>();
   const demo = autonomy.mode === 'demo';
-  const projectTitle = demo ? autonomy.activeMissionId?.startsWith('mission-demo-sci') ? '小样本训练' : '积木小鸟设计' : autonomy.index.project?.name ?? state?.config.name ?? '';
+  const projectTitle = autonomy.index.project?.name ?? state?.config.name ?? '';
   const [startError, setStartError] = useState('');
   const pickNode = demo ? setDemoNode : setSelectedId;
   const activeNodeId = demo ? demoNode : selectedId;
@@ -474,7 +476,7 @@ export default function App() {
     const onPopState = async () => {
       const parsed = parseLocation();
       if (parsed.projectSlug === 'example') {
-        const id = new URLSearchParams(location.search).get('sample')==='science'?'mission-demo-sci':'mission-demo-bird';
+        const id = demoGoal(location.search);
         if(!demo || id!==autonomy.activeMissionId) autonomy.enterDemo(id);
         setShowLauncher(false);
         setNav(parsed.tab || 'pulse');
@@ -709,9 +711,8 @@ export default function App() {
       if (formPages.includes(nextTab) && !formPages.includes(nav)) returnTab.current = nav;
       setNav(nextTab);
       if(demo) {
-        const sample=autonomy.activeMissionId?.startsWith('mission-demo-sci')?'science':'bird';
         const target=buildRouteUrl({projectName:'example',tab:nextTab,nodeId:demoNode});
-        window.history.pushState(null,'',target+(target.includes('?')?'&':'?')+'sample='+sample);
+        window.history.pushState(null,'',demoUrl(target,autonomy.activeMissionId));
         return;
       }
       if (nextTab !== 'charts') setExpandedChartKey(null);
@@ -1001,12 +1002,21 @@ export default function App() {
     }
   };
 
+  function switchGoal(id: string) {
+    if (id === autonomy.activeMissionId) return;
+    if (demo) {
+      setDemoNode(null);
+      window.history.pushState(null,'',demoUrl('/example/pulse',id));
+    }
+    void autonomy.selectMission(id);
+    setNav('pulse');
+  }
   function enterExample(id:string) {
     autonomy.enterDemo(id);
     setNav('pulse');
     setDemoNode(null);
     setShowLauncher(false);
-    window.history.pushState(null,'','/example/pulse?sample='+(id==='mission-demo-sci'?'science':'bird'));
+    window.history.pushState(null,'',demoUrl('/example/pulse',id));
   }
   function home() {
     if(demo) autonomy.resetOnProjectSwitch();
@@ -1039,7 +1049,9 @@ export default function App() {
   const needsConnection = nav !== 'settings' && isAutonomyView && !canBrowse && !demo && !autonomy.hasToken;
   const welcome = showLauncher || needsConnection;
   const currentSection = !autonomy.snapshot && (settingsTab==='mission'||settingsTab==='protocols') ? 'project' : settingsTab;
-  const workspaceNodes = demo||autonomy.hasToken ? autonomy.index.nodes : state?.nodes??[];
+  const projectNodes = demo || autonomy.hasToken ? autonomy.index.nodes : state?.nodes ?? [];
+  const goalNodes = useMemo(() => nodesForGoal(projectNodes, autonomy.snapshot), [projectNodes, autonomy.snapshot]);
+  const workspaceNodes = demo ? goalNodes : projectNodes;
   const workerRunning = !!autonomy.index.worker?.running;
   const inResearch = !!state && !isAutonomyView && !welcome;
   const landing = welcome && (showLauncher || !state?.nodes.length);
@@ -1067,7 +1079,7 @@ export default function App() {
   useEffect(()=>{
     if(!demo) return;
     const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode});
-    window.history.replaceState(null,'',target+(target.includes('?')?'&':'?')+'sample='+(autonomy.activeMissionId?.startsWith('mission-demo-sci')?'science':'bird'));
+    window.history.replaceState(null,'',demoUrl(target,autonomy.activeMissionId));
   },[demo,nav,demoNode,autonomy.activeMissionId]);
   useEffect(()=>{
     setCompareInit({left:null,right:null});
@@ -1089,7 +1101,7 @@ export default function App() {
       <WorkspaceHeader
         current={landing?'':projectTitle} path={state?.repo_root} projects={projects} view={nav}
         welcome={landing} autonomy={autonomy}
-        filterRef={setFilterHost} onBack={()=>handleSelectTab(previousPage.current)}
+        onGoal={switchGoal} filterRef={setFilterHost} onBack={()=>handleSelectTab(previousPage.current)}
         compact={inResearch ? !sidebarOpen : compact} onCollapse={inResearch ? handleToggleSidebar : ()=>handleChangePrefs({...prefs,compactNavigation:!compact})}
         researchPanel={inResearch&&<SidebarSeriesSection
           seriesMode={seriesMode}
@@ -1197,7 +1209,7 @@ export default function App() {
               key={autonomy.activeMissionId}
               missions={autonomy.index.missions}
               activeMissionId={autonomy.activeMissionId}
-              onSelectMission={autonomy.selectMission}
+              onSelectMission={switchGoal}
               project={autonomy.index.project}
               workerRunning={workerRunning}
               onStart={start}
@@ -1207,7 +1219,7 @@ export default function App() {
               onOpenLogs={()=>handleSelectTab('logs')}
               snapshot={autonomy.snapshot}
               insights={autonomy.insights}
-              nodes={autonomy.index.nodes}
+              nodes={goalNodes}
               onSettings={openSettings}
               client={autonomy.client}
               isDemo={autonomy.mode === 'demo'}
@@ -1245,7 +1257,7 @@ export default function App() {
               key={autonomy.activeMissionId}
               onChooseNode={pickNode}
               onOpenTree={()=>handleSelectTab('explore')}
-              nodes={workspaceNodes}
+              nodes={goalNodes}
               snapshot={autonomy.snapshot}
               client={autonomy.client}
               isDemo={autonomy.mode === 'demo'}
@@ -1399,7 +1411,7 @@ export default function App() {
         {hasDock && autonomy.snapshot && (
           <ExecutionBar
             key={autonomy.snapshot.mission.id}
-            nodes={autonomy.index.nodes}
+            nodes={workspaceNodes}
             onStart={start}
             workerRunning={workerRunning}
             onExecuteAction={autonomy.executeAction}

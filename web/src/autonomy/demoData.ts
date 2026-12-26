@@ -8,7 +8,24 @@ import type {
   StartMissionPayload,
 } from './types';
 
-import { makeBirdSvg } from './brickBird';
+import { makeBirdSvg } from './brickBird.ts';
+
+export const birdProject = '用更少的积木搭一只稳固的小鸟';
+const shapeGoal = '优化轮廓与用砖量';
+
+export function demoGoal(search: string) {
+  const params = new URLSearchParams(search);
+  const base = params.get('sample') === 'science' ? 'mission-demo-sci' : 'mission-demo-bird';
+  const goal = params.get('goal');
+  return goal?.startsWith(base + '-') ? goal : base;
+}
+
+export function demoUrl(path: string, mid: string | null) {
+  const science = mid?.startsWith('mission-demo-sci');
+  const params = new URLSearchParams({sample: science ? 'science' : 'bird'});
+  if (mid && mid !== (science ? 'mission-demo-sci' : 'mission-demo-bird')) params.set('goal', mid);
+  return path + (path.includes('?') ? '&' : '?') + params;
+}
 
 export interface DemoBundle {
   index: AutonomyIndexResponse;
@@ -16,6 +33,26 @@ export interface DemoBundle {
   memories: MemoryRecord[];
   taskContexts: Record<string, { prompt: string | null; sent: boolean; revision: string | null }>;
   lastVisitedDefaultSec: number;
+}
+
+export function demoIndex(bundle: DemoBundle, mid: string | null): AutonomyIndexResponse {
+  const science = !!mid?.startsWith('mission-demo-sci');
+  const missions = bundle.index.missions.filter(m=>science === m.id.startsWith('mission-demo-sci'));
+  const snapshots = missions.map(m=>bundle.snapshots[m.id]);
+  const events = snapshots.flatMap(s=>s.events);
+  const owned = new Set(events.filter(e=>e.kind==='fork').map(e=>e.body.node));
+  return {
+    ...bundle.index, missions,
+    nodes: bundle.index.nodes.filter(n=>owned.has(n.id) || (science && n.id==='sci-base')),
+    leases: science ? bundle.index.leases : {},
+    project: {
+      name: science ? '小样本训练' : birdProject, path:'',
+      ideas:snapshots.flatMap(s=>s.ideas),
+      artifacts:events.filter(e=>e.kind==='artifact'),
+      scores:events.filter(e=>e.kind==='score'),
+      decisions:events.filter(e=>e.kind==='decision' && bundle.snapshots[e.mission].pending.includes(e.id)),
+    },
+  };
 }
 
 export function createDemoBundle(): DemoBundle {
@@ -170,7 +207,7 @@ export function createDemoBundle(): DemoBundle {
       source: 'human',
       created: now - 10 * h,
       body: {
-        goal: '用更少的积木搭一只稳固的小鸟',
+        goal: shapeGoal,
         mode: 'autonomous',
         providers: ['codex', 'claude'],
         models: {},
@@ -472,7 +509,7 @@ export function createDemoBundle(): DemoBundle {
         kind: 'preference',
         text: '偏好版本 B 的简洁程度，不希望为了小幅轮廓提升堆叠过多冗余内部砖块',
         evidence: ['art-bird-b-render'],
-        applies: '积木小鸟设计',
+        applies: birdProject,
         node: 'bird-b',
         replaces: null,
         withdrawn: false,
@@ -523,7 +560,7 @@ export function createDemoBundle(): DemoBundle {
     mission: {
       id: midBird,
       spec: {
-        goal: '用更少的积木搭一只稳固的小鸟',
+        goal: shapeGoal,
         mode: 'autonomous',
         providers: ['codex', 'claude'],
         models: { codex: 'gpt-5-codex', claude: 'claude-sonnet' },
@@ -898,9 +935,52 @@ export function createDemoBundle(): DemoBundle {
     },
   };
 
+  // Each objective has its own journal and branches, even when the versions share a letter.
+  const moreGoals = [
+    {
+      key: 'balance', goal: '提升站立稳定性', criteria: '在 15° 斜面上保持直立',
+      designs: [
+        ['加宽脚掌', '脚掌增加两排支撑，倾斜 12° 后前倾。'],
+        ['尾部配重', '将两块积木移至尾部，倾斜 16° 时仍能站稳。'],
+      ],
+    },
+    {
+      key: 'assembly', goal: '简化拼装步骤', criteria: '不超过 30 步，接头可直接安装',
+      designs: [
+        ['分体拼装', '分开搭建翅膀与躯干，合计 36 步。'],
+        ['左右对称拼装', '两侧机翼共用相同的拼装顺序，合计 28 步。'],
+      ],
+    },
+  ].map(({ key, goal, criteria, designs }, i): MissionSnapshot => {
+    const id = midBird + '-' + key;
+    const created = now - (4 - i) * h;
+    const spec = { ...birdSnapshot.mission.spec, goal, mode: 'assisted' as const };
+    const events: JournalEvent[] = [{ id: 'start-' + key, mission: id, created, seq: 1, kind: 'start', source: 'human', body: spec }];
+    designs.forEach(([label, verdict], n) => {
+      const node = 'bird-' + key + '-' + n;
+      const title = '版本 ' + (n ? 'B' : 'A') + ' · ' + label;
+      const at = created + (n+1)*600;
+      const status = n ? 'kept' : 'parked';
+      const parent = n ? 'bird-' + key + '-0' : null;
+      nodes.push({ id: node, title, parent, contributions: {}, status, bet: label, verdict, pass_criteria: criteria,
+        created_at: new Date(at*1000).toISOString(), updated_at: new Date((at+300)*1000).toISOString(), tags: [] });
+      events.push(
+        {id: 'fork-' + node, seq: 2+n*2, mission: id, created: at, kind:'fork', source:'human',
+          body:{op:'fork',node,title,parent,contributions:{},bet:label,criteria}},
+        {id: 'verdict-' + node, seq: 3+n*2, mission: id, created: at+300, kind:'verdict', source:'human',
+          body:{op:'verdict',node,status,reason:verdict,evidence:[]}},
+      );
+    });
+    return {
+      mission: {id, spec, created, changed: created+1500, state:'completed', reason: criteria, wake:null, idle:0},
+      events, tasks:[], pending:[], memory:[], ideas:[], mechanisms:{}, comparisons:{},
+      usage:{elapsed:1500,gpu_seconds:0,reported_usd:null,tasks:{}},
+    };
+  });
+
   return {
     index: {
-      missions: [birdSnapshot.mission, sciSnapshot.mission],
+      missions: [birdSnapshot.mission, ...moreGoals.map(s => s.mission), sciSnapshot.mission],
       providers: ['codex', 'claude', 'agy'],
       targets: { local: {commands: ['build_bird','train'], evaluators: ['check'], devices: ['0'], remote: false} },
       leases: { 'local:gpu1': { mission: midSci, task: 'run-sci-remote-chk', state: 'unknown' } },
@@ -908,10 +988,11 @@ export function createDemoBundle(): DemoBundle {
     },
     snapshots: {
       [midBird]: birdSnapshot,
+      ...Object.fromEntries(moreGoals.map(s=>[s.mission.id,s])),
       [midSci]: sciSnapshot,
     },
     memories: [
-      { id: 'mem-pref-clean', kind: 'preference', text: '偏好版本 B 的简洁程度，不希望为了小幅轮廓提升堆叠过多冗余内部砖块', evidence: ['art-bird-b-render'], applies: '积木小鸟设计', node: 'bird-b', replaces: null, withdrawn: false, scope: 'project', source: 'human' },
+      { id: 'mem-pref-clean', kind: 'preference', text: '偏好版本 B 的简洁程度，不希望为了小幅轮廓提升堆叠过多冗余内部砖块', evidence: ['art-bird-b-render'], applies: birdProject, node: 'bird-b', replaces: null, withdrawn: false, scope: 'project', source: 'human' },
       { id: 'mem-fact-wing', kind: 'fact', text: '当总砖数压到 140 块且移除翼根双斜撑时，左翼 18 块组件会出现悬空无法通过连接检查', evidence: ['art-bird-c-log'], applies: '悬臂机翼结构', node: 'bird-c', replaces: null, withdrawn: false, scope: 'project', source: 'run-c-01' },
       { id: 'mem-hyp-snot', kind: 'hypothesis', text: '使用 SNOT 侧向凸点平滑胸腹曲线有望在 230 块内达到 ≥ 0.91 的轮廓评分', evidence: ['idea-04'], applies: 'bird-d 组合路线', node: 'bird-d', replaces: null, withdrawn: false, scope: 'project', source: 'agent-02' },
       { id: 'mem-sci-scope', kind: 'conclusion', text: '原方法在无 EMA 条件下小样本发散的旧结论仍成立，新结果仅在启用 EMA+clip 后生效', evidence: ['score-sci-s1'], applies: 'FewShot-Bench < 2k 样本', node: 'sci-stable', replaces: null, withdrawn: false, scope: 'project', source: 'human' },
@@ -921,13 +1002,13 @@ export function createDemoBundle(): DemoBundle {
         sent: true,
         revision: 'rev-a2',
         prompt:
-          '# Mission Goal\n用更少的积木搭一只稳固的小鸟\n\n# Context Mode: focused\nNode: bird-d (parent: bird-a, contribution: bird-b)\n\n# Human Directive\n保留 A 的轮廓和 B 的连接方式，别动当前最佳轮廓版本 A\n\n# Task\n设计 SNOT 胸腹过渡小样，核验与 B 骨架的接口尺寸。',
+          '# Mission Goal\n' + shapeGoal + '\n\n# Context Mode: focused\nNode: bird-d (parent: bird-a, contribution: bird-b)\n\n# Human Directive\n保留 A 的轮廓和 B 的连接方式，别动当前最佳轮廓版本 A\n\n# Task\n设计 SNOT 胸腹过渡小样，核验与 B 骨架的接口尺寸。',
       },
       'agent-probe-wing': {
         sent: true,
         revision: null,
         prompt:
-          '# Mission Goal\n用更少的积木搭一只稳固的小鸟\n\n# Context Mode: fresh (已隐藏历史判词与评分)\n# Task\n针对少数意见（单铰链翼根）做 24 块低成本重力验证，给出可证伪的承重判断。',
+          '# Mission Goal\n' + shapeGoal + '\n\n# Context Mode: fresh (已隐藏历史判词与评分)\n# Task\n针对少数意见（单铰链翼根）做 24 块低成本重力验证，给出可证伪的承重判断。',
       },
       'run-d-01': {
         sent: false,

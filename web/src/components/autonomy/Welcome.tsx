@@ -1,3 +1,4 @@
+import { birdProject } from '../../autonomy/demoData';
 import { useState } from 'react';
 import { ArrowUpRight, ArrowRight, FolderOpen, Folder, Plus, GitBranch, LayoutGrid, List, Search } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -75,7 +76,7 @@ export function Welcome({onNew,onOpen,onExample,project,canManage,onConnect,onRe
       <div className="border-t border-line pt-5">
         <h2 className="mb-3 text-sm font-medium">示例项目</h2>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {['积木小鸟设计','小样本训练'].map((label,i)=><button key={label}
+          {[birdProject,'小样本训练'].map((label,i)=><button key={label}
             className="group flex items-center gap-4 rounded-md border border-line bg-surface p-3 text-left shadow-btn hover:border-line-strong"
             onClick={()=>onExample(i?'mission-demo-sci':'mission-demo-bird')}>
             <div className="flex h-[80px] w-28 items-center justify-center rounded bg-inset">
