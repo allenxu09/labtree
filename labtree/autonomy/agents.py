@@ -420,23 +420,37 @@ def model_options(provider):
 
 
 def transport(provider, req, lead, env):
-    if provider != "codex" or req.context == "fresh" or not (lead or req.edit):
+    if req.context == "fresh":
+        # Discussion and independent samples require the CLI's explicit tool denylist.
         return "cli"
-    if os.environ.get("LABTREE_CODEX_TRANSPORT") == "exec":
+    if provider == "agy" and env.get("LABTREE_AGY_TRANSPORT") != "cli":
+        from .agy_acp import COMMAND
+
+        command, flags, preferred = COMMAND[:2], COMMAND[2:], "acp"
+    elif provider == "codex" and (lead or req.edit) and env.get("LABTREE_CODEX_TRANSPORT") != "exec":
+        command, flags, preferred = ["codex", "app-server"], ["--listen"], "app-server"
+    else:
         return "cli"
     # Capability check only. Never retry via another transport after submitting a turn.
     try:
         probe = subprocess.run(
-            ["codex", "app-server", "--help"], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False
+            [*command, "--help"], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False
         )
-        if probe.returncode == 0 and b"--listen" in probe.stdout + probe.stderr:
-            return "app-server"
+        if probe.returncode == 0 and all(
+            flag.split("=")[0].encode() in probe.stdout + probe.stderr for flag in flags
+        ):
+            return preferred
     except (OSError, subprocess.TimeoutExpired):
         pass
     return "cli"
 
 
 def argv(provider, req, text, model, session=None, *, effort="", transport="cli"):
+    if provider == "agy" and transport == "acp":
+        # The working directory is the task checkout and may itself contain a labtree package.
+        adapter = Path(__file__).resolve().with_name("agy_acp.py")
+        return [sys.executable, "-I", str(adapter),
+                "accept-edits" if req.edit else "plan", model, effort, session or ""]
     if provider == "codex" and transport == "app-server":
         return [sys.executable, "-m", "labtree.autonomy.codex_rpc",
                 "workspace-write" if req.edit else "read-only", model, effort, session or ""]
@@ -605,6 +619,7 @@ def failure_reason(folder, code):
         message = err.read().decode(errors="replace").lower()
     failed = False
     started = False
+    acp_submitted = False
     with (folder / "stdout").open(errors="replace") as stream:
         for line in stream:
             try:
@@ -614,6 +629,8 @@ def failure_reason(folder, code):
             if not isinstance(event, dict):
                 continue
             kind = event.get("type") or event.get("event")
+            if kind == "labtree.acp_submitted":
+                acp_submitted = True
             if kind == "labtree.session_missing":
                 return "session_missing"
             if kind in ("turn.started", "assistant", "item.started", "step_update", "item.completed"):
@@ -634,6 +651,9 @@ def failure_reason(folder, code):
                 )
     if not code and not failed:
         return None
+    if acp_submitted:
+        # A disconnect or quota diagnostic can follow work already accepted by agy.
+        return "failed"
     if not started and any(key in message for key in (
         "no conversation found with session id", "session not found", "conversation not found",
         "no saved rollout", "no rollout found", "thread not found", "conversation does not exist"

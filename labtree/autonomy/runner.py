@@ -409,7 +409,7 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                 },
             )
         code, reason = process(
-            argv, cwd, folder, env, poll, "" if provider == "agy" else text
+            argv, cwd, folder, env, poll, "" if provider == "agy" and transport == "cli" else text
         )
         failure = agents.failure_reason(folder, code)
         if not reason and code == 0 and not failure:

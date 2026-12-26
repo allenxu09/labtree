@@ -91,6 +91,82 @@ for line in sys.stdin:
 """
 
 
+ACP = r"""
+import json,os,pathlib,sys
+root=pathlib.Path(os.environ['LABTREE_HOME'])
+assert pathlib.Path.home()==root/'runtimes'/'agy'
+if '--help' in sys.argv:
+    print('--stdio --sandbox --include-default-customizations')
+    sys.exit(0)
+if 'acp' not in sys.argv:
+    assert '--settings' in sys.argv and 'command(*)' in sys.argv[sys.argv.index('--settings')+1]
+    print(json.dumps({'event':'result','result':{'status':'OK','response':'discussion'}}))
+    sys.exit(0)
+assert '--sandbox' in sys.argv and '--include-default-customizations=false' in sys.argv
+assert '--dangerously-skip-permissions' not in sys.argv
+def send(**data):
+    print(json.dumps({'jsonrpc':'2.0',**data}),flush=True)
+def update(kind,text,sid='native-1'):
+    send(method='session/update',params={'sessionId':sid,'update':{'sessionUpdate':kind,
+        'content':{'type':'text','text':text}}})
+config={'mode':'default','model':'default'}
+loaded=False
+for line in sys.stdin:
+    msg=json.loads(line)
+    assert msg['jsonrpc']=='2.0'
+    key=msg['id']
+    if 'method' not in msg:
+        assert msg.get('result')=={'outcome':{'outcome':'cancelled'}} if key==10 else msg['error']['code']==-32601
+        if key==10:
+            send(id=11,method='fs/read_text_file',params={'sessionId':'native-1'})
+            continue
+        send(method='session/update',params={'sessionId':'native-1','update':{'sessionUpdate':'usage_update','used':451,'size':20000}})
+        update('agent_message_chunk','{"summary":"')
+        update('agent_message_chunk','continued' if loaded else 'created')
+        update('agent_message_chunk','","next":"wait"}')
+        send(id=turn,result={'stopReason':'end_turn','usage':{'inputTokens':34,'outputTokens':8,'cachedReadTokens':80,'totalTokens':122}})
+        continue
+    method,params=msg['method'],msg['params']
+    if method=='initialize':
+        assert params['protocolVersion']==1 and not params['clientCapabilities']
+        send(id=key,result={'protocolVersion':1,'agentCapabilities':{'loadSession':not os.environ.get('TEST_NO_LOAD')}})
+        continue
+    result={}
+    if method in ('session/new','session/load'):
+        assert os.path.samefile(params['cwd'],os.getcwd()) and params['mcpServers']==[]
+        loaded=method=='session/load'
+        if loaded:
+            assert params['sessionId']=='native-1'
+            update('agent_message_chunk','history from a previous prompt')
+        else:
+            result['sessionId']='native-1'
+    elif method=='session/set_config_option':
+        assert params['sessionId']=='native-1' and params['configId'] in config
+        config[params['configId']]=params['value']
+        if params['configId']=='model': config['thought_level']='medium'
+    elif method=='session/prompt':
+        assert params['sessionId']=='native-1'
+        assert config=={'mode':'plan','model':'example','thought_level':'level-high'}
+        with (root/'submissions').open('a') as out: print('prompt',file=out)
+        turn=key
+        data=json.loads(params['prompt'][0]['text'].splitlines()[-1])
+        assert loaded==('after' in data)
+        if data['request']['text']=='error':
+            send(id=turn,error={'code':-32002,'message':'session not found, quota exceeded'})
+            continue
+        update('agent_thought_chunk','hidden')
+        update('agent_message_chunk','wrong session','someone-else')
+        send(id=10,method='session/request_permission',params={'sessionId':'native-1'})
+        continue
+    else: raise ValueError(method)
+    result['configOptions']=[{'id':k,'currentValue':v} for k,v in config.items()]
+    for option in result['configOptions']:
+        if option['id']=='thought_level':
+            option['options']=[{'name':'High','value':'level-high'}]
+    send(id=key,result=result)
+"""
+
+
 class SessionTest(unittest.TestCase):
     start = existing.AutonomyTest.start
     state = existing.AutonomyTest.state
@@ -205,6 +281,42 @@ class SessionTest(unittest.TestCase):
         x, y = self.jobs()[-2:]
         self.assertNotEqual(x["session"], y["session"])
         self.assertNotIn("after", json.loads(x["context"].splitlines()[-1]))
+
+    @patch.dict(os.environ, LABTREE_AGY_TRANSPORT="auto")
+    def test_agy_acp_resume_permissions_and_tool_free_discussion(self):
+        (self.bin / "agy").write_text("#!" + sys.executable + "\n" + ACP)
+        self.start(providers=["agy"], models={"agy": "example"}, efforts={"agy": "high"})
+        first = self.ask("start")
+        self.assertEqual(first["summary"], "created")
+        second = self.ask("again")
+        self.assertEqual(second["session"], "native-1")
+        self.assertEqual(second["summary"], "continued")
+        self.assertEqual(second["usage"]["context_tokens"], 451)
+        self.assertEqual(second["usage"]["model_context_window"], 20000)
+        self.assertEqual(second["usage"]["cached_input_tokens"], 80)
+        self.assertEqual(second["usage"]["input_tokens"], 114)
+        self.assertEqual(self.ask("readonly", "discuss")["summary"], "discussion")
+        calls = [e["body"]["transport"] for e in self.state()["events"] if e["kind"] == "provider"]
+        self.assertEqual(calls, ["acp", "acp", "cli"])
+
+    @patch.dict(os.environ, LABTREE_AGY_TRANSPORT="auto")
+    def test_agy_acp_never_replays_a_submitted_prompt(self):
+        (self.bin / "agy").write_text("#!" + sys.executable + "\n" + ACP)
+        self.start(providers=["agy", "codex"], models={"agy": "example"}, efforts={"agy": "high"})
+        self.ask("start")
+        self.send("lead", text="error", intent="execute")
+        self.advance()
+        self.assertEqual(self.jobs()[-1]["state"], "failed")
+        self.assertFalse(any(e["kind"] == "fallback" for e in self.state()["events"]))
+
+        self.assertEqual((self.root / "operator/submissions").read_text().splitlines(), ["prompt", "prompt"])
+
+    @patch.dict(os.environ, LABTREE_AGY_TRANSPORT="auto", TEST_NO_LOAD="1")
+    def test_agy_acp_without_load_starts_fresh_turns(self):
+        (self.bin / "agy").write_text("#!" + sys.executable + "\n" + ACP)
+        self.start(providers=["agy"], models={"agy": "example"}, efforts={"agy": "high"})
+        self.assertFalse(self.ask("first")["session"])
+        self.assertEqual(self.ask("again")["summary"], "created")
 
     def test_codex_app_server_resume_and_usage(self):
         (self.bin / "codex").write_text("#!" + sys.executable + "\n" + RPC)
