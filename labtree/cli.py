@@ -20,6 +20,7 @@ import uvicorn
 
 from labtree.autonomy.cli import install as install_autonomy
 from labtree.brief import TargetAudience, compile_brief, compile_round, compile_scoped_brief
+from labtree.legacy import check_agents_file, check_paths, ensure_writable, managed, metadata, open_project
 from labtree.metrics import effective_node_config, resolve_node_metrics
 from labtree.models import (
     GpuProbeConfig,
@@ -51,9 +52,15 @@ Do not publish, submit externally or overwrite the user's main work without auth
 """.lstrip()
 
 
-def _store(repo: Path | None) -> LabTreeStore:
-    root = repo.resolve() if repo else find_repo_root()
-    return LabTreeStore(root)
+def _store(repo: Path | None, *, read: bool = False) -> LabTreeStore:
+    store = LabTreeStore(repo or find_repo_root())
+    try:
+        check_paths(store)
+        if not read or not managed(store):
+            ensure_writable(store)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    return store
 
 
 @click.group(help="labtree — Hypothesis evolution tree & context capsule CLI for ML research.")
@@ -62,6 +69,21 @@ def _store(repo: Path | None) -> LabTreeStore:
 def main(ctx: click.Context, repo: Path | None) -> None:
     ctx.ensure_object(dict)
     ctx.obj["repo"] = repo
+
+
+@main.command("legacy", help="Open an isolated read-only snapshot of an old LabTree project.")
+@click.option("--import", "independent", is_flag=True, help="Create a writable independent copy instead.")
+@click.pass_context
+def cmd_legacy(ctx: click.Context, independent: bool) -> None:
+    source = ctx.obj["repo"] or find_repo_root()
+    try:
+        store = open_project(source, "import" if independent else "readonly")
+        cfg = store.load_config()
+        register_project(store.root, name=cfg.name, subtitle=cfg.subtitle)
+        info = metadata(store)
+        click.echo(json.dumps({"path": str(store.root), "legacy": info.model_dump()}, ensure_ascii=False))
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @main.command("init", help="Initialize .labtree/ inside a research repository.")
@@ -87,7 +109,7 @@ def cmd_init(
     rsync_cmd: str,
     with_agents_md: bool,
 ) -> None:
-    store = _store(ctx.obj["repo"])
+    store = LabTreeStore(ctx.obj["repo"] or find_repo_root())
     cfg = ProjectConfig(
         name=name or store.root.name,
         subtitle=subtitle,
@@ -99,7 +121,11 @@ def cmd_init(
         else None,
     )
     try:
+        if with_agents_md:
+            check_agents_file(store)
         store.init(cfg)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     except FileExistsError as exc:
         raise click.ClickException("A .labtree project already exists. Open it without running init.") from exc
     register_project(store.root, name=cfg.name, subtitle=cfg.subtitle)
@@ -320,7 +346,7 @@ def cmd_set_metrics(ctx: click.Context, node_id: str, json_str: str, source: str
 @click.option("--round", "round_id", help="Show only the latest evidence per role for the specified node and round.")
 @click.pass_context
 def cmd_brief(ctx: click.Context, node_id: str | None, audience: TargetAudience, round_id: str | None) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     if round_id:
         node = store.get_node(node_id) if node_id else None
         if not node or round_id not in node.rounds():
@@ -338,7 +364,7 @@ def cmd_brief(ctx: click.Context, node_id: str | None, audience: TargetAudience,
 @click.option("--limit", type=click.IntRange(1, 20), default=5, help="Maximum history excerpts (default 5).")
 @click.pass_context
 def cmd_search(ctx: click.Context, query: str, history: bool, limit: int) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     if history:
         excerpts = store.search_history(query, limit)
         click.echo("\n".join(excerpts) if excerpts else "No matching records.")
@@ -416,7 +442,7 @@ def cmd_session(
 @click.argument("node_id", required=False, default="")
 @click.pass_context
 def cmd_sessions(ctx: click.Context, node_id: str) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     nodes = [store.get_node(node_id)] if node_id else store.load_nodes()
     nodes = [n for n in nodes if n is not None]
     if not nodes:
@@ -482,7 +508,7 @@ def cmd_gpu(ctx: click.Context, as_json: bool) -> None:
 @click.argument("node_id", required=False, default="")
 @click.pass_context
 def cmd_metrics(ctx: click.Context, node_id: str) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     cfg = store.load_config()
     node = store.get_node(node_id) if node_id else store.active_node()
     if node is None:
@@ -513,7 +539,7 @@ def cmd_metrics(ctx: click.Context, node_id: str) -> None:
 @main.command("doctor", help="Audit .labtree configuration, active node, metrics source, GPU probe, and UI health.")
 @click.pass_context
 def cmd_doctor(ctx: click.Context) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     issues: list[str] = []
     click.echo(f"labtree doctor — {store.root}")
     cfg = store.load_config()
@@ -590,7 +616,7 @@ def grp_claim() -> None:
 @grp_claim.command("ls", help="List all recorded paper hypotheses / claims.")
 @click.pass_context
 def cmd_claim_ls(ctx: click.Context) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     cfg = store.load_config()
     if not cfg.paper_claims:
         click.echo("No claims recorded yet. Add one with `labtree claim add H1 --title \"...\"`.")
@@ -688,7 +714,7 @@ def grp_paper() -> None:
 @grp_paper.command("status", help="Show paper sync status, stale tables/figures, and hypothesis coverage.")
 @click.pass_context
 def cmd_paper_status(ctx: click.Context) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     cfg = store.load_config()
     nodes = store.load_nodes()
     active = store.active_node()
@@ -754,7 +780,7 @@ def cmd_paper_link(
 @click.option("--id", "target_id", required=True, help="Claim ID, LaTeX label, or target name.")
 @click.pass_context
 def cmd_paper_brief(ctx: click.Context, kind: str, target_id: str) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     _, md = compile_scoped_brief(store, kind=kind, target_id=target_id)  # type: ignore[arg-type]
     click.echo(md)
 
@@ -762,7 +788,7 @@ def cmd_paper_brief(ctx: click.Context, kind: str, target_id: str) -> None:
 @main.command("status", help="Show a concise overview of the evolution tree.")
 @click.pass_context
 def cmd_status(ctx: click.Context) -> None:
-    store = _store(ctx.obj["repo"])
+    store = _store(ctx.obj["repo"], read=True)
     cfg = store.load_config()
     nodes = store.load_nodes()
     click.echo(f"{cfg.name} ({store.root}) — {len(nodes)} nodes")
@@ -791,7 +817,15 @@ def cmd_ui(
     stop: bool,
     show_status: bool,
 ) -> None:
-    store = _store(ctx.obj["repo"])
+    root = ctx.obj["repo"] or find_repo_root()
+    store = LabTreeStore(root)
+    try:
+        if daemon or stop or show_status:
+            ensure_writable(store)
+        if store.dir.is_dir():
+            store = open_project(root)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
     pid_file = store.root / LABTREE_DIR / "autonomy-ui.pid"
     log_file = store.root / LABTREE_DIR / "autonomy-ui.log"
 

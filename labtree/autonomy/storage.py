@@ -29,15 +29,28 @@ def home():
 
 
 def operator(store):
-    digest = hashlib.sha256(str(store.root).encode()).hexdigest()
-    return home() / "access" / digest
+    # A different project moved into an old path must never inherit its permissions.
+    try:
+        stat = store.dir.lstat()
+    except FileNotFoundError:
+        identity = (str(store.root), None)
+    else:
+        identity = (str(store.root), stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime_ns", None))
+    return home() / "access" / hashlib.sha256(encode(identity).encode()).hexdigest()
 
 
 def authorize(store, access):
     if not store.is_initialized():
         raise ValueError("Initialize this project first")
-    if store.dir.is_symlink():
-        raise ValueError("Use a project-local .labtree directory")
+    from labtree.legacy import ensure_writable
+
+    ensure_writable(store, enabling=True)
+    # Validate (or initialize) the journal before publishing any credentials.
+    try:
+        with _database(store, write=True) as db:
+            db.execute("SELECT id, spec, state, created, changed, wake, reason, idle FROM missions LIMIT 0")
+    except sqlite3.Error as exc:
+        raise ValueError(f"无法启用项目，运行数据库不可用：{exc}") from exc
     directory = operator(store)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     token = directory / "token"
@@ -45,8 +58,6 @@ def authorize(store, access):
         with token.open("x") as f:
             f.write(secrets.token_urlsafe(32))
     atomic(directory / "access.json", access.model_dump_json(indent=2))
-    with database(store):
-        pass
 
 
 def atomic(path, text):
@@ -57,6 +68,9 @@ def atomic(path, text):
 
 
 def access_for(store):
+    from labtree.legacy import ensure_writable
+
+    ensure_writable(store)
     path = operator(store) / "access.json"
     if not path.is_file() or not store.is_initialized() or store.dir.is_symlink():
         raise ValueError("Autonomy disabled. Enable this specific project locally first.")
@@ -82,11 +96,15 @@ CREATE TABLE IF NOT EXISTS receipts(
 """
 
 
-@contextmanager
 def database(store: LabTreeStore, *, write=True):
     access_for(store)
+    return _database(store, write=write)
+
+
+@contextmanager
+def _database(store: LabTreeStore, *, write):
     path = store.dir / "runtime.db"
-    if path.is_symlink():
+    if path.is_symlink() or (path.is_file() and path.stat().st_nlink != 1):
         raise ValueError("Invalid runtime path")
     db = sqlite3.connect(path, timeout=12, isolation_level=None, check_same_thread=False)
     db.row_factory = sqlite3.Row

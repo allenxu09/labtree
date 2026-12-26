@@ -22,8 +22,9 @@ from pydantic import BaseModel
 import yaml
 
 from labtree.autonomy.api import router as autonomy_router
-from labtree.autonomy.storage import home as autonomy_home
+from labtree.autonomy.storage import home as autonomy_home, operator
 from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
+from labtree.legacy import Mode, check_agents_file, ensure_writable, metadata, open_project
 from labtree.metrics import (
     comparable_parent,
     compute_parent_deltas,
@@ -58,6 +59,7 @@ class LinkSessionBody(BaseModel):
 
 class SwitchProjectBody(BaseModel):
     path: str
+    mode: Mode | None = None
 
 
 class CreateProjectBody(BaseModel):
@@ -145,7 +147,8 @@ def _dir_latest_mtime(path_str: str | None) -> dict[str, Any]:
 
 def create_app(repo_root: Path) -> FastAPI:
     init_store = LabTreeStore(repo_root)
-    if (init_store.root / LABTREE_DIR).is_dir():
+    if init_store.dir.is_dir():
+        init_store = open_project(repo_root)
         try:
             init_cfg = init_store.load_config()
             register_project(init_store.root, name=init_cfg.name, subtitle=init_cfg.subtitle)
@@ -154,22 +157,40 @@ def create_app(repo_root: Path) -> FastAPI:
 
     ctx: dict[str, Any] = {
         "store": init_store,
+        "project_id": operator(init_store).name,
         "probe": GpuProbeRunner(init_store.root),
         "project_version": 0,
     }
     session_meta_cache: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
     def _store() -> LabTreeStore:
-        return ctx["store"]
+        store = ctx["store"]
+        if operator(store).name != ctx["project_id"]:
+            raise HTTPException(409, "项目目录已更换，请重新打开项目。")
+        return store
 
-    def _probe() -> GpuProbeRunner:
-        return ctx["probe"]
+    def _writable_store(request: Request) -> LabTreeStore:
+        store = _store()
+        expected = request.headers.get("X-LabTree-Project")
+        if expected and expected != operator(store).name:
+            raise HTTPException(409, "其他标签页已切换项目，请重新打开当前项目。")
+        try:
+            ensure_writable(store)
+        except ValueError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return store
 
-    def _switch_to(target_path: Path) -> LabTreeStore:
-        st = LabTreeStore(target_path)
+    def _probe(store: LabTreeStore | None = None) -> GpuProbeRunner:
+        probe = ctx["probe"]
+        if store and store.root != probe.repo_root:
+            raise HTTPException(409, "项目已切换，请重试。")
+        return probe
+
+    def _switch_to(st: LabTreeStore) -> LabTreeStore:
         cfg = st.load_config()
         register_project(st.root, name=cfg.name, subtitle=cfg.subtitle)
         ctx["store"] = st
+        ctx["project_id"] = operator(st).name
         ctx["probe"] = GpuProbeRunner(st.root)
         ctx["project_version"] += 1
         return st
@@ -241,17 +262,23 @@ def create_app(repo_root: Path) -> FastAPI:
             cli = [str(entry)]
         return {
             "current": str(st.root),
+            "legacy": metadata(st),
             "projects": list_projects(st.root),
             "onboarding": {"cli": shlex.join(cli), "home": str(autonomy_home().absolute())},
         }
 
     @app.post("/api/projects/switch")
     def switch_project(body: SwitchProjectBody) -> dict[str, Any]:
-        target = Path(body.path).expanduser().resolve()
+        if not body.path.strip():
+            raise HTTPException(400, "请填写已有项目目录。")
+        target = Path(body.path.strip()).expanduser()
         if not (target / LABTREE_DIR).is_dir():
             raise HTTPException(status_code=400, detail=f"Not a labtree project (missing .labtree/): {target}")
-        st = _switch_to(target)
-        return {"ok": True, "current": str(st.root), "projects": list_projects(st.root)}
+        try:
+            st = _switch_to(open_project(target, body.mode))
+        except (ValueError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"ok": True, "current": str(st.root), "legacy": metadata(st), "projects": list_projects(st.root)}
 
     @app.post("/api/projects/create")
     def create_project(body: CreateProjectBody) -> dict[str, Any]:
@@ -271,10 +298,12 @@ def create_app(repo_root: Path) -> FastAPI:
             paper_repo=body.paper_repo.strip() if body.paper_repo and body.paper_repo.strip() else None,
         )
         try:
+            if body.with_agents_md:
+                check_agents_file(st)
             st.init(cfg)
         except FileExistsError as exc:
             raise HTTPException(status_code=409, detail="项目已存在，请使用「打开已有项目」。") from exc
-        except OSError as exc:
+        except (ValueError, OSError) as exc:
             raise HTTPException(status_code=400, detail=f"无法创建项目目录：{exc}") from exc
         if body.with_agents_md:
             from labtree.cli import AGENTS_SNIPPET
@@ -284,8 +313,8 @@ def create_app(repo_root: Path) -> FastAPI:
             if ".labtree/tree.jsonl" not in existing:
                 sep = "\n\n" if existing and not existing.endswith("\n\n") else ""
                 agents_path.write_text(existing + sep + AGENTS_SNIPPET, encoding="utf-8")
-        _switch_to(target)
-        return {"ok": True, "current": str(target), "projects": list_projects(target)}
+        _switch_to(st)
+        return {"ok": True, "current": str(target), "legacy": None, "projects": list_projects(target)}
 
     @app.get("/api/state")
     def get_state() -> dict[str, Any]:
@@ -295,7 +324,8 @@ def create_app(repo_root: Path) -> FastAPI:
         by_id = {n.id: n for n in nodes}
         active = store.active_node()
 
-        code_meta = git_head_meta(store.root)
+        info = metadata(store)
+        code_meta = {"exists": False} if info else git_head_meta(store.root)
         paper_meta = git_head_meta(cfg.paper_repo)
         figures_meta = _dir_latest_mtime(cfg.figures_dir)
 
@@ -328,7 +358,7 @@ def create_app(repo_root: Path) -> FastAPI:
             cur_metrics = resolved_metrics[n.id]
             diff_stat = (
                 git_diff_stat(store.root, parent_node.code_sha, n.code_sha)
-                if parent_node and parent_node.code_sha and n.code_sha
+                if not info and parent_node and parent_node.code_sha and n.code_sha
                 else ""
             )
             data = n.model_dump()
@@ -340,7 +370,7 @@ def create_app(repo_root: Path) -> FastAPI:
             recs = []
             for rec in n.session_records:
                 rd = rec.model_dump()
-                meta = _cached_session_lookup(rec.id)
+                meta = None if info else _cached_session_lookup(rec.id)
                 sort_ts = 0.0
                 if meta:
                     if not rd.get("title") and meta.get("title"):
@@ -374,6 +404,8 @@ def create_app(repo_root: Path) -> FastAPI:
         return {
             "config": cfg.model_dump(),
             "repo_root": str(store.root),
+            "project_id": operator(store).name,
+            "legacy": info,
             "code": code_meta,
             "paper": {**paper_meta, "sync": paper_sync, "sync_note": paper_sync_note},
             "figures": figures_meta,
@@ -382,8 +414,8 @@ def create_app(repo_root: Path) -> FastAPI:
         }
 
     @app.post("/api/nodes")
-    def create_node(body: CreateNodeBody) -> dict[str, Any]:
-        store = _store()
+    def create_node(request: Request, body: CreateNodeBody) -> dict[str, Any]:
+        store = _writable_store(request)
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", body.id.strip()).strip("-")
         if not slug or not body.title.strip():
             raise HTTPException(status_code=400, detail="Node ID and title are required.")
@@ -449,8 +481,8 @@ def create_app(repo_root: Path) -> FastAPI:
         return {"config": cfg.model_dump(), "raw_yaml": raw_yaml, "path": str(store.config_path)}
 
     @app.post("/api/config")
-    def save_config(body: ConfigUpdateBody) -> dict[str, Any]:
-        store = _store()
+    def save_config(request: Request, body: ConfigUpdateBody) -> dict[str, Any]:
+        store = _writable_store(request)
         if body.raw_yaml is not None:
             try:
                 raw_obj = yaml.safe_load(body.raw_yaml) or {}
@@ -525,8 +557,8 @@ def create_app(repo_root: Path) -> FastAPI:
         return inspect_paper(cfg, nodes, active, repo_root=store.root)
 
     @app.post("/api/paper/deliverable-synced")
-    def mark_deliverable_synced(body: MarkDeliverableSyncedBody) -> dict[str, Any]:
-        store = _store()
+    def mark_deliverable_synced(request: Request, body: MarkDeliverableSyncedBody) -> dict[str, Any]:
+        store = _writable_store(request)
         cfg = store.load_config()
         now_ts = time.time()
         links = list(cfg.paper_links)
@@ -551,16 +583,16 @@ def create_app(repo_root: Path) -> FastAPI:
         return {"ok": True, "synced_at": now_ts}
 
     @app.post("/api/paper/links")
-    def save_paper_links(body: PaperLinksBody) -> dict[str, Any]:
-        store = _store()
+    def save_paper_links(request: Request, body: PaperLinksBody) -> dict[str, Any]:
+        store = _writable_store(request)
         cfg = store.load_config()
         new_cfg = cfg.model_copy(update={"paper_links": body.links})
         store.save_config(new_cfg)
         return {"ok": True, "links": [lk.model_dump() for lk in new_cfg.paper_links]}
 
     @app.post("/api/paper/claims")
-    def save_paper_claims(body: PaperClaimsBody) -> dict[str, Any]:
-        store = _store()
+    def save_paper_claims(request: Request, body: PaperClaimsBody) -> dict[str, Any]:
+        store = _writable_store(request)
         cfg = store.load_config()
         new_cfg = cfg.model_copy(update={"paper_claims": body.claims})
         store.save_config(new_cfg)
@@ -588,8 +620,8 @@ def create_app(repo_root: Path) -> FastAPI:
         return FileResponse(target)
 
     @app.post("/api/paper/mark-synced")
-    def mark_paper_synced(body: MarkPaperSyncedBody) -> dict[str, Any]:
-        store = _store()
+    def mark_paper_synced(request: Request, body: MarkPaperSyncedBody) -> dict[str, Any]:
+        store = _writable_store(request)
         cfg = store.load_config()
         head = git_head_meta(cfg.paper_repo) if cfg.paper_repo else {"exists": False}
         sha = head.get("sha")
@@ -602,8 +634,8 @@ def create_app(repo_root: Path) -> FastAPI:
         return {"ok": True, "node_id": updated.id, "paper_sha": sha}
 
     @app.post("/api/metrics/smooth")
-    def set_metric_smooth(body: MetricSmoothBody) -> dict[str, Any]:
-        store = _store()
+    def set_metric_smooth(request: Request, body: MetricSmoothBody) -> dict[str, Any]:
+        store = _writable_store(request)
         cfg = store.load_config()
         updated_cfg = False
         new_metrics = []
@@ -647,19 +679,19 @@ def create_app(repo_root: Path) -> FastAPI:
 
     @app.get("/api/gpu")
     def get_gpu(force: bool = Query(default=False)) -> dict[str, Any]:
-        cfg = _store().load_config()
-        return _probe().poll(cfg.gpu_probe, force=force)
+        store = _store()
+        return _probe(store).poll(store.load_config().gpu_probe, force=force)
 
     @app.post("/api/gpu/rsync")
-    def trigger_rsync() -> dict[str, Any]:
-        cfg = _store().load_config()
-        return _probe().run_rsync(cfg.gpu_probe)
+    def trigger_rsync(request: Request) -> dict[str, Any]:
+        store = _writable_store(request)
+        return _probe(store).run_rsync(store.load_config().gpu_probe)
 
     @app.post("/api/gpu/test")
-    def test_gpu_probe(body: TestProbeBody) -> dict[str, Any]:
-        cfg = _store().load_config()
-        return _probe().test_probe(
-            cfg.gpu_probe,
+    def test_gpu_probe(request: Request, body: TestProbeBody) -> dict[str, Any]:
+        store = _writable_store(request)
+        return _probe(store).test_probe(
+            store.load_config().gpu_probe,
             command_override=body.command,
             timeout_override=body.timeout_seconds,
         )
@@ -757,8 +789,8 @@ def create_app(repo_root: Path) -> FastAPI:
         return load_curves_from_dir(store.root, node.metrics_source, eff_cfg)
 
     @app.post("/api/nodes/{node_id}/status")
-    def set_node_status(node_id: str, body: StatusUpdateBody) -> dict[str, Any]:
-        store = _store()
+    def set_node_status(request: Request, node_id: str, body: StatusUpdateBody) -> dict[str, Any]:
+        store = _writable_store(request)
         try:
             node = store.update_node(
                 node_id,
@@ -775,18 +807,20 @@ def create_app(repo_root: Path) -> FastAPI:
     @app.get("/api/sessions")
     def get_sessions(scope: str = Query(default="project")) -> dict[str, Any]:
         store = _store()
+        if metadata(store):
+            return {"scope": "project", "total_project": 0, "total_all": 0, "sessions": []}
         cfg = store.load_config()
         nodes = store.load_nodes()
         return discover_sessions(store.root, cfg, nodes, scope="all" if scope == "all" else "project")
 
     @app.post("/api/nodes/{node_id}/sessions")
-    def link_node_session(node_id: str, body: LinkSessionBody) -> dict[str, Any]:
-        store = _store()
+    def link_node_session(request: Request, node_id: str, body: LinkSessionBody) -> dict[str, Any]:
+        store = _writable_store(request)
         try:
             title = body.title.strip()
             source = body.source.strip()
             created_at = ""
-            if not title:
+            if not title and not metadata(store):
                 meta = lookup_session_by_id(body.session_id)
                 if meta:
                     title = meta.get("title") or ""
@@ -806,8 +840,8 @@ def create_app(repo_root: Path) -> FastAPI:
         return node.model_dump()
 
     @app.post("/api/nodes/{node_id}/sessions/remove")
-    def unlink_node_session(node_id: str, body: LinkSessionBody) -> dict[str, Any]:
-        store = _store()
+    def unlink_node_session(request: Request, node_id: str, body: LinkSessionBody) -> dict[str, Any]:
+        store = _writable_store(request)
         try:
             node = store.unlink_session(node_id, body.session_id)
         except (KeyError, ValueError) as exc:

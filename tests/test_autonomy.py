@@ -25,7 +25,6 @@ class AutonomyTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.store = LabTreeStore(self.root / "demo")
-        self.store.init(ProjectConfig(name="Preview"))
         self.bin = self.root / "bin"
         self.bin.mkdir()
         # The only providers visible to the subprocesses are fixtures.
@@ -37,6 +36,7 @@ class AutonomyTest(unittest.TestCase):
         reg = patch("labtree.autonomy.storage.REGISTRY_PATH", self.root / "operator" / "projects.json")
         reg.start()
         self.addCleanup(reg.stop)
+        self.store.init(ProjectConfig(name="Preview"))
         authorize(self.store, Access())
 
     def start(self, **options):

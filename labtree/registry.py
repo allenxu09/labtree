@@ -44,6 +44,9 @@ def register_project(repo_root: Path, name: str | None = None, subtitle: str = "
 
 
 def list_projects(current_root: Path | None = None) -> list[dict[str, Any]]:
+    from labtree.autonomy.storage import operator
+    from labtree.legacy import check_paths, managed, metadata
+
     items = _load_raw()
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
@@ -65,12 +68,18 @@ def list_projects(current_root: Path | None = None) -> list[dict[str, Any]]:
         seen.add(p_str)
         try:
             st = LabTreeStore(p)
+            if not managed(st):
+                continue
+            check_paths(st)
+            info = metadata(st)
             cfg = st.load_config()
             nodes = st.load_nodes()
             active = st.active_node()
             out.append(
                 {
                     "path": p_str,
+                    "project_id": operator(st).name,
+                    "legacy": info.model_dump() if info else None,
                     "name": cfg.name or p.name,
                     "subtitle": cfg.subtitle,
                     "node_count": len(nodes),

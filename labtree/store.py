@@ -111,7 +111,7 @@ def git_head_meta(repo_path: Path | str | None) -> dict[str, Any]:
 
 
 def git_diff_stat(repo_path: Path, base_sha: str | None, head_sha: str | None) -> str:
-    if not base_sha or not head_sha or base_sha == head_sha:
+    if not base_sha or not head_sha or base_sha == head_sha or (repo_path / LABTREE_DIR / "legacy.json").is_file():
         return ""
     try:
         out = subprocess.check_output(
@@ -139,8 +139,12 @@ class LabTreeStore:
         return self.config_path.exists()
 
     def init(self, config: ProjectConfig) -> None:
+        from labtree.legacy import check_new_root, mark_managed
+
         # Reserve a new project atomically. Opening one must never reset its configuration.
+        check_new_root(self)
         self.dir.mkdir(parents=True)
+        mark_managed(self)
         self.save_config(config)
         if not self.tree_path.exists():
             self.tree_path.write_text("", encoding="utf-8")
@@ -152,6 +156,9 @@ class LabTreeStore:
         return ProjectConfig.model_validate(raw)
 
     def save_config(self, config: ProjectConfig) -> None:
+        from labtree.legacy import ensure_writable
+
+        ensure_writable(self)
         self.dir.mkdir(parents=True, exist_ok=True)
         data = config.model_dump(exclude_none=True)
         self.config_path.write_text(
@@ -160,6 +167,9 @@ class LabTreeStore:
         )
 
     def append_event(self, event: TreeEvent) -> None:
+        from labtree.legacy import ensure_writable
+
+        ensure_writable(self)
         self.dir.mkdir(parents=True, exist_ok=True)
         with self.tree_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event.model_dump(exclude_none=True), ensure_ascii=False) + "\n")
