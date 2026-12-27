@@ -1,7 +1,8 @@
+import { SelectField } from '../ui/controls';
 import { runtimeTotals } from '../../autonomy/usage';
 import { taskActivity, taskInstruction, taskResult, rejectionReason } from '../../autonomy/activity';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRightLeft, ChevronDown, ChevronRight, Eye, History, MessageSquare, Search } from 'lucide-react';
+import { ArrowRightLeft, ChevronRight, Eye, History, MessageSquare, Search } from 'lucide-react';
 import { formatDuration, formatUnixTime, LIVE_TASK_STATES, TASK_STATE_META } from '../../autonomy/lineage';
 import type { ControlAction, MissionSnapshot, TaskContextResponse, TaskRow, TaskState } from '../../autonomy/types';
 import { cn } from '../../lib/utils';
@@ -169,13 +170,10 @@ export function TaskView(props: TaskViewProps) {
             className="min-w-0 flex-1 text-base outline-none focus-visible:outline-none sm:text-sm" />
         </label>
         <div className="relative">
-          <select aria-label="任务状态" value={status} onChange={(e) => setStatus(e.target.value)}
-            className="h-9 appearance-none rounded-control border border-line-strong bg-surface pr-8 pl-3 text-sm hover:bg-hover max-sm:h-11">
-            <option value="">全部状态</option>
-            {(Object.keys(TASK_STATE_META) as TaskState[]).map((value) =>
-              <option key={value} value={value}>{TASK_STATE_META[value].label}</option>)}
-          </select>
-          <ChevronDown aria-hidden className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-ink-2" />
+          <SelectField variant="field" label="任务状态" value={status} onChange={setStatus}
+            options={[{value:'',label:'全部状态'},...(Object.keys(TASK_STATE_META) as TaskState[]).map(value=>({
+              value,label:TASK_STATE_META[value].label
+            }))]}/>
         </div>
         <Button variant="outline" className="ml-auto max-sm:h-11" onClick={onOpenLogs}><History className="size-4" aria-hidden />活动记录</Button>
       </div>

@@ -1,15 +1,19 @@
 import { VersionForm } from './VersionForm';
-import { SectionTabs } from '../ui/controls';
+import { SectionTabs, SelectField } from '../ui/controls';
 import { NextRound } from './NextRound';
 import { scoreCoverage, runLabel, metricValue, firstMetric, taskResult } from '../../autonomy/activity';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  BookOpen,
+  ChartNoAxesColumn,
   Check,
   ChevronDown,
   ChevronRight,
   GitBranch,
   GitCompare,
+  Layers,
+  ListChecks,
   Play,
   Plus,
   RotateCcw,
@@ -462,13 +466,15 @@ export function PulseView({
   const mayResume = mission.state === 'paused' && !!onResume;
   const activate = canStart && !!onStart;
   const canRun = !client?.preview && !isDemo && mission.spec.mode !== 'manual' && ['completed','discussion','stopped'].includes(mission.state);
-  const compactTabs = [
-    ['results', '方案版本 · ' + routes.length],
-    ['scores', '评测'],
-    ['receipts', '回执'],
-    ['insights', '策略与偏好'],
-    ['memory', '记忆'],
+  const sections = [
+    { value: 'results', label: '方案版本', icon: Layers, count: routes.length },
+    { value: 'scores', label: '评测', icon: ChartNoAxesColumn },
+    { value: 'receipts', label: '回执', icon: ListChecks },
+    { value: 'insights', label: '策略与偏好', icon: Settings2 },
+    { value: 'memory', label: '记忆', icon: BookOpen },
   ] as const;
+  const routeOptions = missionNodes.map(n=>({value:n.id, label:n.title}));
+  const allRoutes = [{value:'', label:'全部路线'}, ...routeOptions];
   const hasMatrix = snapshot.events.some(e=>e.kind==='batch' && e.body.protocols?.length);
   const visibleGoals = missions.slice(0, 3);
   if (!visibleGoals.some(goal=>goal.id===mission.id)) visibleGoals.splice(2, 1, mission);
@@ -582,26 +588,13 @@ export function PulseView({
 
             <section className="flex min-w-0 flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line">
-                <label className="relative flex h-9 items-center gap-1.5 rounded-chip text-sm font-medium focus-within:ring-2 sm:hidden">
-                  {compactTabs.find(([key]) => key === overviewSubTab)?.[1]}
-                  <ChevronDown className="size-4" />
-                  <select
-                    aria-label="探索详情"
-                    value={overviewSubTab}
-                    className="absolute inset-0 w-full cursor-pointer opacity-0"
-                    onChange={(e) => setOverviewSubTab(e.target.value as typeof overviewSubTab)}
-                  >
-                    {compactTabs.map(([key, label]) => (
-                      <option key={key} value={key}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="mb-1.5 min-w-0 sm:hidden">
+                  <SelectField label="探索详情" value={overviewSubTab} onChange={setOverviewSubTab}
+                    className="lt-section-select" options={sections}/>
+                </div>
                 <SectionTabs className="hidden max-w-full sm:block" label="探索详情" panel="pulse-panel"
-                  value={overviewSubTab} onChange={setOverviewSubTab}
-                  options={compactTabs.map(([value,label])=>({value,label}))}/>
-                <div className="mb-1 flex items-center gap-2">
+                  value={overviewSubTab} onChange={setOverviewSubTab} options={sections}/>
+                <div className="mb-1 flex min-w-0 flex-wrap items-center gap-2 empty:hidden max-sm:mb-1.5 max-sm:[&>button]:h-8">
                 {!client?.preview&&overviewSubTab==='results'&&!mission.spec.ideas_only&&<Button size="sm" variant="outline" onClick={()=>setNewVersion(true)}>
                   <Plus size={14}/>新建方案版本
                 </Button>}
@@ -811,34 +804,10 @@ export function PulseView({
                 )}
                 {overviewSubTab === 'memory' && (
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="记忆类别"
-                      className={cn(control, 'w-auto')}
-                      value={memTrack}
-                      onChange={(e) => setMemTrack(e.target.value as typeof memTrack)}
-                    >
-                      <option value="all">全部记忆</option>
-                      {MEMORY_TRACKS.map((item) => (
-                        <option key={item.key} value={item.key}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                    {missionNodes.length > 0 && (
-                      <select
-                        className={cn(control, 'w-auto max-w-48')}
-                        value={memNode}
-                        aria-label="记忆范围"
-                        onChange={(e) => setMemNode(e.target.value)}
-                      >
-                        <option value="">全部路线</option>
-                        {missionNodes.map((n) => (
-                          <option key={n.id} value={n.id}>
-                            {n.title}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <SelectField variant="field" label="记忆类别" className="w-auto" value={memTrack} onChange={setMemTrack}
+                      options={[{value:'all',label:'全部记忆'}, ...MEMORY_TRACKS.map(item=>({value:item.key,label:item.label}))]}/>
+                    {missionNodes.length > 0 && <SelectField variant="field" label="记忆范围" className="w-auto max-w-48"
+                      value={memNode} onChange={setMemNode} options={allRoutes}/>}
                     <input
                       type="search"
                       value={memSearch}
@@ -1164,10 +1133,8 @@ export function PulseView({
       {selectedSummary && (
         <BriefDialog wide title={mission.spec.goal} close={() => setSelectedRouteId(null)}>
           <div className="mb-4 flex flex-wrap items-center gap-2">
-            <select aria-label="切换方案版本" value={selectedSummary.node.id} onChange={e=>inspect(e.target.value)}
-              className="h-8 min-w-0 max-w-full truncate rounded-md border border-line bg-surface px-2 text-sm font-medium">
-              {missionNodes.map(node=><option key={node.id} value={node.id}>{node.title}</option>)}
-            </select>
+            <SelectField label="切换方案版本" className="min-w-0 max-w-full font-medium"
+              value={selectedSummary.node.id} onChange={inspect} options={routeOptions}/>
             <StatusPill tone={selectedSummary.status.tone} className="mr-auto">
               {selectedSummary.status.label}
             </StatusPill>
@@ -1300,28 +1267,10 @@ export function PulseView({
       {reportOpen && (
         <BriefDialog title="变化报告" wide close={() => setReportOpen(false)}>
           <div className="mb-4 flex flex-wrap gap-2 border-b border-line pb-4">
-            <select
-              className={cn(control, 'flex-1 basis-44')}
-              aria-label="报告范围"
-              value={reportNodeFilter}
-              onChange={(e) => setReportNodeFilter(e.target.value)}
-            >
-              <option value="">全部路线</option>
-              {missionNodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.title}
-                </option>
-              ))}
-            </select>
-            <select
-              className={cn(control, 'w-auto')}
-              aria-label="报告时间"
-              value={reportSinceMode}
-              onChange={(e) => setReportSinceMode(e.target.value as typeof reportSinceMode)}
-            >
-              <option value="last_visit">自上次查看</option>
-              <option value="all">全部时间</option>
-            </select>
+            <SelectField label="报告范围" className="min-w-0 flex-1 basis-44" value={reportNodeFilter}
+              onChange={setReportNodeFilter} options={allRoutes}/>
+            <SelectField label="报告时间" value={reportSinceMode} onChange={setReportSinceMode}
+              options={[{value:'last_visit',label:'自上次查看'},{value:'all',label:'全部时间'}]}/>
             <Button
               variant="outline"
               disabled={reportLoading}

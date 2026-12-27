@@ -14,11 +14,34 @@
   transition: transform var(--motion-base) var(--ease-out-strong),width var(--motion-base) var(--ease-out-strong);
 }
 .lt-select {
-  display: inline-flex; justify-content: space-between; align-items: center; gap: 10px;
-  height: 32px; padding: 0 10px; background: var(--surface); color: var(--ink);
-  font-size: 13px; border: 1px solid var(--line-strong); border-radius: 6px; box-shadow: var(--shadow-btn);
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 32px; padding: 5px 10px; background: var(--surface); color: var(--ink);
+  font-size: 13px; line-height: 20px; border: 1px solid var(--line-strong); border-radius: 6px;
+  box-shadow: var(--shadow-btn);
 }
-.lt-select:hover,.lt-select[data-popup-open] { background: var(--hover); }
+.lt-select[disabled] { opacity: .5; cursor: not-allowed; }
+.lt-select-arrow { display: flex; margin-inline-start: auto; color: var(--ink-2); }
+.lt-select-count {
+  display: inline-grid; place-items: center; flex-shrink: 0; font-variant-numeric: tabular-nums;
+  min-width: 18px; padding-inline: 5px; border-radius: 5px; line-height: 18px;
+  background: var(--hover); color: var(--ink-2); font-size: 12px; font-weight: 500;
+}
+.lt-section-select { min-inline-size: 8.75rem; font-weight: 500; }
+.lt-field-select { min-height: 36px; }
+.lt-inline-select { padding-inline: 7px; border-color: transparent; background: transparent; box-shadow: none; }
+.lt-select.lt-inline-select[data-popup-open] { background: var(--hover); border-color: transparent; }
+.lt-date-select { padding-inline-start: 32px; }
+@media(max-width: 639px) {
+  .lt-field-select { min-height: 44px; }
+  .lt-date-select { padding-inline-start: 10px; }
+}
+@media (hover:hover) { .lt-select:not([disabled]):hover { background: var(--hover); } }
+.lt-select[data-popup-open] { border-color: var(--ink-3); }
+.lt-select[data-popup-open] .lt-select-arrow { transform: rotate(180deg); }
+.lt-select:focus-visible { outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .lt-select-arrow { transition: transform 140ms var(--ease-out-strong); }
+}
 .lt-popup,.lt-hint {
   transform-origin: var(--transform-origin);
   transition: opacity var(--motion-fast), transform var(--motion-base) var(--ease-out-strong);
@@ -30,6 +53,22 @@
   font-size: 13px; cursor: pointer; user-select: none;
 }
 .lt-option[data-highlighted] { background: var(--hover); outline: none; }
+.lt-popup.lt-select-popup {
+  min-inline-size: min(max(172px, var(--anchor-width)), var(--available-width));
+  max-inline-size: min(max(380px, var(--anchor-width)), var(--available-width));
+  padding: 5px; border-radius: 11px; overflow: hidden; transition-duration: 120ms;
+}
+.lt-select-list { max-height: min(340px, calc(var(--available-height) - 10px)); overflow-y: auto; overscroll-behavior: contain; }
+.lt-select-popup .lt-option {
+  padding: 7px 10px; gap: 9px; min-height: 34px; line-height: 20px; border-radius: 6px;
+}
+.lt-select-popup .lt-option[data-selected] { font-weight: 500; }
+.lt-select-popup .lt-option[data-highlighted] .lt-select-count { background: var(--surface); }
+.lt-select-popup .lt-option[data-disabled] { color: var(--ink-3); cursor: not-allowed; }
+.lt-select-popup .lt-option:focus-visible { outline: 2px solid var(--ink-2); outline-offset: -2px; }
+@media (pointer:coarse) {
+  .lt-select,.lt-select-popup .lt-option { min-height: 44px; }
+}
 .lt-hint { font-size: 12px; color: var(--surface); background: var(--ink); border-radius: 6px; max-width: 245px; padding: 5px 9px; }
 .lt-backdrop { position: fixed; inset: 0; z-index: 60; background: #0004; transition: opacity var(--motion-base); }
 .lt-layer {
@@ -69,7 +108,7 @@
   .lt-shell[data-compact=false]:not([data-research=true]) { --rail: 240px; }
 }
 @media(max-width:640px) {
-  .lt-option,.lt-select { min-height:40px; }
+  .lt-popup:not(.lt-select-popup) .lt-option { min-height:40px; }
   .lt-sheet:not(.lt-full) { inset:auto 0 0; width:100%; max-height:94dvh; border-radius:14px 14px 0 0; }
   .lt-sheet:not(.lt-full):is([data-starting-style],[data-ending-style]) { transform:translateY(100%); }
 }

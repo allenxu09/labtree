@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { VersionForm, type VersionSource } from './VersionForm';
 import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
 import { RunTimeline } from './RunTimeline';
@@ -409,9 +410,9 @@ export function CausalTreeView({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-page px-4 py-2.5 text-[13px] sm:px-6">
         <h1 className="mr-auto text-sm font-medium">{process ? '运行过程' : visibleNodes.length + ' 个方案版本'}</h1>
         {!process && writable && nodes.length>0 && <div className="flex items-center gap-2 max-lg:order-last max-lg:w-full">
-          {!isDemo&&<select className="h-8 min-w-0 rounded-md border border-line px-2" aria-label="范围" value={missionOnly?'mission':'project'} onChange={(e)=>setMissionOnly(e.target.value==='mission')}>
-            <option value="project">整个项目</option><option value="mission">当前目标</option>
-          </select>}
+          {!isDemo&&<SelectField label="范围" value={missionOnly?'mission':'project'}
+            onChange={v=>setMissionOnly(v==='mission')}
+            options={[{value:'project',label:'整个项目'},{value:'mission',label:'当前目标'}]}/>}
           <button
             type="button"
             onClick={() => setSinceLens((v) => !v)}
@@ -424,19 +425,11 @@ export function CausalTreeView({
           </button>
 
           {feedbackEvents.length>0 && <div className="flex min-w-0 items-center gap-1.5">
-            <select
-              aria-label="选择反馈指令以高亮下游影响链"
-              value={highlightedFeedbackId || ''}
-              onChange={(e) => onHighlightFeedback(e.target.value || null)}
-              className="h-8 min-w-0 max-w-[156px] rounded-md border border-line bg-surface px-2 text-[13px] text-ink cursor-pointer"
-            >
-              <option value="">按反馈筛选</option>
-              {feedbackEvents.map((fb) => (
-                <option key={fb.id} value={fb.id}>
-                  {fb.id} · {(fb.body.text || fb.body.winner || fb.body.kind).slice(0, 22)}
-                </option>
-              ))}
-            </select>
+            <SelectField label="选择反馈指令以高亮下游影响链" value={highlightedFeedbackId || ''}
+              onChange={v=>onHighlightFeedback(v || null)} className="max-w-[156px]"
+              options={[{value:'',label:'按反馈筛选'},...feedbackEvents.map(fb=>({
+                value:fb.id,label:fb.id+' · '+(fb.body.text || fb.body.winner || fb.body.kind)
+              }))]}/>
             {highlightedFeedbackId && (
               <button
                 type="button"
@@ -627,9 +620,9 @@ export function CausalTreeView({
                   <div className="flex flex-col gap-3 py-4">
                     {selectedSummary.artifacts.length>0 && <div className="flex items-center justify-between gap-2">
                       <span className="font-medium">产物</span>
-                      {selectedSummary.artifacts.length>1&&<select className="h-8 max-w-[75%] truncate rounded-md border border-line px-2 text-[13px]" value={activeInspectorArtifact?.id||''} aria-label="查看产物" onChange={e=>setSelectedArtifactId(e.target.value)}>
-                        {selectedSummary.artifacts.map(a=><option key={a.id} value={a.id}>{a.body.label||a.body.name}</option>)}
-                      </select>}
+                      {selectedSummary.artifacts.length>1&&<SelectField label="查看产物" className="max-w-[75%]"
+                        value={activeInspectorArtifact?.id||''} onChange={setSelectedArtifactId}
+                        options={selectedSummary.artifacts.map(a=>({value:a.id,label:a.body.label||a.body.name}))}/>}
                     </div>}
                     {activeInspectorArtifact&&<ArtifactViewer artifact={activeInspectorArtifact} client={client} isDemo={isDemo} frameless/>}
                   </div>

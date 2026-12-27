@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { useRef, useState, type FormEvent } from 'react';
 import { createIdempotencyKey } from '../../autonomy/client';
 import type { AutonomyCommand, AutonomyNode, IdeaBody, JournalEvent } from '../../autonomy/types';
@@ -62,13 +63,10 @@ export function VersionForm({ goal, nodes, source, onExecute, onClose, onCreated
             maxLength={32000} required placeholder="给这个做法起个名字"/>
         </Field>
         {!!nodes.length && <Field label="基于">
-          <select className={control} value={parent} onChange={e=>{
-            setParent(e.target.value);
-            if (other===e.target.value) {setOther('');setNote('')}
-          }}>
-            <option value="">独立方案</option>
-            {nodes.map(n=><option key={n.id} value={n.id}>{n.title} · {n.id}</option>)}
-          </select>
+          <SelectField variant="field" label="基于" value={parent} onChange={value=>{
+            setParent(value);
+            if(other===value){setOther('');setNote('')}
+          }} options={[{value:'',label:'独立方案'},...nodes.map(n=>({value:n.id,label:n.title+' · '+n.id}))]}/>
         </Field>}
         <Field label="想验证什么（可选）">
           <textarea className={control} name="bet" rows={2} defaultValue={source?.idea?.body.prediction ?? ''}/>
@@ -78,10 +76,8 @@ export function VersionForm({ goal, nodes, source, onExecute, onClose, onCreated
             <input className={control} value={id} onChange={e=>setId(e.target.value)} autoCapitalize="off" spellCheck={false}/>
           </Field>
           {nodes.some(n=>n.id!==parent) && <Field label="同时参考（可选）">
-            <select className={control} value={other} onChange={e=>{setOther(e.target.value);setNote('')}}>
-              <option value="">无</option>
-              {nodes.filter(n=>n.id!==parent).map(n=><option key={n.id} value={n.id}>{n.title} · {n.id}</option>)}
-            </select>
+            <SelectField variant="field" label="同时参考（可选）" value={other} onChange={value=>{setOther(value);setNote('')}}
+              options={[{value:'',label:'无'},...nodes.filter(n=>n.id!==parent).map(n=>({value:n.id,label:n.title+' · '+n.id}))]}/>
           </Field>}
           {other&&<Field label="借鉴的部分">
             <input className={control} value={note} onChange={e=>setNote(e.target.value)} placeholder="只记录来源，不自动合并代码"/>

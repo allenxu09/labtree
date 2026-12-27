@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { useRef, useState, type FormEvent } from 'react';
 import { artifactIndex } from '../../autonomy/artifacts';
 import { createIdempotencyKey } from '../../autonomy/client';
@@ -74,21 +75,21 @@ export function CheckpointForm({ snapshot, nodes, onExecute, onClose, onCreated 
               <input ref={nameInput} className={control} name="name" maxLength={32000} placeholder="例如，提示词基线" required/>
             </Field>
             <Field label="所属方案">
-              <select className={control} name="node" value={node} onChange={e => setNode(e.target.value)} required>
-                <option value="" disabled>选择当前目标中的方案</option>
-                {nodes.map(n => <option key={n.id} value={n.id}>{n.title} · {n.id}</option>)}
-              </select>
+              <SelectField variant="field" label="所属方案" name="node" value={node} onChange={setNode} required
+                options={[{value:'',label:'选择当前目标中的方案',disabled:true},
+                  ...nodes.map(n=>({value:n.id,label:n.title+' · '+n.id}))]}/>
             </Field>
             <Field label="版本标识">
               <input className={control} name="version" placeholder="例如，v2 或 step-500" maxLength={32000} required/>
             </Field>
             <Field label="关联成果版本（可选）">
-              <select key={node} name="artifact" className={control} disabled={!files.length} defaultValue="">
-                <option value="">{!node ? '先选择方案' : files.length ? '不关联文件' : '暂无可关联的文件'}</option>
-                {files.map(({ event, revision }) => <option key={event.id} value={event.id}>
-                  {event.body.reference && '仅引用 · '}{event.body.label || event.body.name} · 第 {revision} 版 · {event.body.sha256.slice(0, 8)}
-                </option>)}
-              </select>
+              <SelectField variant="field" label="关联成果版本（可选）" key={node} name="artifact"
+                disabled={!files.length} defaultValue="" options={[
+                  {value:'',label:!node?'先选择方案':files.length?'不关联文件':'暂无可关联的文件'},
+                  ...files.map(({event,revision})=>({value:event.id,
+                    label:(event.body.reference?'仅引用 · ':'')+(event.body.label||event.body.name)+' · 第 '+revision+' 版 · '+event.body.sha256.slice(0,8)
+                  })),
+                ]}/>
             </Field>
             <Field label="固定参数（可选，JSON 对象）">
               <textarea className={control + ' font-mono'} name="params" rows={2} spellCheck={false}

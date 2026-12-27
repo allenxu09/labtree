@@ -1,8 +1,9 @@
+import { SelectField } from '../ui/controls';
 import { fileLabel } from '../../autonomy/artifacts';
 import { taskInstruction } from '../../autonomy/activity';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  ArrowUp, AtSign, Check, ChevronDown, Ellipsis, History,
+  ArrowUp, AtSign, Check, Ellipsis, History,
   Maximize2, Minimize2, Pause, Pin, PinOff, Play, SlidersHorizontal, X,
 } from 'lucide-react';
 import { formatUnixTime, TASK_STATE_META } from '../../autonomy/lineage';
@@ -307,14 +308,9 @@ export function ExecutionBar({
           <form onSubmit={send} className="flex w-full min-w-0 items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 focus-within:border-ink sm:gap-1">
             {!message && !leadReason && <>
               <div className="relative shrink-0">
-                <select aria-label="Lead 意图" value={currentIntent} disabled={busy || !!leadReason}
-                  className="min-h-11 cursor-pointer appearance-none rounded-md pl-2 pr-6 text-sm hover:bg-hover disabled:text-ink-3 sm:min-h-8"
-                  onChange={(e) => setIntent(e.target.value as Intent)}>
-                  {Object.entries(intents).filter(([key]) => !followUp || key !== 'execute').map(([key, [label]]) => (
-                    <option key={key} value={key} disabled={key === 'execute' && blocked}>{label}</option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute top-1/2 right-1.5 size-3.5 -translate-y-1/2 text-ink-2" aria-hidden />
+                <SelectField label="Lead 意图" variant="inline" value={currentIntent} disabled={busy || !!leadReason}
+                  onChange={setIntent} options={(Object.keys(intents) as Intent[]).filter(key=>!followUp || key!=='execute')
+                    .map(value=>({value,label:intents[value][0],disabled:value==='execute'&&blocked}))}/>
               </div>
               <Button type="button" variant="ghost" size="icon" title="引用对象" aria-label="引用对象" aria-expanded={panel === 'refs'}
                 onClick={() => open('refs')} disabled={busy || !!leadReason} className={cn(buttonStyle, 'hidden sm:inline-flex')}>

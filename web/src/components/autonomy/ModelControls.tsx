@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { useEffect, useId, useState } from 'react';
 import type { AutonomyClient } from '../../autonomy/client';
 import type { Effort, Provider } from '../../autonomy/types';
@@ -40,12 +41,12 @@ export function ModelControls({ client, role, provider, model, effort, onModel, 
         onModel?.(next);
         if (effort && catalog[next]?.length && !catalog[next].includes(effort)) onEffort?.('');
       }} disabled={disabled} autoComplete="off" />
-    <select key={levels.join()} name="effort" aria-label={role + ' Effort'} className={control}
-      value={effort} onChange={e => onEffort?.(e.target.value as Effort)} disabled={disabled}>
-      <option value="">默认</option>
-      {effort && !levels.includes(effort) && <option value={effort}>{effort}（请核对）</option>}
-      {levels.map(level => <option key={level} value={level}>{level}</option>)}
-    </select>
+    <SelectField<Effort> key={levels.join()} name="effort" label={role + ' Effort'} variant="field"
+      value={effort} onChange={onEffort} disabled={disabled} options={[
+        {value:'',label:'默认'},
+        ...(effort && !levels.includes(effort) ? [{value:effort,label:effort+'（请核对）'}] : []),
+        ...levels.map(value=>({value,label:value})),
+      ]}/>
   </>;
 }
 
@@ -53,9 +54,6 @@ export function Harness({ role, options, value, placeholder, onChange }: {
   role: string; options: Provider[]; value?: Provider | null; placeholder: string;
   onChange: (provider?: Provider) => void;
 }) {
-  return <select className={control} aria-label={role + ' 工具'} value={value || ''}
-    onChange={e => onChange(e.target.value as Provider || undefined)}>
-    <option value="">{placeholder}</option>
-    {options.map(p => <option key={p} value={p}>{providerName[p]}</option>)}
-  </select>;
+  return <SelectField<Provider|''> variant="field" label={role+' 工具'} value={value||''} onChange={v=>onChange(v||undefined)}
+    options={[{value:'',label:placeholder},...options.map(p=>({value:p,label:providerName[p]}))]}/>;
 }

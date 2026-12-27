@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { taskInstruction } from '../../autonomy/activity';
 import type { AutonomyClient } from '../../autonomy/client';
 import { useState, type FormEvent } from 'react';
@@ -64,6 +65,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
   const [context, setContext] = useState<ContextMode>(kind === 'sample' ? 'fresh' : 'informed');
   const preferred = spec.subagent?.provider;
   const [selected, setSelected] = useState<Provider[]>(preferred ? [preferred] : providers);
+  const providerOptions = providers.map(p=>({value:p,label:providerName[p]}));
   const [tool, setTool] = useState(preferred || providers[0]);
   const [node, setNode] = useState(preset?.node ?? '');
   const [idea, setIdea] = useState(preset?.idea ?? '');
@@ -175,9 +177,8 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
       </div> :
         <div className="grid min-w-0 gap-5" key={kind}>
             {kind === 'handoff' && <Field label="交接来源">
-              <select className={control} name="task" defaultValue={preset?.task} required>
-                {handoffs.map((t) => <option key={t.id} value={t.id}>{t.id} · {t.summary || taskInstruction(t)}</option>)}
-              </select>
+              <SelectField variant="field" label="交接来源" name="task" defaultValue={preset?.task} required
+                options={handoffs.map(t=>({value:t.id,label:t.id+' · '+(t.summary||taskInstruction(t))}))}/>
             </Field>}
             <Field label={kind === 'sample' ? '探索问题' : kind === 'handoff' ? '交接要求' : '任务'}>
               <textarea className={control} name="instruction" rows={2} required
@@ -188,14 +189,12 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
               {kind === 'sample' ? <Field label="采样数量">
                 <input className={control} type="number" name="count" defaultValue={3} min={1} max={64} required />
               </Field> : <Field label="模型工具">
-                <select className={control} name="provider" value={tool} onChange={e => setTool(e.target.value as Provider)} required>
-                  {providers.map((p) => <option key={p} value={p}>{providerName[p]}</option>)}
-                </select>
+                <SelectField variant="field" label="模型工具" name="provider" value={tool} onChange={setTool} required
+                  options={providerOptions}/>
               </Field>}
               <Field label="上下文">
-                <select className={control} value={context} onChange={(e) => { setContext(e.target.value as ContextMode); setEdit(false); }}>
-                  {Object.entries(contexts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-                </select>
+                <SelectField variant="field" label="上下文" value={context} onChange={v=>{setContext(v);setEdit(false)}}
+                  options={(Object.keys(contexts) as ContextMode[]).map(value=>({value,label:contexts[value]}))}/>
               </Field>
             </div>}
             {kind === 'sample' && <>
@@ -205,45 +204,36 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
               </Field>
             </>}
             {kind === 'handoff' && <Field label="交给">
-              <select name="provider" value={handoffTool} onChange={e => setHandoffTool(e.target.value as Provider)} className={control} required>
-                {providers.map((p) => <option key={p} value={p}>{providerName[p]}</option>)}
-              </select>
+              <SelectField variant="field" label="交给" name="provider" value={handoffTool} onChange={setHandoffTool}
+                required options={providerOptions}/>
             </Field>}
             {kind === 'run' && <>
               <div className={columns}>
                 <Field label="执行环境">
-                  <select className={control} value={target} onChange={(e) => setTarget(e.target.value)}>
-                    {targets.map(([key, item]) => <option key={key} value={key}>{key}{item.remote ? ' · 远程' : ''}</option>)}
-                  </select>
+                  <SelectField variant="field" label="执行环境" value={target} onChange={setTarget}
+                    options={targets.map(([value,item])=>({value,label:value+(item.remote?' · 远程':'')}))}/>
                 </Field>
                 <Field label="实验命令">
-                  <select className={control} name="command" key={target} required>
-                    {machine!.commands.map((entry) => <option key={entry}>{entry}</option>)}
-                  </select>
+                  <SelectField variant="field" label="实验命令" name="command" key={target} required
+                    options={machine!.commands.map(value=>({value,label:value}))}/>
                 </Field>
               </div>
               <div className={columns}>
                 <Field label="现有基准">
-                  <select className={control} name="protocol" key={target}>
-                    <option value="">暂不评测</option>
-                    {protocols.map(({ id, body }) => <option key={id} value={id}>{String(body.name)}</option>)}
-                  </select>
+                  <SelectField variant="field" label="现有基准" name="protocol" key={target} defaultValue=""
+                    options={[{value:'',label:'暂不评测'},...protocols.map(({id,body})=>({value:id,label:String(body.name)}))]}/>
                 </Field>
                 <Field label="GPU 数量"><input type="number" className={control} name="gpus" key={target} min={0} max={maxGPU} defaultValue={0} required /></Field>
               </div>
             </>}
             {dispatch && <div className={columns}>
               <Field label="节点">
-                <select className={control} value={node} onChange={(e) => setNode(e.target.value)}>
-                  <option value="">项目级</option>
-                  {index.nodes.map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
-                </select>
+                <SelectField variant="field" label="节点" value={node} onChange={setNode}
+                  options={[{value:'',label:'项目级'},...index.nodes.map(n=>({value:n.id,label:n.title}))]}/>
               </Field>
               {kind !== 'sample' && (kind === 'run' || inherited) && <Field label="想法">
-                <select className={control} value={idea} onChange={(e) => setIdea(e.target.value)}>
-                  <option value="">不引用</option>
-                  {ideas.map(({ id, body }) => <option key={id} value={id}>{String(body.text)}</option>)}
-                </select>
+                <SelectField variant="field" label="想法" value={idea} onChange={setIdea}
+                  options={[{value:'',label:'不引用'},...ideas.map(({id,body})=>({value:id,label:String(body.text)}))]}/>
               </Field>}
             </div>}
             {kind === 'agent' && inherited && context !== 'review' && !spec.ideas_only && (

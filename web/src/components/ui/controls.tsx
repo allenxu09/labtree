@@ -1,8 +1,8 @@
-import type { ComponentProps, ReactNode } from 'react';
+import { useRef, type ComponentProps, type ReactNode } from 'react';
 import { Checkbox as Box } from '@base-ui/react/checkbox';
 import { Select } from '@base-ui/react/select';
 import { Tabs } from '@base-ui/react/tabs';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, type LucideIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 export function Input({ className, ...props }: ComponentProps<'input'>) {
@@ -20,24 +20,51 @@ export function Checkbox({ label, checked, onChange }: {
   </label>;
 }
 
-type Choice<T extends string> = { value: T; label: string };
+type Choice<T extends string> = {
+  value: T; label: string; icon?: LucideIcon; count?: number; disabled?: boolean;
+};
 type Choices<T extends string> = {
-  label: string; options: Choice<T>[]; value: T; onChange: (value: T) => void; className?: string;
+  label: string; options: readonly Choice<T>[]; value: T; onChange: (value: T) => void; className?: string;
 };
 
-export function SelectField<T extends string>({ label, options, value, onChange, className }: Choices<T>) {
-  return <Select.Root items={options} value={value} onValueChange={v => { if (v !== null) onChange(v); }}>
-    <Select.Trigger aria-label={label} className={cn('lt-select', className)}>
-      <Select.Value className="truncate"/><Select.Icon><ChevronDown size={14}/></Select.Icon>
+type SelectProps<T extends string> = Omit<Choices<T>, 'value' | 'onChange'> & {
+  value?: T; defaultValue?: T; onChange?: (value: T) => void; name?: string;
+  disabled?: boolean; required?: boolean; variant?: 'default' | 'field' | 'inline';
+};
+
+export function SelectField<T extends string>({
+  label, options, value, defaultValue, onChange, className, name, disabled, required, variant,
+}: SelectProps<T>) {
+  // A body-level portal would sit behind the browser's modal top layer.
+  const dialog = useRef<HTMLDialogElement|null>(null);
+  const emptyLabel = options.find(item => item.value === '')?.label;
+  const current = options.find(item => item.value === value);
+  return <Select.Root<T> name={name} disabled={disabled || !options.length} required={required} items={options} value={value}
+    defaultValue={value === undefined ? defaultValue ?? options.find(o=>!o.disabled)?.value : undefined}
+    onValueChange={v => { if (v !== null) onChange?.(v); }}>
+    <Select.Trigger ref={element => { dialog.current = element?.closest('dialog') ?? null; }}
+      aria-label={label} className={cn('lt-select min-w-0',variant==='field'&&'lt-field-select w-full',
+        variant==='inline'&&'lt-inline-select',className)}>
+      <Select.Value placeholder={emptyLabel ?? (options.length ? '请选择' : '暂无选项')}
+        className="min-w-0 truncate text-start"/>
+      {current?.count != null && <span className="lt-select-count">{current.count}</span>}
+      <Select.Icon className="lt-select-arrow"><ChevronDown size={14} strokeWidth={1.75}/></Select.Icon>
     </Select.Trigger>
-    <Select.Portal>
-      <Select.Positioner className="z-[80]" alignItemWithTrigger={false} sideOffset={5}>
-        <Select.Popup className="lt-popup min-w-[var(--anchor-width)]">
-          <Select.List>
-            {options.map(item => <Select.Item key={item.value} value={item.value} className="lt-option">
-              <Select.ItemText>{item.label}</Select.ItemText>
-              <Select.ItemIndicator className="ml-auto"><Check size={14}/></Select.ItemIndicator>
-            </Select.Item>)}
+    <Select.Portal container={dialog}>
+      <Select.Positioner className="z-[80]" align="start" alignItemWithTrigger={false}
+        positionMethod="fixed" sideOffset={5} collisionPadding={8}>
+        <Select.Popup className="lt-popup lt-select-popup">
+          <Select.List className="lt-select-list">
+            {options.map(({ value, label, icon: Icon, count, disabled }) =>
+              <Select.Item key={value} value={value} disabled={disabled} className="lt-option">
+                {Icon && <Icon aria-hidden size={15} strokeWidth={1.65} className="shrink-0 text-ink-2"/>}
+                <Select.ItemText className="min-w-0 [overflow-wrap:anywhere]">{label}</Select.ItemText>
+                {count != null && <span className="lt-select-count">{count}</span>}
+                <span className="ms-auto w-3.5 shrink-0">
+                  <Select.ItemIndicator><Check aria-hidden size={14} strokeWidth={2}/></Select.ItemIndicator>
+                </span>
+              </Select.Item>
+            )}
           </Select.List>
         </Select.Popup>
       </Select.Positioner>
@@ -48,7 +75,7 @@ export function SelectField<T extends string>({ label, options, value, onChange,
 export function SectionTabs<T extends string>({ label, options, value, onChange, className, panel }: Choices<T> & { panel?: string }) {
   return <Tabs.Root value={value} onValueChange={v=>onChange(v as T)} className={cn('min-w-0',className)}>
     <Tabs.List aria-label={label} className="lt-tabs">
-      {options.map(item=><Tabs.Tab key={item.value} value={item.value} id={panel && panel + '-' + item.value} aria-controls={panel}>{item.label}</Tabs.Tab>)}
+      {options.map(item=><Tabs.Tab key={item.value} value={item.value} id={panel && panel + '-' + item.value} aria-controls={panel}>{item.label}{item.count != null && ' · '+item.count}</Tabs.Tab>)}
       <Tabs.Indicator className="lt-tab-line"/>
     </Tabs.List>
   </Tabs.Root>;

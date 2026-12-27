@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, Download, Plus, X } from 'lucide-react';
 import { Button } from '../ui/button';
@@ -58,7 +59,8 @@ function AccessSetup({path,config}:{path:string; config:ProjectsResponse['onboar
             const update=(patch:Partial<Entry>)=>setSteps(steps.map((s,j)=>j===i?{...s,...patch}:s));
             return <div className="grid gap-2" key={i}>
               <div className="flex items-center gap-2">
-                <select className="lt-input max-w-28" aria-label="命令用途" value={row.type} onChange={e=>update({type:e.target.value as Entry['type']})}><option value="commands">计算</option><option value="evaluators">评测</option></select>
+                <SelectField label="命令用途" variant="field" className="max-w-28" value={row.type}
+                  onChange={type=>update({type})} options={[{value:'commands',label:'计算'},{value:'evaluators',label:'评测'}]}/>
                 <input className="lt-input" placeholder="命令名" aria-label="命令名" value={row.name} onChange={e=>update({name:e.target.value})}/>
                 <Button type="button" variant="ghost" size="icon" aria-label="移除命令" onClick={()=>setSteps(steps.filter((_,j)=>j!==i))}><X size={15}/></Button>
               </div>

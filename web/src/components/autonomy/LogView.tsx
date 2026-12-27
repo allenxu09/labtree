@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { metricName, metricValue, rejectionReason, taskActivity, taskInstruction, taskResult } from '../../autonomy/activity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Clock, Copy, Download, Filter, Pause, Play, Search, X } from 'lucide-react';
@@ -257,11 +258,9 @@ function SelectFilter({label, value, options, change, date, full}: {
   return (
     <div className="relative min-w-0 max-sm:flex-1">
       {date && <Clock aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 hidden size-3.5 -translate-y-1/2 sm:block" />}
-      <select aria-label={label} value={value} onChange={(e) => change(e.target.value)}
-        className={cn('h-9 w-full max-w-40 appearance-none truncate rounded-md border border-line-strong bg-surface pl-2.5 pr-7 text-copy-13 text-ink hover:bg-hover max-sm:h-11',date && 'sm:pl-8', full && 'max-w-none')}>
-        {options.map(([key,text]) => <option key={key} value={key}>{text}</option>)}
-      </select>
-      <ChevronDown className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-2" />
+      <SelectField label={label} value={value} onChange={change} variant="field"
+        className={cn(!full && 'max-w-40',date && 'lt-date-select')}
+        options={options.map(([value,label])=>({value,label}))}/>
     </div>
   );
 }

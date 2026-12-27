@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { fileLabel } from '../../autonomy/artifacts';
 import { metricName, metricValue } from '../../autonomy/activity';
 import { useEffect, useMemo, useState } from 'react';
@@ -365,16 +366,12 @@ export function CompareStudio({
       <div className="flex min-w-0 flex-col overflow-hidden rounded-md border border-line bg-surface">
         <div className="grid min-h-11 min-w-0 grid-cols-1 items-center gap-0.5 px-3 py-1">
           {blind ? <h2 className="font-medium">{label}</h2> : <>
-            <select aria-label={slotNum===1?'左侧方案版本':'右侧方案版本'}
-              className="min-w-0 truncate rounded-md bg-surface py-1.5 pr-2 text-sm font-medium"
-              value={current?.id||''} onChange={e=>choose(resolveCandidateId(e.target.value,0,other??undefined))}>
-              {versions.map(v=><option key={v.id} value={v.id} disabled={v.items.every(c=>c.id===other?.id)}>{v.title}</option>)}
-            </select>
-            {current && current.items.length>1 && <select aria-label={slotNum===1?'左侧成果':'右侧成果'}
-              className="min-w-0 truncate rounded-md bg-surface pb-1.5 pr-2 text-copy-13 text-ink-2"
-              value={cand?.id} onChange={e=>choose(e.target.value)}>
-              {current.items.map(c=><option key={c.id} value={c.id} disabled={c.id===other?.id}>{c.title}</option>)}
-            </select>}
+            <SelectField label={slotNum===1?'左侧方案版本':'右侧方案版本'} variant="inline" className="font-medium"
+              value={current?.id||''} onChange={v=>choose(resolveCandidateId(v,0,other??undefined))}
+              options={versions.map(v=>({value:v.id,label:v.title,disabled:v.items.every(c=>c.id===other?.id)}))}/>
+            {current && current.items.length>1 && <SelectField label={slotNum===1?'左侧成果':'右侧成果'} variant="inline"
+              value={cand?.id||''} onChange={choose}
+              options={current.items.map(c=>({value:c.id,label:c.title,disabled:c.id===other?.id}))}/>}
           </>}
         </div>
         {!cand ? (
@@ -598,16 +595,9 @@ export function CompareStudio({
                 插入引用
               </Button>
               {channel !== 'change' ? (
-                <select
-                  aria-label="适用范围"
-                  value={directiveScope}
-                  onChange={(e) => setDirectiveScope(e.target.value as 'once' | 'branch' | 'project')}
-                  className="h-8 rounded-md border border-line bg-surface px-2 text-[13px]"
-                >
-                  <option value="once">仅此一次</option>
-                  <option value="branch">作用于分支</option>
-                  <option value="project">项目级偏好</option>
-                </select>
+                <SelectField label="适用范围" value={directiveScope} onChange={setDirectiveScope}
+                  options={[{value:'once',label:'仅此一次'},{value:'branch',label:'作用于分支'},
+                    {value:'project',label:'项目级偏好'}]}/>
               ) : (
                 <label className="inline-flex items-center gap-1.5 text-[13px] text-ink-2">
                   <SlidersHorizontal className="size-3" />

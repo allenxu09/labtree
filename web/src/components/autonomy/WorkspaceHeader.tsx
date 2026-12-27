@@ -1,3 +1,4 @@
+import { SelectField } from '../ui/controls';
 import { motion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
@@ -150,10 +151,8 @@ export function WorkspaceHeader(p:Props) {
       {search}
       {!compact && !filters && p.view!=='pulse' && a.index.missions.length > 1 && <label className="mt-2 flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-copy-13 text-ink-2">
         目标
-        <select aria-label="当前目标" value={a.activeMissionId || ''} className="min-w-0 flex-1 truncate text-ink"
-          onChange={e=>p.onGoal(e.target.value)}>
-          {a.index.missions.map(m=><option key={m.id} value={m.id}>{m.spec.goal}</option>)}
-        </select>
+        <SelectField label="当前目标" value={a.activeMissionId || ''} className="flex-1" variant="inline"
+          onChange={p.onGoal} options={a.index.missions.map(m=>({value:m.id,label:m.spec.goal}))}/>
       </label>}
       {filters?<div className="mt-2 flex min-h-0 flex-1 flex-col">
         <button onClick={p.onBack} className="lt-nav relative justify-center" aria-label="返回工作区"><ChevronLeft className="absolute left-2" size={16}/>日志</button>
