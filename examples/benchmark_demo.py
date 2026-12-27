@@ -134,9 +134,13 @@ print(
 )
 if args.serve:
     import uvicorn
+    from benchmark_preview import benchmark_routes
 
     from labtree.server import create_app
 
     uvicorn.run(
-        create_app(store.root), host="127.0.0.1", port=args.serve, log_level="warning"
+        create_app(store.root, benchmark=benchmark_routes(store, command, mid)),
+        host="127.0.0.1",
+        port=args.serve,
+        log_level="warning",
     )

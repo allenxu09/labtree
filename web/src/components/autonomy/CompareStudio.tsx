@@ -73,7 +73,7 @@ export function CompareStudio({
   onHighlightFeedbackInTree,
   onJumpToNode,
 }: CompareStudioProps) {
-  const writable = !!snapshot && snapshot.mission.state !== 'draft';
+  const writable = !client?.preview && !!snapshot && snapshot.mission.state !== 'draft';
   const candidates = useMemo<CompareCandidate[]>(() => {
     const out: CompareCandidate[] = [];
     const scoresByRun = new Map<string, JournalEvent<ScoreBody>>();

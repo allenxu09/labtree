@@ -17,6 +17,7 @@ interface Props {
   snapshot: MissionSnapshot;
   nodes: AutonomyNode[];
   isDemo: boolean;
+  preview: boolean;
   workerRunning: boolean;
   initialRun: string | null;
   onSelectRun: (id: string | null) => void;
@@ -78,7 +79,7 @@ export function RunsView(props: Props) {
     if (!versions.has(id)) versions.set(id, versionName(run));
     states.add(run.task.state);
   }
-  const canDispatch = mission.state === 'active' && mission.spec.mode !== 'manual' && !mission.spec.ideas_only;
+  const canDispatch = !props.preview && mission.state === 'active' && mission.spec.mode !== 'manual' && !mission.spec.ideas_only;
   const offline = !isDemo && !workerRunning && states.has('queued');
 
   return <section aria-label="实验" className="@container mx-auto max-w-[1440px] px-4 pt-5 pb-8 text-copy-13 tabular-nums sm:px-6">

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -145,7 +145,7 @@ def _dir_latest_mtime(path_str: str | None) -> dict[str, Any]:
     return {"exists": True, "path": str(p), "updated_at": updated, "latest_file": latest_name}
 
 
-def create_app(repo_root: Path) -> FastAPI:
+def create_app(repo_root: Path, *, benchmark: APIRouter | None = None) -> FastAPI:
     init_store = LabTreeStore(repo_root)
     if init_store.dir.is_dir():
         init_store = open_project(repo_root)
@@ -239,6 +239,8 @@ def create_app(repo_root: Path) -> FastAPI:
 
     app = FastAPI(title="labtree", version="0.2.0")
     app.include_router(autonomy_router(_store))
+    if benchmark is not None:
+        app.include_router(benchmark)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -405,6 +407,7 @@ def create_app(repo_root: Path) -> FastAPI:
             "config": cfg.model_dump(),
             "repo_root": str(store.root),
             "project_id": operator(store).name,
+            **({"benchmark_preview": True} if benchmark and store.root == init_store.root else {}),
             "legacy": info,
             "code": code_meta,
             "paper": {**paper_meta, "sync": paper_sync, "sync_note": paper_sync_note},
@@ -861,7 +864,7 @@ def create_app(repo_root: Path) -> FastAPI:
             candidate = STATIC_DIR / full_path
             if full_path and candidate.is_file() and STATIC_DIR in candidate.resolve().parents:
                 return FileResponse(str(candidate))
-            return FileResponse(str(index))
+            return FileResponse(str(index), headers={"Cache-Control": "no-cache"})
         return HTMLResponse(
             "<h1>labtree UI not built yet</h1><p>Run <code>cd web && pnpm build</code> inside labtree repo.</p>",
             status_code=503,

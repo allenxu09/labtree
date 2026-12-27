@@ -32,7 +32,7 @@ export interface AutonomyClientConfig {
 
 function buildHeaders(token: string, extra?: Record<string, string>): HeadersInit {
   return {
-    Authorization: token.startsWith('Session ') ? token : `Bearer ${token}`,
+    ...(token && { Authorization: token.startsWith('Session ') ? token : 'Bearer ' + token }),
     ...extra,
   };
 }
@@ -78,6 +78,8 @@ export class AutonomyClient {
     this.baseUrl = (config.baseUrl || '/api/autonomy').replace(/\/+$/, '');
     this.token = config.token.trim();
   }
+
+  get preview() { return !this.token; }
 
   private catalogs = new Map<Provider, Promise<Record<string, string[]>>>();
 

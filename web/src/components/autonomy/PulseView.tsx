@@ -422,7 +422,7 @@ export function PulseView({
   const routes = Array.from(nodeSummaries.values());
   const decisions = pendingEvents.filter((event) => event.kind === 'decision') as JournalEvent<DecisionBody>[];
   const otherDecisions = project?.decisions.filter((event) => event.mission !== activeMissionId) ?? [];
-  const canSchedule = mission.state === 'active' && mission.spec.mode !== 'manual';
+  const canSchedule = !client?.preview && mission.state === 'active' && mission.spec.mode !== 'manual';
   const queued = snapshot.tasks.filter(t=>t.state==='queued').length;
   const finishedRuns=snapshot.tasks.filter(t=>t.kind==='run' && t.state==='done' && t.created>=(mission.round_started??mission.created)).length;
   const canStart = mission.state === 'draft' || (canSchedule && !isDemo && workerRunning === false &&
@@ -461,7 +461,7 @@ export function PulseView({
   const tone = unknown ? 'orange' : canStart ? 'neutral' : missionMeta.tone;
   const mayResume = mission.state === 'paused' && !!onResume;
   const activate = canStart && !!onStart;
-  const canRun = !isDemo && mission.spec.mode !== 'manual' && ['completed','discussion','stopped'].includes(mission.state);
+  const canRun = !client?.preview && !isDemo && mission.spec.mode !== 'manual' && ['completed','discussion','stopped'].includes(mission.state);
   const compactTabs = [
     ['results', '方案版本 · ' + routes.length],
     ['scores', '评测'],
@@ -482,7 +482,7 @@ export function PulseView({
               {project?.name || '项目简报'}
             </h1>
             <div className="flex items-center gap-2">
-              <Button
+              {!client?.preview&&<Button
                 type="button"
                 variant="outline"
                 size="sm"
@@ -490,7 +490,7 @@ export function PulseView({
               >
                 <Settings2 className="size-4" />
                 目标设置
-              </Button>
+              </Button>}
               {canRun && <Button size="sm" aria-expanded={roundOpen} onClick={()=>setRoundOpen(!roundOpen)}>
                 <Play size={14}/>{mission.state==='discussion'?'启动运行':'继续运行'}
               </Button>}
@@ -517,9 +517,9 @@ export function PulseView({
                 {goal.spec.goal}
               </button>)}
             </nav>
-            <Button variant="ghost" size="icon" title="新建目标" aria-label="新建目标" onClick={onOpenNewMission}>
+            {!client?.preview&&<Button variant="ghost" size="icon" title="新建目标" aria-label="新建目标" onClick={onOpenNewMission}>
               <Plus size={15}/>
-            </Button>
+            </Button>}
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-3">
             <StatusPill tone={tone} className="text-copy-13">
@@ -602,7 +602,7 @@ export function PulseView({
                   value={overviewSubTab} onChange={setOverviewSubTab}
                   options={compactTabs.map(([value,label])=>({value,label}))}/>
                 <div className="mb-1 flex items-center gap-2">
-                {overviewSubTab==='results'&&!mission.spec.ideas_only&&<Button size="sm" variant="outline" onClick={()=>setNewVersion(true)}>
+                {!client?.preview&&overviewSubTab==='results'&&!mission.spec.ideas_only&&<Button size="sm" variant="outline" onClick={()=>setNewVersion(true)}>
                   <Plus size={14}/>新建方案版本
                 </Button>}
                 {hasMatrix ? <Button size="sm" variant="outline" onClick={onEvaluations}>评测矩阵 <ArrowUpRight size={14}/></Button> : quickComparePair && (

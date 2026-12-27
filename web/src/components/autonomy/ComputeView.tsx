@@ -14,6 +14,7 @@ interface Props {
   snapshot: MissionSnapshot;
   index: AutonomyIndexResponse;
   isDemo: boolean;
+  preview: boolean;
   onTask: (id: string) => void;
   onControl: (action: ControlAction, scope?: { node?: string | null; task?: string | null }) => void;
   onDispatch: () => void;
@@ -24,14 +25,14 @@ type Overview = ReturnType<typeof computeOverview>;
 const hours = (n: number | null) => n == null ? '未知' : n > 0 && n < 0.01 ? '<0.01' : n.toFixed(2);
 const usd = (n: number | null) => n == null ? '未知' : n > 0 && n < 0.01 ? '<$0.01' : '$' + n.toFixed(2);
 
-export function ComputeView({ snapshot, index, isDemo, onTask, onControl, onDispatch, onStart }: Props) {
+export function ComputeView({ snapshot, index, isDemo, preview, onTask, onControl, onDispatch, onStart }: Props) {
   const { mission } = snapshot;
   const { state, spec } = mission;
   const limits = spec.limits;
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
-  const controllable = !['draft', 'discussion', 'completed', 'stopped'].includes(state);
+  const controllable = !preview && !['draft', 'discussion', 'completed', 'stopped'].includes(state);
   useEffect(() => {
     if (isDemo || !controllable) return;
     setNow(Date.now() / 1000);
@@ -39,7 +40,7 @@ export function ComputeView({ snapshot, index, isDemo, onTask, onControl, onDisp
     return () => window.clearInterval(timer);
   }, [isDemo, controllable, mission.id]);
   const data = useMemo(() => computeOverview(snapshot, index, now), [snapshot, index, now]);
-  const scheduling = spec.mode !== 'manual' && (state === 'active' || state === 'waiting');
+  const scheduling = !preview && spec.mode !== 'manual' && (state === 'active' || state === 'waiting');
   const offline = !isDemo && scheduling && index.worker?.running === false;
   const canDispatch = scheduling && state === 'active' && !spec.ideas_only && data.machines.some(m => m.target.commands.length);
   const expired = !isDemo && data.deadline != null && now >= data.deadline;

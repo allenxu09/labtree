@@ -314,6 +314,7 @@ export interface AutonomyNode {
 }
 
 export interface AutonomyIndexResponse {
+  preview_plan?: {mission: string; cells: BatchCell[]};
   worker?: { running: boolean; pid: number | null };
   targets?: Record<string, { commands: string[]; evaluators: string[]; devices: string[]; remote: boolean; host?: string; reserved?: string[]; hourly_rate?: number | null }>;
   project?: {name: string; path: string; ideas: JournalEvent[]; artifacts: JournalEvent[]; decisions: JournalEvent[]; scores: JournalEvent[]};

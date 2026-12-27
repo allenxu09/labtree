@@ -80,7 +80,7 @@ export function WorkspaceHeader(p:Props) {
     return ()=>window.removeEventListener('keydown',close);
   },[drawer,menu]);
   const example=a.mode==='demo';
-  const research=p.hasResearch&&!example;
+  const research=p.hasResearch&&!example&&!a.preview;
   const badge=a.index.project?.decisions.length??a.snapshot?.events.filter(e=>e.kind==='decision'&&a.snapshot?.pending.includes(e.id)).length??0;
   const live=a.snapshot?.tasks.filter(t=>LIVE_TASK_STATES.has(t.state)).length??0;
   const active=a.sseStatus==='connected'&&!a.connectionError;
@@ -223,7 +223,9 @@ export function WorkspaceHeader(p:Props) {
       {!p.welcome&&!p.researchPanel&&<span className="pointer-events-none whitespace-nowrap font-medium tracking-tight max-md:text-[13px] md:absolute md:left-1/2 md:-translate-x-1/2">{pages[p.view][0]}</span>}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {p.tools}
-        {!p.readOnly&&<div className={cn("relative",example&&"md:hidden")}>
+        {a.preview&&<><span className="shrink-0 text-copy-12 text-ink-2">只读预览</span>
+          <button type="button" className="lt-top-button" onClick={p.onConnect}>连接项目</button></>}
+        {!a.preview&&!p.readOnly&&<div className={cn("relative",example&&"md:hidden")}>
           <button aria-label="自主引擎" aria-expanded={menu==='engine'} onClick={e=>open('engine',e.currentTarget)}
             className="lt-top-button text-[13px] text-ink-2" title={engine}>
             <span className={cn('size-2 rounded-full',example?'bg-orange':active?'bg-green':a.connectionError?'bg-red':'bg-ink-3')}/>
@@ -242,7 +244,7 @@ export function WorkspaceHeader(p:Props) {
           </div>}
         </div>}
         {p.welcome&&!p.readOnly&&research&&<button className="lt-top-button" onClick={p.onSettings} aria-label="设置"><Settings size={16}/>设置</button>}
-        {!p.welcome&&!p.readOnly&&<div className="relative">
+        {!p.welcome&&!p.readOnly&&!a.preview&&<div className="relative">
           <button className="lt-top-button" aria-expanded={menu==='create'} aria-label="新建" onClick={e=>open('create',e.currentTarget)}><Plus size={17}/><span className="hidden sm:inline">新建</span></button>
           {menu==='create'&&<div ref={popup} className="lt-menu right-0 w-52">
             <button className="lt-menu-item" onClick={()=>choose(p.onExplore)}><GitBranch size={16}/>新建目标</button>

@@ -277,3 +277,42 @@ assert pathlib.Path(os.environ['LABTREE_RESUME_FROM']).read_text() == 'step 1'
                 primary="a",
                 targets={"a": shared, "b": Target(host="gpu", devices=["1"])},
             )
+
+    def test_explicit_demo_projection_is_frozen_and_separate_from_operator_access(self):
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from examples.benchmark_preview import benchmark_routes
+        from labtree.server import create_app
+
+        with patch("labtree.server.register_project"):
+            private = TestClient(create_app(self.store.root))
+            group = Batch.model_validate(self.args)
+            preview = benchmark_routes(self.store, group, self.mid)
+            demo = TestClient(create_app(self.store.root, benchmark=preview))
+        state = demo.get("/api/state").json()
+        self.assertTrue(state["benchmark_preview"])
+        path = "/api/benchmark/" + state["project_id"]
+        self.assertNotIn("benchmark_preview", private.get("/api/state").json())
+        self.assertEqual(private.get(path).status_code, 404)
+        self.assertEqual(demo.get("/api/autonomy").status_code, 403)
+        self.assertEqual(
+            demo.get("/api/autonomy/missions/" + self.mid).status_code, 403
+        )
+        self.send("message", text="private update")
+        self.assertNotIn(
+            "private update", demo.get(path + "/missions/" + self.mid).text
+        )
+        self.assertEqual(len(demo.get(path).json()["preview_plan"]["cells"]), 2)
+        self.assertEqual(demo.get(path + "/artifacts/unknown").status_code, 404)
+        self.assertNotIn(
+            "private update", demo.get(path + "/missions/" + self.mid + "/report").text
+        )
+        self.assertEqual(
+            demo.post(
+                path + "/missions/" + self.mid + "/actions",
+                json={"op": "message", "text": "test"},
+            ).status_code,
+            405,
+        )

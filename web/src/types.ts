@@ -143,6 +143,7 @@ export interface LegacySnapshot {
 }
 
 export interface LabTreeState {
+  benchmark_preview?: boolean;
   project_id?: string;
   legacy?: LegacySnapshot | null;
   config: ProjectConfig;

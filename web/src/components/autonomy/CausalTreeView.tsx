@@ -387,8 +387,8 @@ export function CausalTreeView({
     }
   };
 
-  const canFork = !!snapshot && snapshot.mission.state!=='draft' && !snapshot.mission.spec.ideas_only;
-  const writable = !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
+  const canFork = !client?.preview && !!snapshot && snapshot.mission.state!=='draft' && !snapshot.mission.spec.ideas_only;
+  const writable = !client?.preview && !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
   const mechanisms = snapshot?.mechanisms || {};
   const totalIdeas = snapshot?.ideas.length || 0;
   const mechCount = Object.keys(mechanisms).length;
@@ -607,7 +607,7 @@ export function CausalTreeView({
                         <GitBranch className="size-3"/>新建方案版本
                       </Button>}
                       {writable&&<Button size="sm" variant="outline" onClick={()=>onOrchestrate({kind:'run',node:selectedSummary.node.id})}>实验</Button>}
-                      <Button size="sm" variant="outline" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>以此新建目标</Button>
+                      {!client?.preview&&<Button size="sm" variant="outline" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>以此新建目标</Button>}
                       {visibleNodes.length >= 2 && (
                         <Button
                           size="sm"

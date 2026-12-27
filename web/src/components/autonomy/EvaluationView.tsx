@@ -64,17 +64,18 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
   const nodeLabels=new Map(nodes.map(n=>[n.id,n.title]));
   const groups=data.groups.filter(g=>g.body.protocols?.length);
   const last=groups[0]?.body;
-  const canPlan=!!client&&!isDemo;
+  const frozen = index.preview_plan?.mission===snapshot.mission.id ? index.preview_plan.cells : null;
+  const canPlan=!!client&&!client.preview&&!isDemo;
   const defaults:BatchCommand={
     op:'batch',name:'批量评测',target:last?.target??Object.keys(index.targets??{})[0]??'local',
     ...(data.inputs.length?{checkpoints:data.inputs.map(e=>e.id)}:{nodes:nodes.map(n=>n.id)}),
     protocols:data.current.map(e=>e.id), seeds:last?.seeds??[42], gpus:last?.gpus??0,
   };
   const group=groups.find(g=>g.id===groupId);
-  const auto=canPlan && !!data.current.length && (data.inputs.length || nodes.length);
+  const auto=(canPlan||!!frozen) && !!data.current.length && (data.inputs.length || nodes.length);
   const command=auto && groupId==='current'?defaults:null;
   const historical=useMemo(()=>group?groupCells(snapshot,group):null,[snapshot,group]);
-  const {plan,error,refresh}=usePlan(client,snapshot,page==='matrix'?command:null);
+  const {plan,error,refresh}=usePlan(client,snapshot,page==='matrix'&&!frozen?command:null);
   const preselected=plan?.cells.filter(c=>c.eligible).map(c=>c.key)??[];
   const offline=canPlan&&!index.worker?.running&&snapshot.mission.state==='active'&&snapshot.tasks.some(t=>t.state==='queued');
   const labels={checkpoint:'输入版本',protocol:'基准'};
@@ -92,7 +93,7 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
     ...groups.map(g=>({value:g.id,label:g.body.name+' · '+formatUnixTime(g.created)})),
     {value:'scores',label:'逐次评分'},
   ];
-  const loading=!!command && !plan && !error;
+  const loading=!!command && !plan && !error && !frozen;
   const superseded=new Set(data.protocols.map(p=>p.body.supersedes));
   const isMatrix=page==='matrix';
   const canEdit=canPlan && snapshot.mission.state!=='draft';
@@ -102,7 +103,7 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
       value={command||group?groupId:'scores'} onChange={setGroupId}/>:<span className="text-ink-2">逐次评分</span>}
     {command&&<span className="max-w-44 truncate text-ink-2" title={command.seeds.join(', ')}>
       {command.target} · {command.seeds.length} 个种子</span>}
-    {command&&<Button size="icon" variant="ghost" onClick={refresh} aria-label="刷新计划"><RefreshCw size={14}/></Button>}
+    {!frozen&&command&&<Button size="icon" variant="ghost" onClick={refresh} aria-label="刷新计划"><RefreshCw size={14}/></Button>}
     {command&&!!preselected.length&&<Button variant="outline" onClick={()=>fill(preselected)}><Play size={13}/>补齐 {preselected.length} 项</Button>}
     {group&&canEdit&&<Button size="sm" variant="outline" onClick={()=>setInitial(recipe(group))}><History size={14}/>复用计划</Button>}
   </>;
@@ -110,7 +111,7 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
     <div className="flex min-w-0 flex-wrap items-center gap-3">
       <h1 className="text-heading-18">评测</h1>
       <span title={snapshot.mission.spec.goal} className="min-w-0 flex-1 truncate text-copy-13 text-ink-2">{snapshot.mission.spec.goal}</span>
-      {isDemo?<Badge>示例数据</Badge>:page==='inputs'||page==='protocols'?
+      {isDemo?<Badge>示例数据</Badge>:client?.preview?null:page==='inputs'||page==='protocols'?
         <Button disabled={!canEdit} onClick={()=>openRegistry(page==='inputs'?'checkpoint':'protocol')}><Plus size={14}/>登记{page==='inputs'?'输入版本':'基准'}</Button>
         :<Button disabled={!canEdit} onClick={()=>setInitial(defaults)}><Plus size={14}/>新建实验组</Button>}
     </div>
@@ -131,7 +132,7 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
         {isDemo?'该目标还没有评分。':data.current.length?'选择方案和随机种子，预览首批任务。':'先登记可执行的评测基准，或导入已有评分。'}
       </EmptyState>:
       <ResultMatrix key={groupId} snapshot={snapshot} data={data} nodes={nodes} client={client}
-        controls={controls} cells={historical??plan?.cells??null} onRun={onRun} onPlan={command?fill:undefined} onReference={onReference}/>}
+        controls={controls} cells={historical??(command?frozen??plan?.cells??null:null)} onRun={onRun} onPlan={canPlan&&command?fill:undefined} onReference={onReference}/>}
       {group&&<p className="text-copy-12 text-ink-3">历史记录仅包含该组实际派发的运行及续跑。当前基准会重新检查版本和文件。</p>}
       {!!plan?.blocked&&<p className="text-copy-13 text-orange">{plan.blocked}</p>}
     </>}

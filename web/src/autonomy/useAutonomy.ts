@@ -57,6 +57,7 @@ export function useAutonomy(initialDemo: string | null = null) {
   const [mode, setMode] = useState<'live' | 'demo'>(initialDemo?'demo':'live');
   const [demoBundle, setDemoBundle] = useState<DemoBundle>(() => createDemoBundle());
 
+  const [previewClient,setPreviewClient] = useState<AutonomyClient|null>(null);
   const [liveIndex, setLiveIndex] = useState<AutonomyIndexResponse | null>(null);
   const [liveSnapshot, setLiveSnapshot] = useState<MissionSnapshot | null>(null);
   const [liveInsights, setLiveInsights] = useState<MissionInsightsResponse | null>(null);
@@ -78,9 +79,10 @@ export function useAutonomy(initialDemo: string | null = null) {
   const refreshTimerRef = useRef<number | null>(null);
 
   const client = useMemo(() => {
-    if (mode !== 'live' || !token.trim()) return null;
+    if (mode !== 'live') return null;
+    if (!token.trim()) return previewClient;
     return new AutonomyClient({ baseUrl: '/api/autonomy', token });
-  }, [mode, token]);
+  }, [mode, token, previewClient]);
 
   const index: AutonomyIndexResponse = useMemo(() => {
     if (mode === 'demo') return demoIndex(demoBundle, activeMissionId);
@@ -187,6 +189,7 @@ export function useAutonomy(initialDemo: string | null = null) {
           credential = tab;
         } catch { /* API-only and non-browser clients can still connect in memory. */ }
       }
+      setPreviewClient(null);
       setToken(credential);
       setMode('live');
       setLiveIndex(idx);
@@ -198,15 +201,26 @@ export function useAutonomy(initialDemo: string | null = null) {
     }, [refreshLive],
   );
 
-  const restoreTab = useCallback(async () => {
-    try {
-      const tab = sessionStorage.getItem(TAB_KEY);
-      if (tab?.startsWith('Session ')) await connectWithToken(tab, true);
-    } catch (err) {
-      if (err instanceof AutonomyApiError && err.status === 403) forgetTab();
-      setConnectionError('上次连接已失效。重新连接即可查看已保存的探索。');
+  const restoreTab = useCallback(async (benchmark?:string) => {
+    const version=generation.current;
+    let tab:string|null=null;
+    try { tab=sessionStorage.getItem(TAB_KEY); } catch { /* Optional storage */ }
+    if (tab?.startsWith('Session ')) {
+      try {
+        await connectWithToken(tab, true);
+        return;
+      } catch (err) {
+        if (version+1!==generation.current) return;
+        if (err instanceof AutonomyApiError && err.status === 403) forgetTab();
+        if (!benchmark) setConnectionError('上次连接已失效。重新连接即可查看已保存的探索。');
+      }
     }
-  }, [connectWithToken]);
+    if (!benchmark) return;
+    const preview=new AutonomyClient({baseUrl:'/api/benchmark/'+encodeURIComponent(benchmark),token:''});
+    currentMid.current=new URLSearchParams(location.search).get('goal');
+    setPreviewClient(preview);
+    await refreshLive(preview);
+  }, [connectWithToken,refreshLive]);
 
   /** Must be called on project switch or explicit logout: wipes in-memory token, cursor, and snapshot. */
   const resetOnProjectSwitch = useCallback(() => {
@@ -221,6 +235,7 @@ export function useAutonomy(initialDemo: string | null = null) {
     setActiveMissionId(null);
     setMode('live');
     setToken('');
+    setPreviewClient(null);
     setLiveIndex(null);
     setLiveSnapshot(null);
     setLiveInsights(null);
@@ -238,7 +253,7 @@ export function useAutonomy(initialDemo: string | null = null) {
 
   // Subscribe to authenticated SSE stream in live mode
   useEffect(() => {
-    if (mode !== 'live' || !client) {
+    if (mode !== 'live' || !client || client.preview) {
       setSseStatus('idle');
       return;
     }
@@ -293,7 +308,7 @@ export function useAutonomy(initialDemo: string | null = null) {
         setActiveMissionId(id);
         return { id };
       }
-      if (!client) throw new Error('请先输入本地项目令牌以连接隔离后端 :8876');
+      if (!client || client.preview) throw new Error('连接项目后才能创建目标。');
       const version = generation.current;
       const res = await client.createMission({...payload, draft: payload.draft ?? !(background || discussion)}, background, discussion);
       if (version === generation.current) await refreshLive(client, res.id);
@@ -310,7 +325,7 @@ export function useAutonomy(initialDemo: string | null = null) {
         setDemoBundle(next);
         return { id };
       }
-      if (!client) throw new Error('请先连接本地项目令牌');
+      if (!client || client.preview) throw new Error('连接项目后才能修改记录。');
       const key = idempotencyKey || createIdempotencyKey(cmd.op);
       const version = generation.current;
       const res = await client.postAction(activeMissionId, cmd, key);
@@ -326,7 +341,7 @@ export function useAutonomy(initialDemo: string | null = null) {
       setDemoBundle(result.next);
       return;
     }
-    if (!client) throw new Error('请先连接项目');
+    if (!client || client.preview) throw new Error('连接项目后才能启动任务。');
     const version = generation.current;
     await client.startMission(mid);
     if (version === generation.current) await refreshLive(client,mid);
@@ -360,7 +375,7 @@ export function useAutonomy(initialDemo: string | null = null) {
         ];
         return lines.join('\n');
       }
-      if (!client) throw new Error('请先连接本地项目令牌');
+      if (!client || client.preview) throw new Error('连接项目后才能修改记录。');
       const res = await client.getReport(activeMissionId, opts);
       return res.markdown;
     },
@@ -378,7 +393,7 @@ export function useAutonomy(initialDemo: string | null = null) {
           }
         );
       }
-      if (!client) throw new Error('请先连接本地项目令牌');
+      if (!client || client.preview) throw new Error('连接项目后才能修改记录。');
       return client.getTaskContext(taskId);
     },
     [mode, demoBundle.taskContexts, client],
@@ -387,6 +402,7 @@ export function useAutonomy(initialDemo: string | null = null) {
   return {
     mode,
     client,
+    preview: !!client?.preview,
     hasToken: Boolean(token),
     sseStatus,
     sseSeq,
