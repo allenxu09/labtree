@@ -38,7 +38,7 @@ from .schema import Batch, BudgetPreview, Command, Provider, Start
 from .storage import access_for, database, encode, find, mission, operator, rows
 
 
-def router(current):
+def router(current, *, local_project: str | None = None):
     # A reload keeps only a tab identifier in JS. The matching secret stays in an
     # HttpOnly cookie. Grants are local to this server and invalidated by token rotation.
     sessions = {}
@@ -49,7 +49,18 @@ def router(current):
         request: Request, authorization: Annotated[str | None, Header()] = None
     ):
         store = current()
-        path = operator(store) / "token"
+        directory = operator(store)
+        # The UI server checks the listener and Origin. This grant belongs to
+        # one project identity, even when another tab switches the server.
+        if (
+            local_project
+            and directory.name == local_project
+            and authorization == "Local " + local_project
+            and local_ui(request)
+            and (directory / "access.json").is_file()
+        ):
+            return store
+        path = directory / "token"
         if path.is_file() and authorization:
             token = path.read_text()
             if secrets.compare_digest(

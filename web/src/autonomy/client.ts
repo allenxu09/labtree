@@ -33,7 +33,7 @@ export interface AutonomyClientConfig {
 
 function buildHeaders(token: string, extra?: Record<string, string>): HeadersInit {
   return {
-    ...(token && { Authorization: token.startsWith('Session ') ? token : 'Bearer ' + token }),
+    ...(token && { Authorization: /^(Session|Local) /.test(token) ? token : 'Bearer ' + token }),
     ...extra,
   };
 }
@@ -276,7 +276,7 @@ export class AutonomyClient {
             cache: 'no-store',
           });
           if (res.status === 403) {
-            opts.onStatus?.('unauthorized', '令牌无效或项目未授权（403）');
+            opts.onStatus?.('unauthorized', this.token.startsWith('Local ') ? '本机项目已切换或已取消授权。' : '令牌无效或项目未授权（403）');
             return;
           }
           if (!res.ok || !res.body) {

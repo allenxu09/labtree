@@ -471,7 +471,7 @@ export default function App() {
       }
       if (!initialExample) {
         loadGpu(false, false);
-        await autonomy.restoreTab(st?.benchmark_preview?st.project_id:undefined);
+        await autonomy.restoreTab(st);
       }
     })().catch(err=>{if(active)setStartError(String(err))}).finally(()=>{if(active)setOpening(false)});
     return () => {
@@ -524,7 +524,10 @@ export default function App() {
         setDemoNode(parsed.nodeId);
         return;
       }
-      if(demo) autonomy.resetOnProjectSwitch();
+      if(demo) {
+        autonomy.resetOnProjectSwitch();
+        if (state?.local_connect && parsed.projectSlug === toProjectSlug(stateKey)) await autonomy.restoreTab(state);
+      }
       setShowLauncher(location.pathname==='/');
       if (parsed.tab) setNav(parsed.tab);
       setSelectedId(parsed.nodeId);
@@ -541,7 +544,8 @@ export default function App() {
             curvesSigRef.current = '';
             paperSigRef.current = '';
             gpuSigRef.current = '';
-            await loadState(false,res.current);
+            const next = await loadState(false,res.current);
+            if (next?.local_connect) await autonomy.restoreTab(next);
             await loadGpu(true, true);
           }
         }
@@ -549,7 +553,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [stateKey, state?.repo_root, projects, loadState, loadGpu, demo, autonomy.enterDemo, autonomy.resetOnProjectSwitch, autonomy.activeMissionId, autonomy.selectMission, autonomy.index.missions]);
+  }, [stateKey, state, projects, loadState, loadGpu, demo, autonomy.restoreTab, autonomy.enterDemo, autonomy.resetOnProjectSwitch, autonomy.activeMissionId, autonomy.selectMission, autonomy.index.missions]);
 
   useEffect(() => {
     if (demo || !state?.config.gpu_probe) return;
@@ -866,10 +870,10 @@ export default function App() {
       setCurves(null);
       setExpandedChartKey(null);
       const nextState = await loadState(false,res.current);
-      if (nextState?.benchmark_preview) {
+      if (nextState?.benchmark_preview || nextState?.local_connect) {
         setNav('pulse');
         window.history.pushState(null,'',buildRouteUrl({projectName:projectKey(nextState),tab:'pulse'}));
-        await autonomy.restoreTab(nextState.project_id);
+        await autonomy.restoreTab(nextState);
         return;
       }
       if (nextState) {
@@ -890,7 +894,7 @@ export default function App() {
       }
       await loadGpu(true);
     },
-    [loadState, loadGpu, autonomy.resetOnProjectSwitch, pushOrReplaceUrl, state?.repo_root, demo, autonomy.client],
+    [loadState, loadGpu, autonomy.resetOnProjectSwitch, autonomy.restoreTab, pushOrReplaceUrl, state?.repo_root, demo, autonomy.client],
   );
 
   const handleOpenNewProject = useCallback(() => setNewProjectOpen(true), []);

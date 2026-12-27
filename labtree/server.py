@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import yaml
@@ -145,7 +145,9 @@ def _dir_latest_mtime(path_str: str | None) -> dict[str, Any]:
     return {"exists": True, "path": str(p), "updated_at": updated, "latest_file": latest_name}
 
 
-def create_app(repo_root: Path, *, benchmark: APIRouter | None = None) -> FastAPI:
+def create_app(
+    repo_root: Path, *, benchmark: APIRouter | None = None, local_port: int | None = None
+) -> FastAPI:
     init_store = LabTreeStore(repo_root)
     if init_store.dir.is_dir():
         init_store = open_project(repo_root)
@@ -238,20 +240,46 @@ def create_app(repo_root: Path, *, benchmark: APIRouter | None = None) -> FastAP
         return (ctx["project_version"], t_mt, c_mt)
 
     app = FastAPI(title="labtree", version="0.2.0")
-    app.include_router(autonomy_router(_store))
+    local_project = ctx["project_id"] if local_port and (operator(init_store) / "access.json").is_file() else None
+    app.include_router(autonomy_router(_store, local_project=local_project))
     if benchmark is not None:
         app.include_router(benchmark)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:8876",
-            "http://127.0.0.1:8876",
-        ],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    if local_port:
+        hosts = {f"127.0.0.1:{local_port}", f"localhost:{local_port}"}
+
+        @app.middleware("http")
+        async def local_only(request: Request, call_next):
+            host = request.headers.get("host")
+            if (
+                not request.client
+                or request.client.host != "127.0.0.1"
+                or host not in hosts
+                or request.headers.get("origin") not in (None, f"http://{host}")
+                or (
+                    request.url.path.startswith("/api/")
+                    and request.headers.get("sec-fetch-site") not in (None, "same-origin")
+                )
+            ):
+                return Response(status_code=403)
+            response = await call_next(request)
+            # Only the workbench can embed paper previews. Project files cannot run scripts.
+            response.headers["Content-Security-Policy"] = (
+                "frame-ancestors 'self'; script-src 'none'"
+                if request.url.path == "/api/paper/file" else "frame-ancestors 'none'"
+            )
+            return response
+    else:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://localhost:8876",
+                "http://127.0.0.1:8876",
+            ],
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @app.get("/api/projects")
     def get_projects() -> dict[str, Any]:
@@ -408,6 +436,7 @@ def create_app(repo_root: Path, *, benchmark: APIRouter | None = None) -> FastAP
             "repo_root": str(store.root),
             "project_id": operator(store).name,
             **({"benchmark_preview": True} if benchmark and store.root == init_store.root else {}),
+            **({"local_connect": True} if local_project and local_project == operator(store).name else {}),
             "legacy": info,
             "code": code_meta,
             "paper": {**paper_meta, "sync": paper_sync, "sync_note": paper_sync_note},
@@ -875,4 +904,4 @@ def create_app(repo_root: Path, *, benchmark: APIRouter | None = None) -> FastAP
 
 def create_app_from_env() -> FastAPI:
     repo = Path(os.environ.get("LABTREE_REPO") or Path.cwd()).resolve()
-    return create_app(repo)
+    return create_app(repo, local_port=int(os.environ.get("LABTREE_LOCAL_UI_PORT", "0")) or None)

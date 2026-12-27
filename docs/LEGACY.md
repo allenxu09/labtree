@@ -35,6 +35,16 @@ printf '%s\n' '{"op":"add_node","ts":"2026-01-01","node_id":"v1","payload":{"tit
 
 副本的 `.labtree/legacy.json` 保存 `mode`、原目录 `source`、时间 `created_at` 和 `revision`。版本摘要为原配置字节、一个零字节和原实验树字节拼接后的 SHA-256。该摘要标识导入时的两个文件，不包含外部资源。
 
+### 在副本里查看持续更新的曲线
+
+独立导入后，可以为选定节点显式指定本地指标目录。下面的 `COPY` 是独立导入返回的路径，`RUNS` 是已确认的指标目录绝对路径。
+
+```sh
+labtree --repo "$COPY" update "$NODE" --metrics-source "$RUNS"
+```
+
+工作台读取该目录中已有的运行数据，活动节点的曲线会随本地指标文件更新。节点、目标及会话的修改留在副本。此操作不会从原项目追加新节点、恢复远程探针或开始训练。需要在本机直接打开已启用的副本时，可选用[本机自动连接](API.md)。
+
 ## 本机接口
 
 完整版 UI 使用 `POST /api/projects/switch`，请求体如下。省略 `mode` 时自动选择。显式使用 `readonly` 或 `import` 时，每次都创建新的副本。

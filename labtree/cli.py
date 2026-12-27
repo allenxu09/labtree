@@ -802,6 +802,7 @@ def cmd_status(ctx: click.Context) -> None:
 @click.option("--host", default="127.0.0.1")
 @click.option("--port", default=8876, type=int)
 @click.option("--no-open", is_flag=True, help="Do not auto-open the browser.")
+@click.option("--local-connect", is_flag=True, help="Auto-connect this enabled project in its local browser UI.")
 @click.option("--reload", "use_reload", is_flag=True, help="Auto-reload Python server on code changes.")
 @click.option("--daemon", is_flag=True, help="Run in background and record PID in .labtree/autonomy-ui.pid.")
 @click.option("--stop", is_flag=True, help="Stop a running background UI daemon.")
@@ -812,6 +813,7 @@ def cmd_ui(
     host: str,
     port: int,
     no_open: bool,
+    local_connect: bool,
     use_reload: bool,
     daemon: bool,
     stop: bool,
@@ -820,6 +822,12 @@ def cmd_ui(
     root = ctx.obj["repo"] or find_repo_root()
     store = LabTreeStore(root)
     try:
+        if local_connect:
+            from labtree.autonomy.storage import access_for
+
+            if host != "127.0.0.1" or not 1 <= port <= 65535:
+                raise ValueError("--local-connect requires 127.0.0.1 and a fixed port.")
+            access_for(store)
         if daemon or stop or show_status:
             ensure_writable(store)
         if store.dir.is_dir():
@@ -864,6 +872,8 @@ def cmd_ui(
             os.kill(existing, signal.SIGTERM)
             time.sleep(0.3)
         cmd = [sys.executable, "-m", "labtree.cli", "--repo", str(store.root), "ui", "--host", host, "--port", str(port), "--no-open"]
+        if local_connect:
+            cmd.append("--local-connect")
         if use_reload:
             cmd.append("--reload")
         log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -882,10 +892,16 @@ def cmd_ui(
         threading.Thread(target=_open, daemon=True).start()
     if use_reload:
         os.environ["LABTREE_REPO"] = str(store.root)
-        uvicorn.run("labtree.server:create_app_from_env", factory=True, host=host, port=port, reload=True, log_level="warning")
+        os.environ["LABTREE_LOCAL_UI_PORT"] = str(port if local_connect else 0)
+        app = "labtree.server:create_app_from_env"
     else:
-        app = create_app(store.root)
-        uvicorn.run(app, host=host, port=port, log_level="warning")
+        app = create_app(store.root, local_port=port if local_connect else None)
+    uvicorn.run(
+        app, factory=use_reload, reload=use_reload, host=host, port=port,
+        log_level="warning", proxy_headers=not local_connect,
+        # A resident UI must be restartable while tabs hold open SSE streams.
+        timeout_graceful_shutdown=5 if local_connect else None,
+    )
 
 
 install_autonomy(main)

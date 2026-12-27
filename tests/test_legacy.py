@@ -251,6 +251,89 @@ class LegacyTests(unittest.TestCase):
         )
         self.assertEqual(files(first.root), self.before)
 
+    def test_import_can_read_explicit_external_curves_without_writing_to_source(self):
+        original = self.old.root / "runs" / "baseline" / "42"
+        original.mkdir(parents=True)
+        metrics = original / "metrics.jsonl"
+        metrics.write_text('{"step":1,"loss":0.5}\n')
+        client = TestClient(create_app(self.old.root))
+        imported = client.post(
+            "/api/projects/switch", json={"path": str(self.old.root), "mode": "import"}
+        ).json()
+        copy = LabTreeStore(Path(imported["current"]))
+        url = "/api/nodes/v1/curves"
+        self.assertEqual(client.get(url).json()["runs"], [])
+        copy.update_node("v1", metrics_source=str(self.old.root / "runs"))
+        for step in (1, 2):
+            if step == 2:
+                with metrics.open("a") as stream:
+                    stream.write('{"step":2,"loss":0.3}\n')
+            before = files(self.old.root)
+            result = client.get(url).json()
+            self.assertEqual(result["runs"][0]["id"], "runs/baseline/42")
+            self.assertEqual(result["run_series"][0]["last_step"], step)
+            self.assertEqual(files(self.old.root), before)
+
+    def test_local_connect_is_opt_in_and_bound_to_the_startup_project(self):
+        store = LabTreeStore(self.root / "my-project")
+        store.init(ProjectConfig(name="Mine"))
+        with patch("labtree.cli.uvicorn.run") as run:
+            self.assertNotEqual(self.cli(store, "ui", "--local-connect").exit_code, 0)
+            authorize(store, Access())
+            self.assertNotEqual(
+                self.cli(store, "ui", "--local-connect", "--host", "0.0.0.0").exit_code, 0
+            )
+            run.assert_not_called()
+
+        url = "http://127.0.0.1:8876"
+        local = ("127.0.0.1", 50000)
+        api = "/api/autonomy"
+        app = create_app(store.root, local_port=8876)
+        client = TestClient(app, base_url=url, client=local)
+        state = client.get("/api/state").json()
+        self.assertTrue(state["local_connect"])
+        paper = self.root / "paper"
+        paper.mkdir()
+        pdf = paper / "main.pdf"
+        pdf.write_bytes(b"%PDF-1.7")
+        store.save_config(ProjectConfig(name="Mine", paper_repo=str(paper)))
+        preview = client.get("/api/paper/file", params={"path": str(pdf)})
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("frame-ancestors 'self'", preview.headers["content-security-policy"])
+        headers = {
+            "authorization": "Local " + state["project_id"],
+            "sec-fetch-site": "same-origin",
+        }
+        self.assertEqual(client.get(api, headers=headers).status_code, 200)
+        self.assertEqual(client.get(api).status_code, 403)
+        self.assertEqual(client.post(api + "/session", headers=headers).status_code, 403)
+        self.assertEqual(
+            client.post(api + "/missions", json={"goal": "Plan", "draft": True},
+                        headers=headers | {"origin": url}).status_code, 201
+        )
+        for overrides in (
+            {"host": "example.org:8876"}, {"host": "127.0.0.1:8877"},
+            {"origin": "http://127.0.0.1:5173"}, {"sec-fetch-site": "same-site"},
+            {"sec-fetch-site": ""}, {"authorization": "Local other"},
+        ):
+            self.assertEqual(client.get(api, headers=headers | overrides).status_code, 403)
+        remote = TestClient(app, base_url=url, client=("192.0.2.2", 50000))
+        self.assertEqual(remote.get(api, headers=headers).status_code, 403)
+        default = TestClient(create_app(store.root), base_url=url, client=local)
+        self.assertEqual(default.get(api, headers=headers).status_code, 403)
+        other = LabTreeStore(self.root / "other")
+        other.init(ProjectConfig(name="Other"))
+        authorize(other, Access())
+        switch = "/api/projects/switch"
+        self.assertEqual(client.post(switch, json={"path": str(other.root)}).status_code, 200)
+        self.assertFalse(client.get("/api/state").json().get("local_connect"))
+        self.assertEqual(client.get(api, headers=headers).status_code, 403)
+        self.assertEqual(client.get(api, headers=headers | {
+            "authorization": "Local " + operator(other).name
+        }).status_code, 403)
+        client.post(switch, json={"path": str(store.root)})
+        self.assertEqual(len(client.get(api, headers=headers).json()["missions"]), 1)
+
     def test_invalid_database_never_grants_write_access(self):
         result = self.cli(self.old, "autonomy", "enable")
         self.assertNotEqual(result.exit_code, 0)

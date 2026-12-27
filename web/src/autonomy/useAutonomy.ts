@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { LabTreeState } from '../types';
 import { AutonomyApiError, AutonomyClient, createIdempotencyKey } from './client';
 import { applyDemoAction, createDemoBundle, createDemoMission, demoIndex, type DemoBundle } from './demoData';
 import type {
@@ -202,7 +203,12 @@ export function useAutonomy(initialDemo: string | null = null) {
     }, [refreshLive],
   );
 
-  const restoreTab = useCallback(async (benchmark?:string) => {
+  const restoreTab = useCallback(async (state?: LabTreeState | null) => {
+    if (state?.local_connect && state.project_id) {
+      await connectWithToken('Local ' + state.project_id, true);
+      return;
+    }
+    const benchmark = state?.benchmark_preview ? state.project_id : undefined;
     const version=generation.current;
     let tab:string|null=null;
     try { tab=sessionStorage.getItem(TAB_KEY); } catch { /* Optional storage */ }
@@ -414,6 +420,7 @@ export function useAutonomy(initialDemo: string | null = null) {
     client,
     preview: !!client?.preview,
     hasToken: Boolean(token),
+    localConnect: token.startsWith('Local '),
     sseStatus,
     sseSeq,
     connectionError,

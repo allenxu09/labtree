@@ -555,6 +555,8 @@ def load_curves_from_dir(
     run_series: list[dict[str, Any]] = []
     runs_meta: list[dict[str, Any]] = []
 
+    # Imported workspaces can read metrics from the original project's directory.
+    id_root = repo_root if base.is_relative_to(repo_root) else base.parent
     for run_dir, regime, arm, seed, rows_json in parsed_runs:
         bucket = arm_steps.setdefault((regime, arm), {})
         per_run_metrics: dict[str, list[dict[str, Any]]] = {}
@@ -585,7 +587,7 @@ def load_curves_from_dir(
                 pass
         mp = run_dir / "metrics.jsonl"
         mtime = datetime.fromtimestamp(mp.stat().st_mtime, tz=TZ_BJ).strftime("%m-%d %H:%M")
-        run_id = str(run_dir.relative_to(repo_root))
+        run_id = str(run_dir.relative_to(id_root))
         run_config, run_command = _read_run_extras(run_dir)
         runs_meta.append(
             {

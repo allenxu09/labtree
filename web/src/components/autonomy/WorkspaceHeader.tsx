@@ -233,13 +233,13 @@ export function WorkspaceHeader(p:Props) {
           {menu==='engine'&&<div ref={popup} className="lt-menu right-0 w-72">
             <div className="grid gap-1.5 border-b border-line px-3 py-2.5">
               <strong className="font-medium">自主引擎</strong>
-              <p className="text-[13px] text-ink-2">{example?'示例数据，不会执行真实任务':a.connectionError||(!a.hasToken?'尚未连接':active?'事件同步正常':'正在恢复连接…')}</p>
+              <p className="text-[13px] text-ink-2">{example?'示例数据，不会执行真实任务':a.connectionError||(!a.hasToken?'尚未连接':active?(a.localConnect?'本机自动连接 · 事件同步正常':'事件同步正常'):'正在恢复连接…')}</p>
               {a.hasToken&&<span className="text-[13px] text-ink-2">{a.index.worker?.running?'调度器在线':'调度器离线'} · {a.index.providers.length} 个可用后端</span>}
             </div>
             {a.hasToken&&<button className="lt-menu-item" onClick={()=>choose(a.refreshLive)}><RefreshCw size={15}/>同步</button>}
             {example?<button className="lt-menu-item" onClick={()=>choose(p.onHome)}>退出示例</button>:
-              <button className="lt-menu-item" onClick={()=>choose(p.onConnect)}>{a.hasToken?'更换令牌':'连接项目'}</button>}
-            {a.hasToken&&<button className="lt-menu-item" onClick={()=>choose(a.resetOnProjectSwitch)}><Unplug size={15}/>断开连接</button>}
+              !a.localConnect&&<button className="lt-menu-item" onClick={()=>choose(p.onConnect)}>{a.hasToken?'更换令牌':'连接项目'}</button>}
+            {a.hasToken&&!a.localConnect&&<button className="lt-menu-item" onClick={()=>choose(a.resetOnProjectSwitch)}><Unplug size={15}/>断开连接</button>}
           </div>}
         </div>}
         {p.welcome&&!p.readOnly&&research&&<button className="lt-top-button" onClick={p.onSettings} aria-label="设置"><Settings size={16}/>设置</button>}

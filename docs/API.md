@@ -20,7 +20,11 @@ curl -fsS -H "Authorization: Bearer $LT_TOKEN" "$LT_API"
 
 API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地操作员授权，切换项目后换令牌并重连。只在内存持有，不放在 URL、打包环境变量、浏览器长期存储或日志中。请求体使用 `application/json`。时间均为 Unix 秒。
 
-同源工作台用 Bearer 调用 `POST /api/autonomy/session`，换取标签页 ID 与配套的 HttpOnly、SameSite=Strict 会话 Cookie。刷新时浏览器同时发送 Cookie 和 `Authorization: Session <标签页 ID>`，标签页只记住 ID 和上次选中的探索，不保存项目令牌。会话最长 12 小时，服务重启或项目令牌更换后需要重连。`DELETE /api/autonomy/session` 撤销当前会话。恢复连接只读，不创建或重新启动任务。
+**本机自动连接**　单人电脑上，已启用的项目可用 `labtree --repo "$PROJECT" ui --local-connect --port 8876 --no-open` 启动完整版工作台。直接打开 [本机工作台](http://127.0.0.1:8876) 即可。刷新、新开标签页和服务重启都不用粘贴令牌。此选项不会启用新权限或启动任务，去掉它重启即可恢复手动连接。
+
+只有启动时指定的项目返回 `local_connect: true`。网页用项目标识选择本地连接，服务校验回环地址、主机、端口和同源请求，切换项目不会转移授权。此模式信任能访问回环端口的本机进程和其他本机用户。不要用于共享主机、反向代理或端口转发。独立 API 和默认启动方式仍使用项目令牌。
+
+默认模式下，同源工作台用 Bearer 调用 `POST /api/autonomy/session`，换取标签页 ID 与配套的 HttpOnly、SameSite=Strict 会话 Cookie。刷新时浏览器同时发送 Cookie 和 `Authorization: Session <标签页 ID>`，标签页只记住 ID 和上次选中的探索，不保存项目令牌。会话最长 12 小时，服务重启或项目令牌更换后需要重连。`DELETE /api/autonomy/session` 撤销当前会话。恢复连接只读，不创建或重新启动任务。
 
 完整版另有无需项目令牌的 `GET /api/projects`。返回的 `current` 是当前项目绝对路径，`onboarding.home` 是操作员目录的绝对路径，`onboarding.cli` 是当前虚拟环境的 labtree 或运行中 Python 的模块调用前缀，已做 shell 引用。拼接本地指令时对 home、current 和策略文件路径分别做 shell 引用，cli 原样使用。此接口不提供令牌、策略内容或执行权限。新建已有 .labtree 的项目会收到 409，使用 `POST /api/projects/switch` 打开原项目。
 
