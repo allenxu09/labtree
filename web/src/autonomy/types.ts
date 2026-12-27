@@ -328,15 +328,19 @@ export interface AutonomyIndexResponse {
   nodes: AutonomyNode[];
 }
 
-export interface CodexChat {
+export interface AgentChat {
+  provider: Provider;
   enabled: boolean;
   opened?: boolean;
+  ready?: boolean;
+  native?: boolean;
   id?: string;
   error?: string;
 }
 
 export interface MissionSnapshot {
-  codex_chat?: CodexChat;
+  agent_chat?: AgentChat;
+  codex_chat?: Omit<AgentChat, 'provider'>;
   mission: MissionRow;
   tasks: TaskRow[];
   events: JournalEvent[];
@@ -476,7 +480,7 @@ export type AutonomyCommand =
   | CheckpointBody
   | BatchCommand
   | { op: 'next_round'; instruction: string; limits: Budget }
-  | { op: 'lead'; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute' | 'evaluate'; text: string; targets: string[] }
+  | { op: 'lead'; chat_id?:string; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute' | 'evaluate'; text: string; targets: string[] }
   | {
       op: 'idea';
       text: string;

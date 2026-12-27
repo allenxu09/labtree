@@ -277,11 +277,29 @@ LabTree 将 CLI 历史放在 `$LABTREE_HOME/runtimes/` 下。Codex 使用独立�
 - 对已授权项目，`GET /api/autonomy/missions/{mid}` 的 `codex_chat` 返回 `enabled`，已绑定时还有 `id` 和 `error`。调用 `POST /api/autonomy/missions/{mid}/codex?enabled=true` 创建或恢复，传 `false` 暂停。服务端只接受本机为该目标创建的对话，不允许指定任意私人会话 ID。同源本机界面显式传 `open_app=true` 时可在 macOS 唤起已绑定对话。其他环境使用 [Codex 对话链接](https://learn.chatgpt.com/docs/reference/commands)。
 - 使用 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 读取分页记录。通过 Codex CLI 0.179.0 验证。跨进程消息队列依赖该版本的实验性 `thread/queue/add`，不支持的客户端会报错，不自动重复发送。
 
+### Claude Code 与 agy 的终端对话
+
+在已授权的本机项目里把 Claude Code 或 agy 设为目标的 Lead，打开「会话」或 Lead 面板。点击对应终端按钮，macOS 会打开 Terminal.app。也可以在「接入」里选择「仅启用同步」或复制命令。只打开同步终端不调用模型，首条问题才创建工具会话。其他终端可以直接运行以下命令，将 MID 换成目标 ID，并沿用服务的 `LABTREE_HOME` 和项目路径。
+
+```sh
+labtree --repo /path/to/project autonomy chat MID
+```
+
+同步终端与网页轮流使用同一个模型会话。两端都能发起讨论，显示对方发送的消息与最终回复。输入 `/history` 查看记录，`/exit` 退出终端。关窗不清除绑定。暂停同步后旧终端停止接收，已提交的请求可能仍会完成。模型报错或没有确认会话 ID 时，平台不会自动补发或换模型。切回相同工具会恢复该目标之前的绑定。
+
+首轮回复后，可从「接入 → 原生界面」或终端的 `/native` 进入工具原有的交互界面，也可以在上述命令后加 `--native`。此时原生客户端独占写入，网页暂停发送，退出后恢复。原生操作遵循工具自身的权限、登录和计费，不经 LabTree 的调度和预算系统。请勿在其他终端另行启动同一个会话的写入进程。
+
+- Claude Code 在同步模式中使用固定会话 ID 和 `--resume`。原生模式仅为本次进程设置 [UserPromptSubmit 和 Stop 钩子](https://code.claude.com/docs/en/hooks)，将当前目标的用户提问和最终回复写回。不会修改全局设置或收集子 Agent 输出。若本机策略禁用钩子，原生消息可能无法同步。
+- agy 在同步模式中走 [ACP](https://antigravity.google/docs/ide/extensions/acp/)，要求支持 `session/load`。原生模式用 `agy --conversation` 续接，退出后通过 ACP 回放，只补入新增问答。如果原有历史被改写，平台会停止回填并提示。Antigravity App 与 CLI 的历史分开，[Web Hub 不支持指定会话启动](https://antigravity.google/docs/cli/hub/)。
+- 按项目、目标和工具分别保存本机绑定。网页读不到 Claude Code 和 agy 的原生会话 ID。执行、评测和子任务继续使用独立运行环境。开启同步前的项目摘要只作为首次对话背景。
+- `GET /api/autonomy/missions/{mid}` 的 `agent_chat` 包含 `provider`、`enabled` 和绑定标识 `id`，终端工具还返回 `ready` 和 `native`。调用 `POST /api/autonomy/missions/{mid}/chat/{provider}?enabled=true`，其中 provider 为 `claude` 或 `agy`。传 `false` 暂停。同源本机网页可加 `open_app=true` 打开终端，已有会话可再加 `native=true`。返回的 `opened` 表示系统接收了打开请求。
+- `lead` 动作的 `discuss` 和 `suggest` 意图可附加 `chat_id`，服务验证它是否仍是当前目标已启用的绑定。终端同步不要求启动后台调度器。讨论目标和已结束目标仍需传 `after_completion=true`。
+
 ### 用 CLI 手动分享讨论结论
 
 统一 `labtree connect`、按身份接管 Lead 和 MCP 工具仍是[后续计划](ROADMAP.md)。
 
-在项目顶栏选择「接入 → 复制给 Agent」（Codex 目标先展开「用命令接入其他 Agent」），将指令贴进有本地项目访问权的会话。指令绑定运行中的 LabTree 安装、操作员目录、项目路径与探索 ID，不含 Bearer 令牌。ID 只用于定位探索。独立 API 服务使用本机的 labtree 命令和当前操作员环境。示例项目仅复制静态摘要。
+在项目顶栏选择「接入 → 复制给 Agent」（有专属对话入口时先展开「用命令接入其他 Agent」），将指令贴进有本地项目访问权的会话。指令绑定运行中的 LabTree 安装、操作员目录、项目路径与探索 ID，不含 Bearer 令牌。ID 只用于定位探索。独立 API 服务使用本机的 labtree 命令和当前操作员环境。示例项目仅复制静态摘要。
 
 在已启用自主引擎的项目根目录，可以直接调用以下命令。将 MID 替换为探索 ID。
 

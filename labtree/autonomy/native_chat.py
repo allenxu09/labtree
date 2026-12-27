@@ -1,0 +1,181 @@
+"""Opt-in handoff to the original terminal UI. Never join unrelated native sessions."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+from labtree.store import LabTreeStore
+
+from . import agy_acp, goal_chat
+from .storage import database, encode, key, mission, record
+
+
+def _question(db, mid, ident, provider, run_id, text):
+    return record(
+        db,
+        mid,
+        "lead",
+        {
+            "intent": "discuss",
+            "text": text[:32000],
+            "chat_id": ident,
+            "targets": [],
+            "chat_provider": provider,
+            "native_run": run_id,
+        },
+        provider,
+    )
+
+
+def _answer(db, mid, provider, question, text):
+    record(db, mid, "lead_reply", {"target": question, "intent": "discuss", "text": text[:32000]}, provider)
+
+
+def claude_hook(store, mid, ident, run_id, data):
+    if data.get("agent_id") or data.get("hook_event_name") not in ("UserPromptSubmit", "Stop"):
+        return
+    with database(store) as db:
+        _, spec = mission(db, mid)
+        chat = goal_chat.status(store, mid, spec)
+        path = goal_chat._file(store, mid, "claude")
+        if not (
+            chat
+            and chat["enabled"]
+            and chat.get("native")
+            and chat["id"] == ident
+            and chat["provider"] == "claude"
+            and path.with_suffix(".lock").read_text() == run_id
+            and goal_chat._read(path).get("session") == data.get("session_id")
+        ):
+            return
+        if data["hook_event_name"] == "UserPromptSubmit" and data.get("prompt"):
+            _question(db, mid, ident, "claude", run_id, data["prompt"])
+        if data["hook_event_name"] == "Stop" and data.get("last_assistant_message"):
+            question = db.execute(
+                "SELECT id FROM journal WHERE mission=? AND kind='lead' AND source='claude' "
+                "AND json_extract(body,'$.native_run')=? ORDER BY seq DESC LIMIT 1",
+                (mid, run_id),
+            ).fetchone()
+            if (
+                question
+                and not db.execute(
+                    "SELECT 1 FROM journal WHERE mission=? AND kind='lead_reply' AND json_extract(body,'$.target')=?",
+                    (mid, question[0]),
+                ).fetchone()
+            ):
+                _answer(db, mid, "claude", question[0], data["last_assistant_message"])
+
+
+def _claude_args(store, mid, ident, run_id, session):
+    command = shlex.join(
+        [sys.executable, "-I", "-m", "labtree.autonomy.native_chat", str(store.root), mid, ident, run_id]
+    )
+    hooks = {
+        name: [{"hooks": [{"type": "command", "command": command}]}] for name in ("UserPromptSubmit", "Stop")
+    }
+    return [
+        "claude",
+        "--resume",
+        session,
+        "--setting-sources",
+        "user",
+        "--settings",
+        encode({"hooks": hooks}),
+        "--permission-mode",
+        "plan",
+        "--strict-mcp-config",
+    ]
+
+
+def _history(session, cwd, env):
+    result = subprocess.run(
+        [sys.executable, "-I", agy_acp.__file__, "", "", "", session, "--history"],
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=25,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError("无法通过 agy ACP 读取该目标的历史。")
+    return json.loads(result.stdout)["turns"]
+
+
+def _agy_import(store, mid, ident, run_id, before, after):
+    if after[: len(before)] != before:
+        raise ValueError("agy 历史已变化，已跳过不确定的消息以避免重复。")
+    with database(store) as db:
+        _, spec = mission(db, mid)
+        if goal_chat.check(store, mid, spec, ident) != "agy":
+            return
+        for pair in after[len(before) :]:
+            text = pair["question"].removeprefix("/plan ").strip()
+            if text:
+                q = _question(db, mid, ident, "agy", run_id, text)
+                if pair["answer"]:
+                    _answer(db, mid, "agy", q, pair["answer"])
+
+
+def handoff(store, mid, ident):
+    """Only one client writes a native session at a time, including during handoff."""
+    with database(store, write=False) as db:
+        _, spec = mission(db, mid)
+        provider = goal_chat.check(store, mid, spec, ident)
+    path = goal_chat._file(store, mid, provider)
+    run_id = key("terminal")
+    with path.with_suffix(".lock").open("a+") as lock:
+        with database(store) as db:
+            _, spec = mission(db, mid)
+            goal_chat.check(store, mid, spec, ident)
+            session = goal_chat._read(path).get("session")
+            if not session:
+                raise ValueError("先在同步对话里发一条消息，生成原生会话后再输入 /native。")
+            if db.execute(
+                "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "
+                "('queued','held','starting','running','stopping','killing','unknown')",
+                (mid,),
+            ).fetchone():
+                raise ValueError("等当前消息处理完后再切换到原生界面。")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("这条会话已在另一个原生终端打开。") from exc
+            lock.truncate(0)
+            lock.write(run_id)
+            lock.flush()
+            record(db, mid, "chat_native", {"provider": provider, "active": True})
+        try:
+            env = goal_chat.environment()
+            cwd = path.parent / "discussion"
+            if provider == "claude":
+                argv = _claude_args(store, mid, ident, run_id, session)
+            else:
+                before = _history(session, cwd, env)
+                argv = ["agy", "--no-server", "--sandbox", "--mode", "plan", "--conversation", session]
+            if spec.models.get(provider):
+                argv += ["--model", spec.models[provider]]
+            if spec.efforts.get(provider):
+                argv += ["--effort", spec.efforts[provider]]
+            try:
+                result = subprocess.run(argv, cwd=cwd, env=env, check=False)
+            finally:
+                if provider == "agy":
+                    _agy_import(store, mid, ident, run_id, before, _history(session, cwd, env))
+            if result.returncode:
+                raise ValueError("原生界面已退出，请在终端检查该工具的提示。")
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            with database(store) as db:
+                record(db, mid, "chat_native", {"provider": provider, "active": False})
+
+
+if __name__ == "__main__":
+    root, mid, ident, run_id = sys.argv[1:]
+    claude_hook(LabTreeStore(Path(root)), mid, ident, run_id, json.load(sys.stdin))

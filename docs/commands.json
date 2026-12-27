@@ -1618,6 +1618,19 @@
             "title": "Op",
             "type": "string"
           },
+          "chat_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chat Id"
+          },
           "after_completion": {
             "default": false,
             "title": "After Completion",

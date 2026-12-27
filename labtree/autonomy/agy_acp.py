@@ -22,8 +22,9 @@ def emit(kind, **fields):
 
 
 class ACP:
-    def __init__(self, server):
+    def __init__(self, server, *, replay=False):
         self.server = server
+        self.history = [] if replay else None
         self.ids = count(1)
         self.chunks = []
         self.usage = {}
@@ -51,11 +52,13 @@ class ACP:
                                 "message": "Unsupported client method",
                             },
                         )
-                elif method == "session/prompt" and msg["method"] == "session/update":
+                elif msg["method"] == "session/update" and method in ("session/prompt", "session/load"):
                     event = msg["params"]
-                    # session/load replays prior history. Only accept new public chunks.
                     if event.get("sessionId") == params["sessionId"]:
-                        self.update(event["update"])
+                        if method == "session/prompt":
+                            self.update(event["update"])
+                        elif self.history is not None:
+                            self.replay(event["update"])
                 continue
             if msg.get("id") != ident:
                 continue
@@ -68,6 +71,23 @@ class ACP:
             return msg["result"]
         raise RuntimeError(f"agy ACP disconnected during {method}")
 
+    def replay(self, event):
+        """Reconstruct only public question/final answer pairs from an explicit native handoff."""
+        kind = event.get("sessionUpdate")
+        if kind == "tool_call" and self.history:
+            self.history[-1]["answer"] = ""
+            return
+        content = event.get("content") or {}
+        if content.get("type") != "text":
+            return
+        text = content["text"]
+        if kind == "user_message_chunk":
+            if not self.history or self.history[-1]["answer"]:
+                self.history.append({"question": "", "answer": ""})
+            self.history[-1]["question"] += text
+        elif kind == "agent_message_chunk" and self.history:
+            self.history[-1]["answer"] += text
+
     def update(self, event):
         kind = event.get("sessionUpdate")
         if kind == "agent_message_chunk" and event["content"]["type"] == "text":
@@ -78,7 +98,7 @@ class ACP:
             # Session context is not per-turn input or billed usage.
             self.usage.update(context_tokens=event["used"], model_context_window=event["size"])
 
-    def open(self, previous, mode, model, effort):
+    def open(self, previous, mode, model, effort, *, require_resume=False):
         init = self.call(
             "initialize",
             protocolVersion=1,
@@ -89,6 +109,8 @@ class ACP:
             raise RuntimeError("Unsupported agy ACP version")
         args = {"cwd": os.getcwd(), "mcpServers": []}
         self.resumable = bool(init.get("agentCapabilities", {}).get("loadSession"))
+        if require_resume and not self.resumable:
+            raise RuntimeError("agy ACP cannot resume a persistent discussion")
         if previous:
             if not self.resumable:
                 emit("labtree.session_missing")
@@ -165,7 +187,7 @@ class ACP:
 
 
 def main():
-    mode, model, effort, previous = sys.argv[1:]
+    mode, model, effort, previous = sys.argv[1:5]
     text = sys.stdin.read()
     server = subprocess.Popen(
         COMMAND,
@@ -175,9 +197,15 @@ def main():
         encoding="utf-8",
     )
     try:
-        client = ACP(server)
-        session = client.open(previous, mode, model, effort)
-        client.run(session, text)
+        replay = "--history" in sys.argv[5:]
+        if replay and not previous:
+            raise ValueError("History requires a session")
+        client = ACP(server, replay=replay)
+        session = client.open(previous, mode, model, effort, require_resume=replay or "--require-resume" in sys.argv[5:])
+        if replay:
+            emit("history", turns=client.history)
+        else:
+            client.run(session, text)
     finally:
         server.stdin.close()
         try:

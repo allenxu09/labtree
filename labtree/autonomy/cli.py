@@ -12,7 +12,16 @@ import click
 
 from labtree.store import LabTreeStore, find_repo_root
 
-from . import agents, batches, evidence, insights, profiles, resources, scheduler, service
+from . import (
+    agents,
+    batches,
+    evidence,
+    insights,
+    profiles,
+    resources,
+    scheduler,
+    service,
+)
 from .schema import Access, Batch, BudgetPreview, Control, Message, Start, parse_command
 from .storage import access_for, authorize, database, find, operator, rows
 
@@ -114,6 +123,18 @@ def context(store, task):
     with database(store, write=False) as db:
         row = find(db, "tasks", task)
         return row["context"] or agents.prompt(store, db, row)
+
+
+@group.command("chat")
+@click.argument("mission")
+@click.option("--link", help="Require an existing linked conversation.")
+@click.option("--native", is_flag=True, help="Resume in the original terminal UI after the first turn.")
+@command
+def chat(store, mission, link, native):
+    """Open the current goal's Claude Code or Antigravity ACP discussion."""
+    from . import terminal_chat
+
+    terminal_chat.run(store, mission, link, native=native)
 
 
 @group.command("attach")

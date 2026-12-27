@@ -31,7 +31,7 @@ interface LogRow {
   detail: Record<string, unknown>;
 }
 
-const origins: Record<string, string> = { system: '系统', human: '用户', scheduler: '调度器', local:'本地复评', codex:'Codex' };
+const origins: Record<string, string> = { system: '系统', human: '用户', scheduler: '调度器', local:'本地复评', codex:'Codex', claude:'Claude Code', agy:'Antigravity' };
 const retries: Record<string, string> = { recovery: '从断点续跑', handoff: '交接任务' };
 const taskTypes = { lead: 'Lead', agent: 'Agent', run: '实验' };
 const eventStates: Record<string,string> = {
@@ -56,6 +56,8 @@ function describe(event: JournalEvent, task?: TaskRow, role?: string) {
   const b = event.body;
   const job = task ? [role, taskInstruction(task)].filter(Boolean).join(' · ') : b.task || '';
   switch (event.kind) {
+    case 'chat_native': return (b.active?'进入':'退出')+(b.provider==='claude'?' Claude Code':' Antigravity')+' 原生界面';
+    case 'chat_link': return (b.enabled?'已连接':'已暂停')+(b.provider==='claude'?' Claude Code':' Antigravity')+' 终端同步';
     case 'codex_link': return b.enabled?'已连接目标的 Codex 对话':'已暂停 Codex 同步';
     case 'codex_waiting': return '等待桌面端 Codex 接收或回复';
     case 'codex_sync': return b.error||'Codex 同步已恢复';

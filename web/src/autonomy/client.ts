@@ -4,7 +4,7 @@ import type {
   BatchCommand,
   BatchPlan,
   BudgetPreviewResponse,
-  CodexChat,
+  AgentChat,
   MemoryRecord,
   Provider,
   MissionInsightsResponse,
@@ -142,15 +142,18 @@ export class AutonomyClient {
       cache: 'no-store',
     });
     if (!res.ok) throw await parseError(res);
-    return res.json();
+    const snapshot:MissionSnapshot=await res.json();
+    if (!snapshot.agent_chat && snapshot.codex_chat) snapshot.agent_chat={provider:'codex',...snapshot.codex_chat};
+    return snapshot;
   }
 
-  async configureCodex(mid:string, enabled:boolean): Promise<CodexChat> {
+  async configureChat(mid:string, provider:Provider, enabled:boolean, launch:boolean, native=false): Promise<AgentChat> {
     if(this.preview) throw new Error('连接项目后才能同步。');
-    const url = this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/codex?enabled='+enabled+(enabled?'&open_app=true':'');
-    const res = await fetch(url, { method: 'POST', headers: buildHeaders(this.token) });
+    const suffix=provider==='codex'?'codex':'chat/'+encodeURIComponent(provider);
+    const url=this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/'+suffix+'?enabled='+enabled+(enabled&&launch?'&open_app=true':'')+(native?'&native=true':'');
+    const res=await fetch(url, {method:'POST', headers:buildHeaders(this.token)});
     if (!res.ok) throw await parseError(res);
-    return res.json();
+    return {provider,...await res.json()};
   }
 
   async postAction(

@@ -362,6 +362,7 @@ class NextRound(Model):
 
 class Lead(Model):
     op: Literal["lead"] = "lead"
+    chat_id: ID | None = None
     after_completion: bool = False
     intent: Literal["discuss", "suggest", "execute", "evaluate"]
     text: Text

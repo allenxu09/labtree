@@ -264,7 +264,8 @@ def submit_action(store, mid, command, request_id=None):
         if command.op != "lead":
             return event
         direct = command.after_completion or command.intent == "evaluate" or db.execute(
-            "SELECT 1 FROM journal WHERE mission=? AND id=? AND json_extract(body,'$.codex_chat')=1",
+            "SELECT 1 FROM journal WHERE mission=? AND id=? AND "
+            "(json_extract(body,'$.codex_chat')=1 OR json_extract(body,'$.chat_provider') IS NOT NULL)",
             (mid, event),
         ).fetchone()
         if not direct:

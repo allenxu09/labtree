@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import batches, budget, codex_chat, evaluation
+from . import batches, budget, evaluation, goal_chat
 from . import schema as s
 from .evidence import allocated_count, attach, evaluator_version, score
 from .resources import gpu_budget, price_block, release
@@ -364,6 +364,8 @@ def control(db, mid, cmd, source):
 
 
 def ask_lead(store, db, mid, cmd):
+    if cmd.chat_id and cmd.intent not in ("discuss", "suggest"):
+        raise ValueError("专属对话只支持讨论和建议。")
     if cmd.intent == "evaluate":
         m, spec = mission(db, mid)
         if m["state"] not in ("active", "waiting", "discussion", "completed") or spec.ideas_only:
@@ -401,17 +403,24 @@ def ask_lead(store, db, mid, cmd):
                 ).fetchone()
             ):
                 raise ValueError(f"Unknown project reference: {target}")
-    body = cmd.model_dump()
+    body = cmd.model_dump(exclude_none=True)
     if cmd.intent in ("discuss", "suggest"):
         _, spec = mission(db, mid)
-        chat = codex_chat.status(store, mid, spec)
+        chat = goal_chat.status(store, mid, spec)
+        if cmd.chat_id:
+            goal_chat.check(store, mid, spec, cmd.chat_id)
         if chat and chat["enabled"]:
+            if chat.get("native"):
+                raise ValueError("原生终端正在使用此会话。退出原生界面后可从工作台继续。")
             if db.execute(
                 "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "
                 "('queued','held','starting','running','stopping','killing','unknown')", (mid,)
             ).fetchone():
                 raise ValueError("请等当前 Lead 任务结束再发送。")
-            body["codex_chat"] = True
+            if chat["provider"] == "codex":
+                body["codex_chat"] = True
+            else:
+                body.update(chat_id=chat["id"], chat_provider=chat["provider"])
     ident = record(db, mid, "lead", body)
     request = s.Dispatch(kind="agent", instruction=cmd.text, inputs=[ident])
     queue(store, db, mid, request, ident, lead=True, follow_up=cmd.after_completion)
@@ -474,6 +483,8 @@ def apply_evaluation(store, db, mid, source, request, answer):
 
 def apply(store, db, mid, cmd, source="human", request_id=None):
     raw = cmd.model_dump()
+    if isinstance(cmd, s.Lead) and not cmd.chat_id:
+        raw.pop("chat_id")
     if isinstance(cmd, s.Change) and cmd.limits:
         raw["limits"] = cmd.limits.model_dump(exclude_unset=True)
     original = encode(raw)

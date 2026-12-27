@@ -123,23 +123,6 @@ def _options(spec):
     return options
 
 
-def _seed(spec, context):
-    from .agents import bounded_prompt
-
-    # Never copy subtask transcripts, private messages to a worker, or file contents.
-    return bounded_prompt(
-        ["LabTree 目标资料，仅供参考。"],
-        {
-            "goal": spec.goal,
-            "pending": context["pending"][:6],
-            "scores": [e for e in context["evidence"] if e["kind"] in ("score", "verdict", "fork")],
-            "conversation": [
-                e for e in context["conversation"] if e["kind"] != "message" or not e.get("targets")
-            ],
-        },
-    )
-
-
 def open_desktop(thread_id):
     """Only open the linked local chat. Browsers can block external URL schemes."""
     if sys.platform != "darwin":
@@ -228,7 +211,7 @@ def configure(store, mid, enabled):
                 if not link:
                     with database(store, write=False) as db:
                         context = evidence.discussion(db, mid)
-                    seed = _seed(spec, context)
+                    seed = evidence.chat_seed(spec, context)
                     link = {
                         "id": _start(server, store, mid, spec, seed),
                         "cursor": None,

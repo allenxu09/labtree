@@ -4,8 +4,9 @@ import type { MissionSnapshot } from '../../autonomy/types';
 import type { ProjectsResponse } from '../../types';
 import { Button } from '../ui/button';
 import { Overlay } from './Overlay';
-import { CodexChatLink, type ChatSettings } from './CodexChatLink';
+import { AgentChatLink, type ChatSettings } from './AgentChatLink';
 import { quote, autonomyCli } from './ConnectionBar';
+import { providerName } from './ActionForm';
 
 type Props = {
   snapshot: MissionSnapshot;
@@ -13,12 +14,13 @@ type Props = {
   onboarding?: ProjectsResponse['onboarding'];
   path: string;
   onClose: () => void;
-  onCodex: ChatSettings;
+  onChat: ChatSettings;
 };
 
-export function AgentLink({ snapshot, demo, onboarding, path, onClose, onCodex }: Props) {
+export function AgentLink({ snapshot, demo, onboarding, path, onClose, onChat }: Props) {
   const [copied,setCopied] = useState('');
   const [error,setError] = useState(false);
+  const [showCommand,setShowCommand]=useState(false);
   const { mission, events, pending } = snapshot;
   const copy = async (label:string,text:string) => {
     try {
@@ -43,7 +45,9 @@ export function AgentLink({ snapshot, demo, onboarding, path, onClose, onCodex }
     '不要代替我做决策、改代码、派发任务或启动实验。',
   ].join('\n');
   const icon = (key:string) => copied===key ? <Check size={15} className="text-green"/> : <Copy size={15}/>;
-  const chat=snapshot.codex_chat;
+  const chat=snapshot.agent_chat;
+  const chatCommand=autonomyCli(path,onboarding)+'chat '+quote(mission.id)+
+    (chat?.enabled&&chat.id?' --link '+quote(chat.id):'');
   const manual=<>
     <p className="text-sm text-ink-2">
       {demo?'示例可以复制讨论摘要。连接本地探索后，可用命令同步结论。':
@@ -73,12 +77,29 @@ export function AgentLink({ snapshot, demo, onboarding, path, onClose, onCodex }
   return <Overlay title="接入 Coding Agent" onClose={onClose}>
     {chat?<div className="grid gap-4 text-copy-13">
       <div className="grid gap-1">
-        <div className="font-medium">Codex · {mission.spec.goal}</div>
-        <p className="text-ink-2">{chat.enabled?'这条对话正在同步。':'打开后自动同步此目标的讨论和建议。'}
-          只同步双方的文字消息，子任务和工具输出保持独立。</p>
-        {!chat.enabled&&chat.id&&<p className="text-ink-2">重新打开会恢复同步，跳过暂停期间的消息。</p>}
+        <div className="font-medium">{providerName[chat.provider]} · {mission.spec.goal}</div>
+        <p className="text-ink-2">{chat.native?
+          (chat.provider==='agy'?'退出 agy 原生界面后会补入新问答。':'Claude Code 原生对话正在同步，退出后可从网页继续发送。'):
+          chat.enabled?'正在同步讨论和建议。子任务与工具输出保持独立。':'打开后自动同步此目标的讨论和建议。'}</p>
+        {chat.provider!=='codex'&&!chat.native&&<p className="text-ink-2">
+          {chat.ready?'终端输入 /native 可切换到原生界面，期间网页暂停发送。':'首轮回复后可切换到原生界面。'}
+        </p>}
+        {chat.provider==='codex'&&!chat.enabled&&chat.id&&<p className="text-ink-2">重新打开会恢复同步，跳过暂停期间的消息。</p>}
       </div>
-      <CodexChatLink chat={chat} onChange={onCodex} manage/>
+      <AgentChatLink chat={chat} onChange={onChat} manage/>
+      {chat.provider!=='codex'&&!chat.native&&<div className="min-w-0 overflow-hidden rounded-md border border-line">
+        <div className="flex items-center gap-2 bg-page px-3 py-1">
+          <button type="button" aria-expanded={showCommand} onClick={()=>setShowCommand(v=>!v)}
+            className="inline-flex min-w-0 items-center gap-1.5 hover:text-ink">
+            <Terminal size={14}/>{showCommand?'收起命令':'查看命令'}
+          </button>
+          <span className="truncate text-copy-12 text-ink-3">{chat.provider==='agy'?'agy ACP':'Claude Code CLI'}</span>
+          <Button className="ml-auto" size="sm" variant="ghost" onClick={()=>copy('chat',chatCommand)}>
+            {icon('chat')}{copied==='chat'?'已复制':'复制命令'}
+          </Button>
+        </div>
+        {(showCommand||error)&&<pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all border-t border-line p-3 font-mono text-[12px]">{chatCommand}</pre>}
+      </div>}
       <details className="border-t border-line pt-3">
         <summary className="mb-3 w-fit cursor-pointer text-ink-2">用命令接入其他 Agent</summary>
         {manual}

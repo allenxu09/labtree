@@ -6,6 +6,7 @@ import type {
   AutonomyIndexResponse,
   MissionInsightsResponse,
   MissionSnapshot,
+  Provider,
   StartMissionPayload,
   TaskContextResponse,
 } from './types';
@@ -335,12 +336,12 @@ export function useAutonomy(initialDemo: string | null = null) {
     [activeMissionId, mode, demoBundle, client, refreshLive],
   );
 
-  const configureCodex = useCallback(async (enabled:boolean) => {
+  const configureChat = useCallback(async (provider:Provider,enabled:boolean,launch=true,native=false) => {
     if (!client || client.preview || !activeMissionId) throw new Error('请先连接目标。');
     const version=generation.current;
-    const chat=await client.configureCodex(activeMissionId,enabled);
+    const chat=await client.configureChat(activeMissionId,provider,enabled,launch,native);
     if (version!==generation.current || currentMid.current!==activeMissionId) throw new Error('目标已切换。');
-    setLiveSnapshot(s=>s?.mission.id===activeMissionId ? {...s,codex_chat:chat} : s);
+    setLiveSnapshot(s=>s?.mission.id===activeMissionId ? {...s,agent_chat:chat} : s);
     return chat;
   },[client,activeMissionId]);
 
@@ -431,7 +432,7 @@ export function useAutonomy(initialDemo: string | null = null) {
     selectMission,
     createMission,
     executeAction,
-    configureCodex,
+    configureChat,
     fetchReport,
     inspectTaskContext,
   };

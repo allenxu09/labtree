@@ -27,10 +27,12 @@ from . import (
     codex_chat,
     continuity,
     evidence,
+    goal_chat,
     insights,
     resources,
     scheduler,
     service,
+    terminal_chat,
 )
 from .schema import Batch, BudgetPreview, Command, Provider, Start
 from .storage import access_for, database, encode, find, mission, operator, rows
@@ -184,16 +186,32 @@ def router(current):
     def state(mid: str, store=auth, db=read):
         view = evidence.overview(db, mid)
         _, spec = mission(db, mid)
-        if view["mission"]["state"] != "draft" and (chat := codex_chat.status(store, mid, spec)):
-            view["codex_chat"] = chat
+        if chat := goal_chat.status(store, mid, spec):
+            view["agent_chat"] = chat
+            if chat["provider"] == "codex":
+                view["codex_chat"] = {k: v for k, v in chat.items() if k != "provider"}
         return view
+
+    def local_ui(request):
+        return (request.client and request.client.host in ("127.0.0.1", "::1")
+                and request.headers.get("sec-fetch-site") == "same-origin")
+
+    @api.post("/missions/{mid}/chat/{provider}")
+    def configure_chat(mid: str, provider: Provider, enabled: bool, request: Request,
+                       open_app: bool = False, native: bool = False, store=auth):
+        try:
+            chat = goal_chat.configure(store, mid, provider, enabled, native=native)
+            if open_app and enabled and local_ui(request):
+                chat["opened"] = terminal_chat.launch(store, mid, chat, native=native)
+            return chat
+        except (KeyError, ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @api.post("/missions/{mid}/codex")
     def configure_codex(mid: str, enabled: bool, request: Request, open_app: bool = False, store=auth):
         try:
             chat = codex_chat.configure(store, mid, enabled)
-            if (open_app and enabled and request.client and request.client.host in ("127.0.0.1", "::1")
-                    and request.headers.get("sec-fetch-site") == "same-origin"):
+            if open_app and enabled and local_ui(request):
                 chat["opened"] = codex_chat.open_desktop(chat["id"])
             return chat
         except FileNotFoundError as exc:

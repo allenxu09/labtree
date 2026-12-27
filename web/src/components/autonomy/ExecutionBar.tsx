@@ -13,9 +13,10 @@ import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { Surface } from '../ui/layers';
 import { MarkdownView } from './MarkdownView';
+import { providerName } from './ActionForm';
 
 interface ExecutionBarProps {
-  codexLink?: ReactNode;
+  chatLink?: ReactNode;
   snapshot: MissionSnapshot;
   nodes: AutonomyNode[];
   incoming: {ids:string[];prompt:string}|null;
@@ -51,7 +52,7 @@ export function canHandoff(task: TaskRow) {
 }
 
 export function ExecutionBar({
-  snapshot, codexLink, nodes = [], incoming, onReceived, isDemo, workerRunning, onRequestControl, onSendMessage,
+  snapshot, chatLink, nodes = [], incoming, onReceived, isDemo, workerRunning, onRequestControl, onSendMessage,
   onExecuteAction, onOrchestrate, onSettings, onConversation, onStart, message, setMessage, leadOpen, setLeadOpen, pinned, setPinned,
 }: ExecutionBarProps) {
   const { mission, tasks, events } = snapshot;
@@ -92,7 +93,7 @@ export function ExecutionBar({
   },[incoming,onReceived]);
   const terminal = ['discussion', 'completed', 'stopped', 'stopping'].includes(state);
   const followUp = (state === 'completed' || state === 'discussion') && spec.mode !== 'manual' && spec.providers.length > 0;
-  const linked = !!snapshot.codex_chat?.enabled && (intent!=='execute' || followUp);
+  const linked = !!snapshot.agent_chat?.enabled && (intent!=='execute' || followUp);
   const responding = (followUp || linked) && tasks.some(t => t.kind === 'lead' && ['queued','starting','running'].includes(t.state));
   const currentIntent = followUp && intent === 'execute' ? 'discuss' : intent;
   const active = state === 'active' || state === 'waiting';
@@ -100,7 +101,8 @@ export function ExecutionBar({
   const configureModel = active && spec.mode !== 'manual' && !spec.providers.length;
   const canStart = !configureModel && offline;
   const blocked = events.some((e) => e.kind === 'decision' && snapshot.pending.includes(e.id) && e.body.blocking && !e.body.node);
-  const leadReason = responding ? 'Lead 正在回复…' : followUp ? '' : state === 'draft' ? '启动后可讨论' : terminal ? '本次探索已结束' :
+  const native = linked && snapshot.agent_chat?.native;
+  const leadReason = native ? '退出原生界面后可发送' : responding ? 'Lead 正在回复…' : followUp ? '' : state === 'draft' ? '启动后可讨论' : terminal ? '本次探索已结束' :
     spec.mode === 'manual' ? '手动模式仅记录实验' : !active ? '恢复后可讨论' :
     !spec.providers.length ? '请先配置模型' : '';
   const waiting = new Set(events.filter(e=>e.kind==='codex_waiting').map(e=>e.body.task));
@@ -152,7 +154,7 @@ export function ExecutionBar({
         setMessage(null);
         setLeadOpen(true);
       } else {
-        await onExecuteAction({ op: 'lead', intent: currentIntent, ...(followUp && {after_completion: true}), text: text.trim(), targets: references });
+        await onExecuteAction({ op: 'lead', intent: currentIntent, ...(linked&&snapshot.agent_chat?.provider!=='codex'&&snapshot.agent_chat?.id&&{chat_id:snapshot.agent_chat.id}), ...(followUp && {after_completion: true}), text: text.trim(), targets: references });
         setIntent('discuss');
         setReferences([]);
         setReferencing(false);
@@ -223,7 +225,7 @@ export function ExecutionBar({
           <section className="flex min-h-0 flex-1 flex-col border-b border-line py-2" aria-label={title}>
             <div className="mb-1 flex min-h-8 items-center gap-3">
               <span className="min-w-0 flex-1 truncate text-copy-13 text-ink-2" title={spec.goal}>{spec.goal}</span>
-              {panel === 'history' && codexLink}
+              {panel === 'history' && chatLink}
               {panel === 'history' && <Button size="sm" variant="ghost" onClick={()=>{close();onConversation()}}>全部会话</Button>}
               {panel === 'refs' && <Button size="sm" variant="outline" onClick={closePanel}>完成</Button>}
             </div>
@@ -232,7 +234,8 @@ export function ExecutionBar({
                 <div className="space-y-4 py-3">
                   {!conversation.length && <p className="text-ink-2">尚无对话。可以从一个问题开始。</p>}
                   {conversation.map((event) => {
-                    const sender = event.source==='codex' ? (event.kind==='lead'?'你 · Codex':'Codex') :
+                    const terminalName=event.source==='codex'?'Codex':event.source==='claude'?'Claude Code':event.source==='agy'?'agy':'';
+                    const sender = terminalName ? (event.kind==='lead'?'你 · '+terminalName:terminalName) :
                       event.kind === 'lead_reply' ? (event.body.local?'本地复评':'Lead') : event.kind === 'message' ?
                       (event.source === 'human' ? '你 · 留言' : event.source === 'coding-agent' ? 'Coding Agent' : event.source) : '你 · ' + (event.body.intent==='evaluate'?'评测':intents[event.body.intent as Intent]?.[0]);
                     const job = event.kind === 'lead' && events.find((e) => e.kind === 'queued' && e.source === event.id);
@@ -286,7 +289,9 @@ export function ExecutionBar({
             {message && <button className={linkStyle} onClick={close}>留言给 {message.id}<X className="size-3" /></button>}
             {isDemo && <span className="text-ink-2">示例仅记录，不执行</span>}
             {!message && !isDemo && followUp && !linked && <span className="text-ink-2">只读追问 · 每条单独调用一次 {spec.providers[0]}</span>}
-            {!message && !isDemo && linked && <span>与本目标的 Codex 对话同步</span>}
+            {!message && !isDemo && linked && <span>{native?
+              (spec.providers[0]==='agy'?'退出 agy 原生界面后同步新问答':'退出原生界面后可从网页继续发送'):
+              '与本目标的 '+providerName[spec.providers[0]]+' 对话同步'}</span>}
             {!message && !isDemo && currentIntent === 'execute' && <span className="text-orange">{blocked ? '先处理阻塞决定' : '发送后将允许执行'}</span>}
             {!message && references.map((id) => (
               <button key={id} className={cn(linkStyle, 'max-w-full bg-hover')} onClick={() => setReferences(references.filter((v) => v !== id))}>

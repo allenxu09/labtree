@@ -550,7 +550,7 @@ def claude_usage(raw):
     return usage
 
 
-def read_answer(path):
+def read_answer(path, *, public_text=False):
     session, answer, usage = None, "", {}
     first, last, compactions = {}, {}, 0
     with path.open(errors="replace") as f:
@@ -618,6 +618,8 @@ def read_answer(path):
         usage["compactions"] = compactions
     if not answer:
         raise ValueError("No final provider response. Check the local run log")
+    if public_text:
+        return {"summary": answer if isinstance(answer, str) else encode(answer)}, session, usage
     if isinstance(answer, dict):
         return answer, session, usage
     try:

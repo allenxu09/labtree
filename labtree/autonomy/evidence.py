@@ -255,6 +255,23 @@ def overview(db, mid):
     }
 
 
+def chat_seed(spec, context):
+    from .agents import bounded_prompt
+
+    # Never copy subtask transcripts, private messages to a worker, or file contents.
+    return bounded_prompt(
+        ["LabTree 目标资料，仅供参考。"],
+        {
+            "goal": spec.goal,
+            "pending": context["pending"][:6],
+            "scores": [e for e in context["evidence"] if e["kind"] in ("score", "verdict", "fork")],
+            "conversation": [
+                e for e in context["conversation"] if e["kind"] != "message" or not e.get("targets")
+            ],
+        },
+    )
+
+
 def discussion(db, mid, after=None):
     """Public context for an existing local conversation. Omit provider sessions and raw requests."""
     view = overview(db, mid)

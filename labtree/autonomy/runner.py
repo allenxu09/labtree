@@ -25,6 +25,7 @@ from . import (
     codex_chat,
     continuity,
     evaluation,
+    goal_chat,
     profiles,
     resources,
     ssh,
@@ -337,30 +338,53 @@ def finish(
         resources.release(ident)
 
 
-def desktop_discussion(store, task, question, spec, poll):
+def linked_discussion(store, task, folder, req, question, spec, poll):
     mid, ident = task["mission"], task["id"]
     text = question["text"]
     if question["intent"] == "suggest":
         text = "请给我建议和取舍。\n" + text
-    with database(store) as db:
+    provider = task["provider"]
+    with database(store, write=False) as db:
         if question["targets"]:
             refs = agents.references(db, {n.id: n for n in store.load_nodes()}, question["targets"])
             text += "\n\nLabTree 引用资料\n" + encode(refs)
-        if continuity.estimate(text) > continuity.PROMPT_TOKENS:
-            raise ValueError("引用内容过多，请减少引用。")
+        if question.get("codex_chat"):
+            transport, lane = "desktop", "codex_chat"
+        else:
+            argv, cwd, env, text, transport = goal_chat.prepare(store, db, mid, spec, question, req, text)
+            lane = provider + "_chat"
+    tokens = continuity.estimate(text)
+    if tokens > continuity.PROMPT_TOKENS:
+        raise ValueError("引用内容过多，请减少引用。")
+    if poll():
+        return finish(store, task, -1, "已取消发送。")
+    with database(store) as db:
         db.execute("UPDATE tasks SET context=? WHERE id=?", (text, ident))
         record(db, mid, "provider", {
-            "task": ident, "provider": "codex", "transport": "desktop", "lane": "codex_chat",
-            "model": spec.models.get("codex", ""), "effort": spec.efforts.get("codex", ""),
-            "estimated_prompt_tokens": continuity.estimate(text),
+            "task": ident, "provider": provider, "transport": transport, "lane": lane,
+            "model": req.model, "effort": req.effort, "estimated_prompt_tokens": tokens,
         })
 
     def queued():
         with database(store) as db:
             record(db, mid, "codex_waiting", {"task": ident}, "system")
 
-    answer, usage = codex_chat.send(store, mid, spec, question["id"], text, poll, queued)
-    # Desktop messages are public discussion only. Never parse them as actions.
+    if question.get("codex_chat"):
+        answer, usage = codex_chat.send(store, mid, spec, question["id"], text, poll, queued)
+    else:
+        code, reason = process(argv, cwd, folder, env, poll, text)
+        failure = agents.failure_reason(folder, code)
+        if code or reason or failure:
+            name = goal_chat.NAMES[provider]
+            why = {"authentication": "请先在本机登录该工具。", "session_missing": "未找到原会话。",
+                   "quota": "模型额度不足。"}.get(failure, "请检查本机登录、版本和任务日志。")
+            return finish(store, task, code or -1, reason or f"{name} 对话失败。{why}未自动重发。")
+        reply, session, usage = agents.read_answer(folder / "stdout", public_text=True)
+        if provider == "claude" and "--session-id" in argv and session != argv[argv.index("--session-id") + 1]:
+            raise ValueError("Claude Code 没有确认新会话，未自动重试。")
+        goal_chat.remember(store, mid, provider, question["chat_id"], session)
+        answer = reply["summary"]
+    # Discussion text is never an action, even if it happens to contain JSON.
     finish(store, task, 0, answer, answer={"summary": answer}, usage=usage)
 
 
@@ -589,8 +613,8 @@ def work(store, task, folder, reconnect):
         _, spec = mission(db, mid)
         question = lead_request(db, task)
         base = checkpoints.source(db, task) or workspace.predecessor(db, task)
-    if question and question.get("codex_chat") and question["intent"] in ("discuss", "suggest"):
-        return desktop_discussion(store, task, question, spec, poll)
+    if question and (question.get("codex_chat") or question.get("chat_provider")):
+        return linked_discussion(store, task, folder, req, question, spec, poll)
     if task["kind"] != "run":
         return agent_work(store, task, folder, req, base, question, spec, poll)
     text = None
