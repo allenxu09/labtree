@@ -51,12 +51,17 @@ def result(server, ident):
             return msg["result"]
 
 
-def open_thread(server, cwd, sandbox, model, previous):
-    call(
-        server, "initialize", {"clientInfo": {"name": "labtree", "version": "0.1.0"}}, 1
-    )
+def initialize(server, *, experimental=False):
+    params = {"clientInfo": {"name": "labtree", "version": "0.1.0"}}
+    if experimental:
+        params["capabilities"] = {"experimentalApi": True}
+    call(server, "initialize", params, 1)
     result(server, 1)
     call(server, "initialized", {})
+
+
+def open_thread(server, cwd, sandbox, model, previous):
+    initialize(server)
     options = {"cwd": cwd, "approvalPolicy": "never", "sandbox": sandbox}
     if model:
         options["model"] = model
@@ -70,8 +75,10 @@ def open_thread(server, cwd, sandbox, model, previous):
     return ident
 
 
-def run(server, thread, prompt, effort):
+def run(server, thread, prompt, effort, *, client_id=None):
     turn = {"threadId": thread, "input": [{"type": "text", "text": prompt}]}
+    if client_id:
+        turn["clientUserMessageId"] = client_id
     if effort:
         turn["effort"] = effort
     call(server, "turn/start", turn, 3)
@@ -110,7 +117,7 @@ def run(server, thread, prompt, effort):
                     usage["first_cached_tokens"] = last["cachedInputTokens"]
         if method == "item/completed":
             item = params["item"]
-            if item["type"] == "agentMessage":
+            if item["type"] == "agentMessage" and item.get("phase") in (None, "final_answer"):
                 answer = item.get("text", "")
             elif item["type"] == "contextCompaction":
                 usage["compactions"] = usage.get("compactions", 0) + 1

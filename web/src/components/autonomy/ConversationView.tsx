@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpRight, Bot, Box, MessageSquare, Search, User } from 'lucide-react';
 import { followUp, readable, rejectionReason, taskActivity } from '../../autonomy/activity';
 import { TASK_STATE_META } from '../../autonomy/lineage';
@@ -14,12 +14,14 @@ type Entry = {
   role: string;
   title: string;
   task?: TaskRow;
+  codex?: boolean;
 };
 
 const labels = { all:'全部', lead:'Lead', agent:'子 Agent', run:'实验', rejected:'被拒操作' };
 const modes: Record<string,string> = { manual:'手动记录', assisted:'辅助探索', autonomous:'自主探索' };
 
-export function ConversationView({ snapshot, initialTask, onTask, onNode, timezone }: {
+export function ConversationView({ snapshot, initialTask, onTask, onNode, timezone, codexLink }: {
+  codexLink?:ReactNode;
   snapshot: MissionSnapshot;
   initialTask: string | null;
   onTask: (id: string) => void;
@@ -53,13 +55,14 @@ export function ConversationView({ snapshot, initialTask, onTask, onNode, timezo
       case 'lead_reply': if (!activity.has(b.task)) title = b.text; break;
       case 'idea': if (e.source === 'human') title = '提出想法 · ' + b.text; break;
     }
-    if (title) entries.push({id:e.id, at:e.created, title, role:e.source === 'human' ? '你' :
+    if (title) entries.push({id:e.id, at:e.created, title, codex:e.source==='codex', role:e.source === 'human' ? '你' :
+      e.source === 'codex' ? (e.kind==='lead'?'你 · Codex':'Codex') :
       e.source === 'local' ? '本地复评' : e.source === 'coding-agent' ? 'Coding Agent' : activity.get(e.source)?.role || (e.kind === 'lead_reply' ? 'Lead' : '系统')});
   }
   const needle = query.trim().toLowerCase();
   const visible = entries.sort((a,b) => a.at-b.at).filter(entry => {
     const turn = activity.get(entry.id);
-    if (filter === 'rejected' ? !turn?.rejected.length : filter !== 'all' && filter !== entry.task?.kind) return false;
+    if (filter === 'rejected' ? !turn?.rejected.length : filter !== 'all' && filter !== (entry.codex ? 'lead' : entry.task?.kind)) return false;
     return !needle || [entry.title,entry.role,entry.task?.node,turn?.answer,turn?.instruction,turn?.perspective,
       ...turn?.rejected.map(e => rejectionReason(e.body)) ?? []].join(' ').toLowerCase().includes(needle);
   });
@@ -71,15 +74,18 @@ export function ConversationView({ snapshot, initialTask, onTask, onNode, timezo
           {labels[k]}{k==='rejected' && counts > 0 && <span className="ml-1.5 tabular-nums text-orange">{counts}</span>}
         </button>)}
       </div>
-      <label className="mb-1.5 flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-ink-3 focus-within:border-ink-2 max-md:basis-full md:ml-auto md:max-w-56">
-        <Search size={15}/><input type="search" aria-label="搜索会话" placeholder="搜索会话…" className="min-w-0 flex-1 text-sm text-ink outline-none"
-          value={query} onChange={e=>setQuery(e.target.value)}/>
-      </label>
+      <div className="mb-1.5 flex min-w-0 flex-1 items-center justify-end gap-2 max-md:basis-full">
+        <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-line bg-surface px-2.5 text-ink-3 focus-within:border-ink-2 md:max-w-56">
+          <Search size={15}/><input type="search" aria-label="搜索会话" placeholder="搜索会话…" className="min-w-0 flex-1 text-sm text-ink outline-none"
+            value={query} onChange={e=>setQuery(e.target.value)}/>
+        </label>
+        {codexLink}
+      </div>
     </div>
     {!visible.length && <p className="py-12 text-center text-sm text-ink-2">没有匹配的记录</p>}
     {visible.map(({id,task,at,role,title}) => {
       const turn = activity.get(id);
-      const Icon = task?.kind==='run' ? Box : task ? Bot : role==='你' ? User : MessageSquare;
+      const Icon = task?.kind==='run' ? Box : task ? Bot : role.startsWith('你') ? User : role==='Codex' ? Bot : MessageSquare;
       const rejected = new Map<string,number>();
       for (const e of turn?.rejected || []) {
         const reason = rejectionReason(e.body);

@@ -31,7 +31,7 @@ interface LogRow {
   detail: Record<string, unknown>;
 }
 
-const origins: Record<string, string> = { system: '系统', human: '用户', scheduler: '调度器', local:'本地复评' };
+const origins: Record<string, string> = { system: '系统', human: '用户', scheduler: '调度器', local:'本地复评', codex:'Codex' };
 const retries: Record<string, string> = { recovery: '从断点续跑', handoff: '交接任务' };
 const taskTypes = { lead: 'Lead', agent: 'Agent', run: '实验' };
 const eventStates: Record<string,string> = {
@@ -56,6 +56,9 @@ function describe(event: JournalEvent, task?: TaskRow, role?: string) {
   const b = event.body;
   const job = task ? [role, taskInstruction(task)].filter(Boolean).join(' · ') : b.task || '';
   switch (event.kind) {
+    case 'codex_link': return b.enabled?'已连接目标的 Codex 对话':'已暂停 Codex 同步';
+    case 'codex_waiting': return '等待桌面端 Codex 接收或回复';
+    case 'codex_sync': return b.error||'Codex 同步已恢复';
     case 'start': return (b.mode==='manual'?'创建记录目标':'启动探索')+' · '+b.goal;
     case 'state': return '探索' + (MISSION_STATE_META[b.state]?.label ?? b.state) + (b.reason ? ' · ' + b.reason : '');
     case 'rejected': return ['操作被拒绝', role, rejectionReason(b)].filter(Boolean).join(' · ');

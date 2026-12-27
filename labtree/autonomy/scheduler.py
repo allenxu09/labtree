@@ -261,7 +261,13 @@ def submit_action(store, mid, command, request_id=None):
         return event
     with database(store) as db:
         event = apply(store, db, mid, command, request_id=request_id)
-        if command.op != "lead" or not (command.after_completion or command.intent == "evaluate"):
+        if command.op != "lead":
+            return event
+        direct = command.after_completion or command.intent == "evaluate" or db.execute(
+            "SELECT 1 FROM journal WHERE mission=? AND id=? AND json_extract(body,'$.codex_chat')=1",
+            (mid, event),
+        ).fetchone()
+        if not direct:
             return event
         # Duplicate requests resolve to their receipt, without relaunching the answer.
         job = db.execute(

@@ -267,9 +267,21 @@ LabTree 将 CLI 历史放在 `$LABTREE_HOME/runtimes/` 下。Codex 使用独立�
 
 ## 7　在已有 Coding Agent 会话中讨论
 
-此处列出现有命令。统一 `labtree connect`、按身份接管 Lead 和 MCP 工具仍是[后续计划](ROADMAP.md)。
+### 在 Codex 桌面端继续对话
 
-在项目顶栏选择「接入 → 复制给 Agent」，将指令贴进有本地项目访问权的会话。指令绑定运行中的 LabTree 安装、操作员目录、项目路径与探索 ID，不含 Bearer 令牌。ID 只用于定位探索。独立 API 服务使用本机的 labtree 命令和当前操作员环境。示例项目仅复制静态摘要。
+本机授权 Codex 并将它设为目标的首个模型工具后，在「会话」或 Lead 面板点「在 Codex 打开」。首次打开会创建并命名这个目标的专属对话，附上目标、近期公开讨论和评测摘要作为上下文，不调用模型。再次点击会打开同一条对话。项目和操作员不同，绑定也不同。桌面端与工作台应使用同一个本机 Codex 配置目录。
+
+- 同步开启后，工作台的 `discuss` 和 `suggest` 立即单独发送到该对话，不启动项目调度器。活跃目标沿用调用预算和超时。桌面端占用会话时使用 Codex 自己的消息队列，可能要等数秒。两端以消息 ID 去重。桌面端直接发起的对话遵循桌面端的权限与计费，工作台不会再发起一次调用。
+- 界面服务运行期间约每两秒检查本项目已绑定目标的新消息，重启后自动补读。仅导入用户文本和助手最终回复，来源为 `codex`。不复制原生工具输出和内部推理，也不解析回复中的动作。图片、附件和逐字流式输出不在同步范围。执行、评测和子任务仍使用隔离环境。
+- 「接入 → 暂停同步」保留现有两边的记录。再次点「在 Codex 打开」后跳过暂停期间的消息。已送达 Codex 的请求可能仍会完成。
+- 对已授权项目，`GET /api/autonomy/missions/{mid}` 的 `codex_chat` 返回 `enabled`，已绑定时还有 `id` 和 `error`。调用 `POST /api/autonomy/missions/{mid}/codex?enabled=true` 创建或恢复，传 `false` 暂停。服务端只接受本机为该目标创建的对话，不允许指定任意私人会话 ID。同源本机界面显式传 `open_app=true` 时可在 macOS 唤起已绑定对话。其他环境使用 [Codex 对话链接](https://learn.chatgpt.com/docs/reference/commands)。
+- 使用 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 读取分页记录。通过 Codex CLI 0.179.0 验证。跨进程消息队列依赖该版本的实验性 `thread/queue/add`，不支持的客户端会报错，不自动重复发送。
+
+### 用 CLI 手动分享讨论结论
+
+统一 `labtree connect`、按身份接管 Lead 和 MCP 工具仍是[后续计划](ROADMAP.md)。
+
+在项目顶栏选择「接入 → 复制给 Agent」（Codex 目标先展开「用命令接入其他 Agent」），将指令贴进有本地项目访问权的会话。指令绑定运行中的 LabTree 安装、操作员目录、项目路径与探索 ID，不含 Bearer 令牌。ID 只用于定位探索。独立 API 服务使用本机的 labtree 命令和当前操作员环境。示例项目仅复制静态摘要。
 
 在已启用自主引擎的项目根目录，可以直接调用以下命令。将 MID 替换为探索 ID。
 
@@ -279,4 +291,4 @@ labtree autonomy attach MID --after 42
 printf '%s\n' '建议先验证基线，再决定是否增加采样。' | labtree autonomy attach MID --post - --key round-3
 ```
 
-首次读取返回目标、预算、用量、未处理事项和最近的对话、证据、任务及记忆。返回值中的 cursor 可用于下次增量拉取。只有显式使用 --post 才会写入一条来源为 coding-agent 的 message，按相同 key 重试不会重复写入。草稿只允许读取。讨论记录可在 Lead 对话和日志中查看，后续 Lead 请求会读到最近的讨论。写入不启动 worker，不派发任务，不处理人工决策。外部客户端负责调用命令，工作台不会读取客户端的私人会话。
+首次读取返回目标、预算、用量、未处理事项和最近的对话、证据、任务及记忆。返回值中的 cursor 可用于下次增量拉取。只有显式使用 --post 才会写入一条来源为 coding-agent 的 message，按相同 key 重试不会重复写入。草稿只允许读取。讨论记录可在 Lead 对话和日志中查看，后续 Lead 请求会读到最近的讨论。写入不启动 worker，不派发任务，不处理人工决策。手动模式由外部客户端调用命令，工作台不读取其他会话。

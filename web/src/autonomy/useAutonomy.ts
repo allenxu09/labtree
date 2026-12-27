@@ -335,6 +335,15 @@ export function useAutonomy(initialDemo: string | null = null) {
     [activeMissionId, mode, demoBundle, client, refreshLive],
   );
 
+  const configureCodex = useCallback(async (enabled:boolean) => {
+    if (!client || client.preview || !activeMissionId) throw new Error('请先连接目标。');
+    const version=generation.current;
+    const chat=await client.configureCodex(activeMissionId,enabled);
+    if (version!==generation.current || currentMid.current!==activeMissionId) throw new Error('目标已切换。');
+    setLiveSnapshot(s=>s?.mission.id===activeMissionId ? {...s,codex_chat:chat} : s);
+    return chat;
+  },[client,activeMissionId]);
+
   const startMission = useCallback(async (mid: string) => {
     if (mode === 'demo') {
       const result = applyDemoAction(demoBundle, mid, {op:'control', action:'resume'});
@@ -422,6 +431,7 @@ export function useAutonomy(initialDemo: string | null = null) {
     selectMission,
     createMission,
     executeAction,
+    configureCodex,
     fetchReport,
     inspectTaskContext,
   };

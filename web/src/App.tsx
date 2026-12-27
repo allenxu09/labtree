@@ -36,6 +36,7 @@ import { CompareStudio } from './components/autonomy/CompareStudio';
 import { ConnectDialog } from './components/autonomy/ConnectionBar';
 import { ControlConfirmModal } from './components/autonomy/ControlConfirmModal';
 import { ExecutionBar } from './components/autonomy/ExecutionBar';
+import { CodexChatLink } from './components/autonomy/CodexChatLink';
 import { MissionForm } from './components/autonomy/MissionForm';
 import { PulseView } from './components/autonomy/PulseView';
 import { BriefModal } from './components/BriefModal';
@@ -1112,6 +1113,8 @@ export default function App() {
   const workerRunning = !!autonomy.index.worker?.running;
   const inResearch = !!state && !isAutonomyView && !welcome;
   const landing = welcome && (showLauncher || !state?.nodes.length);
+  const codexLink = autonomy.snapshot?.codex_chat && !autonomy.preview && !demo ?
+    <CodexChatLink key={autonomy.snapshot.mission.id} chat={autonomy.snapshot.codex_chat} onChange={autonomy.configureCodex}/> : null;
   const hasDock = !autonomy.preview && !welcome && !!autonomy.snapshot && autonomy.snapshot.mission.state !== 'draft';
   useEffect(() => {
     if (!hasDock || formPage) return;
@@ -1256,7 +1259,7 @@ export default function App() {
               onJumpToNode={handleJumpToAutonomyNode} onBack={()=>handleSelectTab('pulse')}/>
           )}
           {nav === 'conversation' && !welcome && (autonomy.snapshot ?
-            <ConversationView key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot} initialTask={initialTask}
+            <ConversationView key={autonomy.snapshot.mission.id} codexLink={codexLink} snapshot={autonomy.snapshot} initialTask={initialTask}
               timezone={prefs.timezone} onNode={handleJumpToAutonomyNode}
               onTask={id=>{setInitialTask(id);handleSelectTab('tasks')}}/>
             : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择探索</Button></div>)}
@@ -1502,7 +1505,7 @@ export default function App() {
 
         </div>
         {hasDock && autonomy.snapshot && (
-          <ExecutionBar
+          <ExecutionBar codexLink={codexLink}
             key={autonomy.snapshot.mission.id}
             nodes={workspaceNodes}
             onStart={start}
@@ -1523,7 +1526,7 @@ export default function App() {
         )}
       </div>
 
-      {attachOpen&&autonomy.snapshot&&<AgentLink snapshot={autonomy.snapshot} demo={demo}
+      {attachOpen&&autonomy.snapshot&&<AgentLink key={autonomy.snapshot.mission.id} onCodex={autonomy.configureCodex} snapshot={autonomy.snapshot} demo={demo}
         path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>setAttachOpen(false)}/>}
       {connectOpen&&<ConnectDialog onClose={()=>{setConnectOpen(false);setScope(undefined)}} path={state?.repo_root||''} onboarding={onboarding}
         onConnect={async token=>{

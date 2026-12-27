@@ -4,6 +4,7 @@ import type { MissionSnapshot } from '../../autonomy/types';
 import type { ProjectsResponse } from '../../types';
 import { Button } from '../ui/button';
 import { Overlay } from './Overlay';
+import { CodexChatLink, type ChatSettings } from './CodexChatLink';
 import { quote, autonomyCli } from './ConnectionBar';
 
 type Props = {
@@ -12,9 +13,10 @@ type Props = {
   onboarding?: ProjectsResponse['onboarding'];
   path: string;
   onClose: () => void;
+  onCodex: ChatSettings;
 };
 
-export function AgentLink({ snapshot, demo, onboarding, path, onClose }: Props) {
+export function AgentLink({ snapshot, demo, onboarding, path, onClose, onCodex }: Props) {
   const [copied,setCopied] = useState('');
   const [error,setError] = useState(false);
   const { mission, events, pending } = snapshot;
@@ -41,7 +43,8 @@ export function AgentLink({ snapshot, demo, onboarding, path, onClose }: Props) 
     '不要代替我做决策、改代码、派发任务或启动实验。',
   ].join('\n');
   const icon = (key:string) => copied===key ? <Check size={15} className="text-green"/> : <Copy size={15}/>;
-  return <Overlay title="接入 Coding Agent" onClose={onClose}>
+  const chat=snapshot.codex_chat;
+  const manual=<>
     <p className="text-sm text-ink-2">
       {demo?'示例可以复制讨论摘要。连接本地探索后，可用命令同步结论。':
         '把接入指令粘贴到本机的 Codex、Claude Code 或 agy 对话里。'}
@@ -66,5 +69,20 @@ export function AgentLink({ snapshot, demo, onboarding, path, onClose }: Props) 
       <span role="status" className="text-copy-13 text-ink-2">{error?'请手动选择文字复制':copied?'已复制':demo?'仅示例数据':draft?'草稿只读':'不含令牌，不启动模型'}</span>
       <Button size="sm" onClick={()=>copy('prompt',demo?example:prompt)}><Copy size={14}/>{demo?'复制讨论摘要':'复制给 Agent'}</Button>
     </div>
-  </Overlay>
+  </>;
+  return <Overlay title="接入 Coding Agent" onClose={onClose}>
+    {chat?<div className="grid gap-4 text-copy-13">
+      <div className="grid gap-1">
+        <div className="font-medium">Codex · {mission.spec.goal}</div>
+        <p className="text-ink-2">{chat.enabled?'这条对话正在同步。':'打开后自动同步此目标的讨论和建议。'}
+          只同步双方的文字消息，子任务和工具输出保持独立。</p>
+        {!chat.enabled&&chat.id&&<p className="text-ink-2">重新打开会恢复同步，跳过暂停期间的消息。</p>}
+      </div>
+      <CodexChatLink chat={chat} onChange={onCodex} manage/>
+      <details className="border-t border-line pt-3">
+        <summary className="mb-3 w-fit cursor-pointer text-ink-2">用命令接入其他 Agent</summary>
+        {manual}
+      </details>
+    </div>:manual}
+  </Overlay>;
 }

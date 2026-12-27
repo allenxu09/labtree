@@ -4,6 +4,7 @@ import type {
   BatchCommand,
   BatchPlan,
   BudgetPreviewResponse,
+  CodexChat,
   MemoryRecord,
   Provider,
   MissionInsightsResponse,
@@ -140,6 +141,14 @@ export class AutonomyClient {
       headers: buildHeaders(this.token),
       cache: 'no-store',
     });
+    if (!res.ok) throw await parseError(res);
+    return res.json();
+  }
+
+  async configureCodex(mid:string, enabled:boolean): Promise<CodexChat> {
+    if(this.preview) throw new Error('连接项目后才能同步。');
+    const url = this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/codex?enabled='+enabled+(enabled?'&open_app=true':'');
+    const res = await fetch(url, { method: 'POST', headers: buildHeaders(this.token) });
     if (!res.ok) throw await parseError(res);
     return res.json();
   }

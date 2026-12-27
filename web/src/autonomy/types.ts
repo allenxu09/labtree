@@ -328,7 +328,15 @@ export interface AutonomyIndexResponse {
   nodes: AutonomyNode[];
 }
 
+export interface CodexChat {
+  enabled: boolean;
+  opened?: boolean;
+  id?: string;
+  error?: string;
+}
+
 export interface MissionSnapshot {
+  codex_chat?: CodexChat;
   mission: MissionRow;
   tasks: TaskRow[];
   events: JournalEvent[];

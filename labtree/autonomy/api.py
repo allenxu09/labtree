@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import threading
 import time
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import (
@@ -19,9 +21,19 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import agents, batches, continuity, evidence, insights, resources, scheduler, service
+from . import (
+    agents,
+    batches,
+    codex_chat,
+    continuity,
+    evidence,
+    insights,
+    resources,
+    scheduler,
+    service,
+)
 from .schema import Batch, BudgetPreview, Command, Provider, Start
-from .storage import access_for, database, encode, find, operator, rows
+from .storage import access_for, database, encode, find, mission, operator, rows
 
 
 def router(current):
@@ -56,8 +68,19 @@ def router(current):
                         return store
         raise HTTPException(403, "Provide this project's local autonomy token")
 
+    @asynccontextmanager
+    async def lifespan(_app):
+        stop = threading.Event()
+        watcher = threading.Thread(target=codex_chat.watch, args=(current, stop), daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            await asyncio.to_thread(watcher.join, 3)
+
     auth = Depends(authorize)
-    api = APIRouter(prefix=prefix, tags=["autonomy"])
+    api = APIRouter(prefix=prefix, tags=["autonomy"], lifespan=lifespan)
 
     @api.post("/session")
     async def remember(request: Request, response: Response, store=auth):
@@ -158,8 +181,25 @@ def router(current):
             raise HTTPException(409, str(exc)) from exc
 
     @api.get("/missions/{mid}")
-    def state(mid: str, db=read):
-        return evidence.overview(db, mid)
+    def state(mid: str, store=auth, db=read):
+        view = evidence.overview(db, mid)
+        _, spec = mission(db, mid)
+        if view["mission"]["state"] != "draft" and (chat := codex_chat.status(store, mid, spec)):
+            view["codex_chat"] = chat
+        return view
+
+    @api.post("/missions/{mid}/codex")
+    def configure_codex(mid: str, enabled: bool, request: Request, open_app: bool = False, store=auth):
+        try:
+            chat = codex_chat.configure(store, mid, enabled)
+            if (open_app and enabled and request.client and request.client.host in ("127.0.0.1", "::1")
+                    and request.headers.get("sec-fetch-site") == "same-origin"):
+                chat["opened"] = codex_chat.open_desktop(chat["id"])
+            return chat
+        except FileNotFoundError as exc:
+            raise HTTPException(409, "找不到 Codex CLI，请在本机安装 Codex。") from exc
+        except (KeyError, ValueError, OSError, RuntimeError) as exc:
+            raise HTTPException(409, "未能连接本机 Codex。" + str(exc)[:300]) from exc
 
     @api.post("/missions/{mid}/plan")
     def plan(mid: str, command: Batch, store=auth, db=read):

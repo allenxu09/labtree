@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import batches, budget, evaluation
+from . import batches, budget, codex_chat, evaluation
 from . import schema as s
 from .evidence import allocated_count, attach, evaluator_version, score
 from .resources import gpu_budget, price_block, release
@@ -401,7 +401,18 @@ def ask_lead(store, db, mid, cmd):
                 ).fetchone()
             ):
                 raise ValueError(f"Unknown project reference: {target}")
-    ident = record(db, mid, "lead", cmd.model_dump())
+    body = cmd.model_dump()
+    if cmd.intent in ("discuss", "suggest"):
+        _, spec = mission(db, mid)
+        chat = codex_chat.status(store, mid, spec)
+        if chat and chat["enabled"]:
+            if db.execute(
+                "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "
+                "('queued','held','starting','running','stopping','killing','unknown')", (mid,)
+            ).fetchone():
+                raise ValueError("请等当前 Lead 任务结束再发送。")
+            body["codex_chat"] = True
+    ident = record(db, mid, "lead", body)
     request = s.Dispatch(kind="agent", instruction=cmd.text, inputs=[ident])
     queue(store, db, mid, request, ident, lead=True, follow_up=cmd.after_completion)
     return ident

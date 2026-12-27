@@ -22,6 +22,7 @@ from . import (
     agents,
     batches,
     checkpoints,
+    codex_chat,
     continuity,
     evaluation,
     profiles,
@@ -336,6 +337,33 @@ def finish(
         resources.release(ident)
 
 
+def desktop_discussion(store, task, question, spec, poll):
+    mid, ident = task["mission"], task["id"]
+    text = question["text"]
+    if question["intent"] == "suggest":
+        text = "请给我建议和取舍。\n" + text
+    with database(store) as db:
+        if question["targets"]:
+            refs = agents.references(db, {n.id: n for n in store.load_nodes()}, question["targets"])
+            text += "\n\nLabTree 引用资料\n" + encode(refs)
+        if continuity.estimate(text) > continuity.PROMPT_TOKENS:
+            raise ValueError("引用内容过多，请减少引用。")
+        db.execute("UPDATE tasks SET context=? WHERE id=?", (text, ident))
+        record(db, mid, "provider", {
+            "task": ident, "provider": "codex", "transport": "desktop", "lane": "codex_chat",
+            "model": spec.models.get("codex", ""), "effort": spec.efforts.get("codex", ""),
+            "estimated_prompt_tokens": continuity.estimate(text),
+        })
+
+    def queued():
+        with database(store) as db:
+            record(db, mid, "codex_waiting", {"task": ident}, "system")
+
+    answer, usage = codex_chat.send(store, mid, spec, question["id"], text, poll, queued)
+    # Desktop messages are public discussion only. Never parse them as actions.
+    finish(store, task, 0, answer, answer={"summary": answer}, usage=usage)
+
+
 def agent_work(store, task, folder, req, base, question, spec, poll):
     ident, mid = task["id"], task["mission"]
     provider = task["provider"]
@@ -561,6 +589,8 @@ def work(store, task, folder, reconnect):
         _, spec = mission(db, mid)
         question = lead_request(db, task)
         base = checkpoints.source(db, task) or workspace.predecessor(db, task)
+    if question and question.get("codex_chat") and question["intent"] in ("discuss", "suggest"):
+        return desktop_discussion(store, task, question, spec, poll)
     if task["kind"] != "run":
         return agent_work(store, task, folder, req, base, question, spec, poll)
     text = None
