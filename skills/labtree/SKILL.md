@@ -37,6 +37,7 @@ Load only useful references.
 
 - [Exploration and sampling](references/exploration.md) for open problems.
 - [Evaluation and human feedback](references/evaluation.md) for products and competitions.
+- [Design an evaluation](references/design-evaluation.md) for a user-requested evaluation turn.
 - [Research and papers](references/research.md) for existing experiments and manuscript work.
 - [Independent checks](references/collaboration.md) for review assignments.
 - [Compute allocation](references/gpu.md) before GPU work.

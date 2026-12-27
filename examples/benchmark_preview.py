@@ -19,6 +19,12 @@ def benchmark_routes(store, command, *missions):
                 for t in view["tasks"]
             ):
                 raise ValueError("Only the generated CPU example can be previewed")
+            # The example may include a local re-score, but never publish conversations.
+            view["events"] = [
+                event
+                for event in view["events"]
+                if event["kind"] not in ("lead", "lead_reply")
+            ]
             for event in view["events"]:
                 if event["kind"] not in {
                     "start",
@@ -32,12 +38,19 @@ def benchmark_routes(store, command, *missions):
                     "result",
                     "artifact",
                     "score",
+                    "evaluation",
+                    "evaluation_update",
                 }:
                     raise ValueError("Unexpected event in the CPU example")
                 if event["kind"] == "artifact":
                     body = event["body"]
                     if (
-                        body["name"] not in {"predictions.jsonl", "samples.jsonl"}
+                        body["name"]
+                        not in {
+                            "predictions.jsonl",
+                            "samples.jsonl",
+                            "samples.scored.jsonl",
+                        }
                         or body["reference"]
                     ):
                         raise ValueError("Unexpected output in the CPU example")

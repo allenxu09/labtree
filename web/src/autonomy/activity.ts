@@ -1,10 +1,11 @@
 import type { JournalEvent, MissionSnapshot, ScoreBody, TaskRow } from './types';
 
 export const metricName = (key: string) => ({
+  roc_auc: 'ROC-AUC', specificity:'特异度', fnr:'漏报率', fpr:'误报率', mae:'MAE', mse:'MSE', rmse:'RMSE',
   bricks: '积木', contour: '轮廓', variance: '方差', acc: '准确率', accuracy: '准确率', recall: '召回率', precision: '精确率', f1: 'F1', similarity: '相似度',
 } as Record<string, string>)[key] || key;
 
-const ratio = (key: string, value: number) => ['acc','accuracy','recall','precision','f1'].includes(key) && value >= 0 && value <= 1;
+const ratio = (key: string, value: number) => ['acc','accuracy','recall','precision','f1','specificity','fpr','fnr'].includes(key) && value >= 0 && value <= 1;
 export function metricValue(key: string, value: number) {
   return ratio(key,value) ? (100 * value).toFixed(2) + '%' : String(value);
 }
@@ -17,6 +18,8 @@ export function firstMetric(score?: ScoreBody) {
 
 export function scoreCoverage(scores: JournalEvent<ScoreBody>[]) {
   if (scores.length<=1) return firstMetric(scores[0]?.body);
+  const runs=new Set(scores.map(s=>s.body.run)).size;
+  if (runs<scores.length) return runs+' 次运行 · '+scores.length+' 次评分';
   const count = new Set(scores.map(s=>s.body.protocol)).size;
   return (count>1?count+' 个基准 · ':'')+scores.length+' 次评分';
 }

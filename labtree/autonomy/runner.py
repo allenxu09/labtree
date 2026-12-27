@@ -23,6 +23,7 @@ from . import (
     batches,
     checkpoints,
     continuity,
+    evaluation,
     profiles,
     resources,
     ssh,
@@ -30,7 +31,15 @@ from . import (
 )
 from .evidence import attach, digest, evaluator_version, output_dir, score
 from .schema import Artifact, Dispatch, Handoff, Score, parse_command
-from .service import apply, handoff, lead_request, pending_blockers, queue, scoped
+from .service import (
+    apply,
+    apply_evaluation,
+    handoff,
+    lead_request,
+    pending_blockers,
+    queue,
+    scoped,
+)
 from .storage import access_for, database, encode, find, mission, record, set_state
 
 
@@ -89,6 +98,21 @@ def handle_turn(store, db, job, answer):
     m, spec = mission(db, mid)
     question = lead_request(db, job)
     if question:
+        details = {}
+        if question["intent"] == "evaluate":
+            db.execute("SAVEPOINT measure")
+            try:
+                summary = apply_evaluation(store, db, mid, ident, question["id"], answer)
+                if answer.get("evaluation") or answer.get("protocol"):
+                    details["rationale"] = str(answer.get("summary") or "")[:800]
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                db.execute("ROLLBACK TO measure")
+                failure = rejection(0, {"op": "evaluate"}, exc)
+                summary = "评测未执行。" + failure["reason"][:500]
+                record(db, mid, "rejected", failure, ident)
+            finally:
+                db.execute("RELEASE measure")
+            answer["summary"] = summary
         record(
             db,
             mid,
@@ -98,10 +122,11 @@ def handle_turn(store, db, job, answer):
                 "task": ident,
                 "intent": question["intent"],
                 "text": str(answer.get("summary", ""))[:32000],
+                **details,
             },
             ident,
         )
-        # Enforce read-only intent even if an otherwise valid model response proposes work.
+        # Only execution turns may dispatch general actions.
         if question["intent"] != "execute":
             return
     actions = answer.get("actions", [])
@@ -273,8 +298,13 @@ def finish(
                 attach(store, db, mid, Artifact(run=ident, path=file), ident)
             if scores:
                 score(db, mid, *scores, source=ident, origin="program")
+            if task["kind"] == "run":
+                evaluation.evaluate_new_run(store, db, mid, row)
             if answer and m["state"] not in ("stopping", "stopped"):
                 handle_turn(store, db, row, answer)
+                if answer.get("summary") and str(answer["summary"]) != summary:
+                    summary = str(answer["summary"])
+                    db.execute("UPDATE tasks SET summary=? WHERE id=?", (summary[:8000], ident))
         record(
             db,
             mid,

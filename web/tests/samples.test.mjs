@@ -79,3 +79,10 @@ test('explicit inclusion copies only selected sample fields to the editable draf
   assert.equal(item.B.output,'5');
   assert.doesNotMatch(prompt,/other|private_note|do not include/);
 });
+
+test('ranking scores include negative margins and zero, without treating them as probabilities',()=>{
+  const samples=parseSamples(lines(sample('x',true,{positive_score:-0.2}),sample('y',true,{positive_score:0,positive_label:'yes'})));
+  assert.equal(samples.get('x').positive_score,-0.2);
+  assert.equal(samples.get('y').positive_score,0);
+  assert.throws(()=>parseSamples(lines(sample('x',true,{positive_score:'0.5'}))), /格式/);
+});

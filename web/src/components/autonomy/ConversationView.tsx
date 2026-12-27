@@ -49,12 +49,12 @@ export function ConversationView({ snapshot, initialTask, onTask, onNode, timezo
       case 'discussion': case 'start': title = b.goal; break;
       case 'round': title = '开始新一轮 · Agent 任务上限 ' + (b.limits.turns ?? '不限') + ' · 实验运行上限 ' + (b.limits.runs ?? '不限'); break;
       case 'change': title = [b.mode ? '切换到' + modes[b.mode] : '调整探索设置', b.reason].filter(Boolean).join(' · '); break;
-      case 'protocol': title = '登记评测协议 · ' + b.name; break;
+      case 'protocol': if (!b.request) title = '登记评测条件 · ' + b.name; break;
       case 'lead_reply': if (!activity.has(b.task)) title = b.text; break;
       case 'idea': if (e.source === 'human') title = '提出想法 · ' + b.text; break;
     }
     if (title) entries.push({id:e.id, at:e.created, title, role:e.source === 'human' ? '你' :
-      e.source === 'coding-agent' ? 'Coding Agent' : activity.get(e.source)?.role || (e.kind === 'lead_reply' ? 'Lead' : '系统')});
+      e.source === 'local' ? '本地复评' : e.source === 'coding-agent' ? 'Coding Agent' : activity.get(e.source)?.role || (e.kind === 'lead_reply' ? 'Lead' : '系统')});
   }
   const needle = query.trim().toLowerCase();
   const visible = entries.sort((a,b) => a.at-b.at).filter(entry => {

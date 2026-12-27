@@ -27,7 +27,9 @@ export function catalog(snapshot: MissionSnapshot) {
       const items = files.get(b.run) ?? [];
       items.push(event);
       files.set(b.run, items);
-      if (/^samples\.jsonl?$/i.test(b.name)) samples.set(b.run, event);
+      if (b.name==='samples.scored.jsonl'||(/^samples\.jsonl?$/.test(b.name)&&samples.get(b.run)?.body.name!=='samples.scored.jsonl')) {
+        samples.set(b.run, event);
+      }
     }
   }
   const superseded = new Set(protocols.map(p=>p.body.supersedes));
@@ -40,6 +42,22 @@ export type Catalog = ReturnType<typeof catalog>;
 export function recipe(group: GroupEvent): BatchCommand {
   const { members, only, plan_id, ...command } = group.body;
   return { ...command, force:false, start:false };
+}
+
+export function matrixMetrics(data:Catalog, cells:BatchCell[]|null) {
+  const protocols = new Set(cells ? cells.map(c=>c.protocol) : [...data.scores.values()].map(s=>s.body.protocol));
+  const keys = new Set<string>();
+  for (const p of data.protocols) {
+    if (p.body.derived_from) {
+      if (cells && !protocols.has(p.body.derived_from)) continue;
+      for (const score of data.scores.values()) if(score.body.protocol===p.id) {
+        for(const k of Object.keys(score.body.values)) keys.add(k);
+      }
+    } else if (protocols.has(p.id)) {
+      for (const k of Object.keys(p.body.directions)) keys.add(k);
+    }
+  }
+  return [...keys];
 }
 
 export function describeParams(variant: RunParams) {
@@ -106,17 +124,39 @@ export function buildMatrix(
     r.cells.set(key,m);
   }
   if (plan) {
+    // Each re-evaluation has its own immutable definition. Never mix attempts
+    // from an older formula into a newer one to fill a missing seed.
+    const latest = new Map<string,string>();
+    const runs = new Set(plan.map(item=>item.task));
+    const byProtocol = new Map<string,Map<string,Score>>();
+    for (const score of data.scores.values()) {
+      if (!runs.has(score.body.run)||score.body.origin!=='program'||score.body.values[metric]==null) continue;
+      const proto=protocolById.get(score.body.protocol);
+      const source=proto?.body.derived_from;
+      if (!source || !proto) continue;
+      const results=byProtocol.get(proto.id)??new Map<string,Score>();
+      results.set(score.body.run,score);
+      byProtocol.set(proto.id,results);
+    }
+    // Later runs can still use an older persistent rule. Choose the definition
+    // by its registration date within this group, not the last score to arrive.
+    for (const p of data.protocols) {
+      if(p.body.derived_from&&byProtocol.has(p.id)) latest.set(p.body.derived_from,p.id);
+    }
     for (const item of plan) {
       if (!item.protocol) continue;
       const cp = item.checkpoint && inputById.get(item.checkpoint);
+      const revision=latest.get(item.protocol);
+      const selected=revision ? (item.task ? byProtocol.get(revision)?.get(item.task) : undefined)
+        : item.score ? data.scores.get(item.score) : undefined;
       const variant = describeParams(item.variant);
       const id = JSON.stringify([item.node,item.checkpoint,Object.entries(item.variant).sort()]);
       insert({
         id, node:item.node, title:cp ? cp.name : nodeLabels.get(item.node) ?? item.node,
         detail:[cp ? cp.version : '', variant].filter(Boolean).join(' · '),
-      },item.protocol,'program',{
-        key:item.key, task:item.task, state:item.state, attempts:item.attempts, seed:item.seed, eligible:item.eligible,
-        score:item.state==='done' && item.score ? data.scores.get(item.score) : undefined,
+      },revision??item.protocol,'program',{
+        key:item.key, task:item.task, state:item.state, attempts:item.attempts, seed:item.seed, eligible:!revision&&item.eligible,
+        score:item.state==='done' ? selected : undefined,
       });
     }
   } else {
@@ -163,7 +203,7 @@ export function delta(cell:Measurement, baseline:Measurement | undefined) {
   return cell.mean-baseline.mean;
 }
 
-const percentage = (metric:string)=>['acc','accuracy','recall','precision','f1'].includes(metric);
+const percentage = (metric:string)=>['acc','accuracy','recall','precision','f1','specificity','fnr','fpr'].includes(metric);
 
 export function formatDelta(metric:string, value:number) {
   const number=Math.abs(value);
@@ -172,6 +212,7 @@ export function formatDelta(metric:string, value:number) {
 }
 
 export function formatEstimate(metric:string, value:number) {
+  if (metric==='roc_auc') return value.toFixed(4);
   return percentage(metric) && value>=0 && value<=1
     ? (value*100).toFixed(2)+'%' : String(Number(value.toFixed(6)));
 }

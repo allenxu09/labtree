@@ -21,6 +21,8 @@ with (out / "samples.jsonl").open("w") as stream:
             "expected": "圆内" if expected else "圆外",
             "output": "圆内" if predicted else "圆外",
             "correct": predicted == expected,
+            "positive_label": "圆内",
+            "positive_score": row["positive_score"],
         }
         stream.write(json.dumps(sample, ensure_ascii=False) + "\n")
 print(

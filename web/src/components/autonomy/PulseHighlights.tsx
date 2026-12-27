@@ -210,7 +210,8 @@ function highlights(snapshot: MissionSnapshot, routes: NodeSummary[], since: num
   const results=fresh.filter(e=>e.kind==='score'&&e.body.origin==='program');
   if (results.length>1) {
     const versions=new Set(results.map(e=>e.body.node).filter(Boolean)).size;
-    const protocols=new Set(results.map(e=>e.body.protocol)).size;
+    const definitions=new Map(snapshot.events.filter(e=>e.kind==='protocol').map(e=>[e.id,e.body.derived_from || e.id]));
+    const protocols=new Set(results.map(e=>definitions.get(e.body.protocol)||e.body.protocol)).size;
     rows.push({
       icon:CheckCircle2,
       text:[versions&&versions+' 个方案版本', protocols+' 个基准', '新增 '+results.length+' 条自动评分'].filter(Boolean).join(' · '),

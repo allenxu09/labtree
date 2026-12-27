@@ -88,7 +88,7 @@ interface PulseViewProps {
   snapshot: MissionSnapshot | null;
   insights: MissionInsightsResponse | null;
   nodes: AutonomyNode[];
-  onSettings: (tab: 'mission' | 'protocols') => void;
+  onSettings: (tab: 'mission') => void;
   client: AutonomyClient | null;
   isDemo: boolean;
   lastVisitedSec: number;
@@ -851,12 +851,12 @@ export function PulseView({
                 )}
                 {overviewSubTab === 'scores' && (
                   <div className="flex flex-col gap-5">
-                    <button type="button" onClick={() => onSettings('protocols')}
+                    <button type="button" onClick={onEvaluations}
                       className="self-start text-sm font-medium text-ink-2 hover:text-ink hover:underline">
-                      {cohorts.length ? '管理评测协议' : '新建评测协议'} <ArrowUpRight className="inline size-3.5" />
+                      描述评测需求 <ArrowUpRight className="inline size-3.5" />
                     </button>
                     {cohorts.length === 0 ? (
-                      <div className="py-4 text-copy-13 text-ink-3">当前探索暂无量化评测协议。</div>
+                      <div className="py-4 text-copy-13 text-ink-3">当前目标还没有评测记录。</div>
                     ) : (
                       [...cohorts].reverse().map((c) => (
                         <div key={c.protocolId} className="flex flex-col gap-1.5">

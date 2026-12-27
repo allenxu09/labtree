@@ -1627,7 +1627,8 @@
             "enum": [
               "discuss",
               "suggest",
-              "execute"
+              "execute",
+              "evaluate"
             ],
             "title": "Intent",
             "type": "string"

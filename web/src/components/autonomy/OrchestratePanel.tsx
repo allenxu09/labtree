@@ -25,7 +25,7 @@ interface OrchestratePanelProps {
   isDemo: boolean;
   preset?: OrchestratePreset | null;
   onClose: () => void;
-  onSettings: (tab: 'mission' | 'protocols') => void;
+  onSettings: (tab: 'mission' | 'evaluations') => void;
   onExecuteAction: (cmd: AutonomyCommand) => Promise<{ id: string }>;
 }
 
@@ -74,7 +74,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
   const targets = Object.entries(index.targets ?? {}).filter(([, entry]) => entry.commands.length);
   const [target, setTarget] = useState(targets[0]?.[0] ?? '');
   const machine = index.targets?.[target];
-  const available = snapshot.events.filter((e) => e.kind === 'protocol');
+  const available = snapshot.events.filter((e) => e.kind === 'protocol' && !e.body.derived_from);
   const protocols = kind !== 'run' ? available : available.filter((e) =>
     !e.body.evaluator || machine?.evaluators.includes(String(e.body.evaluator)));
   const handoffs = snapshot.tasks.filter(canHandoff);
@@ -223,7 +223,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
                 </Field>
               </div>
               <div className={columns}>
-                <Field label="评测协议">
+                <Field label="现有基准">
                   <select className={control} name="protocol" key={target}>
                     <option value="">暂不评测</option>
                     {protocols.map(({ id, body }) => <option key={id} value={id}>{String(body.name)}</option>)}
@@ -266,7 +266,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
             </Disclosure>}
             {inherited && evidence.length > 0 && <Disclosure label="引用证据"><CheckList name="inputs" items={evidence} /></Disclosure>}
           {kind === 'run' && !protocols.length && (
-            <button type="button" className="justify-self-start text-copy-13 hover:underline" onClick={() => onSettings('protocols')}>新建评测协议 ↗</button>
+            <button type="button" className="justify-self-start text-copy-13 hover:underline" onClick={() => onSettings('evaluations')}>描述评测需求 ↗</button>
           )}
         </div>
       }

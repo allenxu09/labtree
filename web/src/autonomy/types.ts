@@ -198,6 +198,10 @@ export interface MemoryBody {
 
 export interface ProtocolBody {
   op: 'protocol';
+  derived_from?:string;
+  positive_label?:string|null;
+  metrics?:Record<string,{expression:string;direction:'max'|'min'}>;
+  request?:string;
   command?: string | null;
   dataset_version?: string;
   params?: RunParams;
@@ -464,7 +468,7 @@ export type AutonomyCommand =
   | CheckpointBody
   | BatchCommand
   | { op: 'next_round'; instruction: string; limits: Budget }
-  | { op: 'lead'; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute'; text: string; targets: string[] }
+  | { op: 'lead'; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute' | 'evaluate'; text: string; targets: string[] }
   | {
       op: 'idea';
       text: string;

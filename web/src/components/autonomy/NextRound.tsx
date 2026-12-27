@@ -43,7 +43,7 @@ export function NextRound({ snapshot, client, submit, cancel }: {
       {resourceChange && <p role="alert" className="text-copy-13 text-red">本轮沿用现有 GPU 和费用授权，请移除超出授权的要求。</p>}
       <div className="flex flex-wrap items-center gap-2">
         <span className="mr-auto text-copy-13 text-ink-2">
-          {spec.mode==='autonomous'?'自主探索':'辅助探索'} · {spec.providers[0] || '手动派发'} · 沿用当前目标和评测协议
+          {spec.mode==='autonomous'?'自主探索':'辅助探索'} · {spec.providers[0] || '手动派发'} · 沿用当前目标和评测条件
           {limits.gpus > 0 && ' · ' + limits.gpus + ' GPU'}
           {spec.limits.gpu_hours != null && ' · ' + spec.limits.gpu_hours + ' GPU 小时'}
         </span>

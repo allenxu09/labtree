@@ -60,7 +60,7 @@ def select(
     if task["kind"] == "lead":
         lane = "lead"
         if question and question["intent"] != "execute":
-            lane = "discussion"
+            lane = "evaluation" if question["intent"] == "evaluate" else "discussion"
     elif req.edit and req.node and req.context not in ("review", "fresh"):
         lane = "edit:" + req.node
     # A tool/model, role, command grant or context-policy change is a clean boundary.

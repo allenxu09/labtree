@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  buildMatrix, catalog, delta, exportMatrix, formatDelta, measureText,
+  buildMatrix, matrixMetrics, catalog, delta, exportMatrix, formatDelta, measureText,
 } from '../src/autonomy/evaluation.ts';
 import { groupCells } from '../src/autonomy/runs.ts';
 
@@ -66,4 +66,26 @@ test('exports include evidence scope, coverage and constraints and escape spread
   assert.match(dump('md'),/\\\| &lt;b&gt; &amp;/);
   assert.match(dump('tex'),/bench\\_1/);
   assert.match(dump('tex'),/\\& 1\\%/);
+});
+
+test('re-evaluation offers new metrics without merging stale formulas, masking zeros, or rerunning the source',()=>{
+  const original=score('a',.71);
+  const derived=(id)=>event('protocol',id,{name:'bench_1',derived_from:'p',directions:{roc_auc:'max'}});
+  const measured=(id,run,protocol,value)=>event('score',id,{run,protocol,origin:'program',values:{roc_auc:value}});
+  const source=catalog(setup([original, score('b',.6), derived('v1'), measured('old','a','v1',.73),
+    derived('v2'),measured('new','a','v2',0),measured('late','b','v1',.80),
+    derived('v3'),measured('another-group','z','v3',1)]));
+  const cells=[cell('A',0,'a'),cell('A',1,'b')];
+  assert.deepEqual(matrixMetrics(source,cells),['accuracy','loss','roc_auc']);
+  const stats=buildMatrix(source,[],'roc_auc',cells);
+  assert.equal(stats.columns[0].protocol.id,'v2');
+  const result=stats.rows[0].cells.get(stats.columns[0].id);
+  assert.equal(result.count,1);
+  assert.equal(result.mean,0);
+  assert.equal(result.entries[0].score.id,'new');
+  assert.ok(!result.entries[1].score && !result.entries[1].eligible);
+  const other=buildMatrix(source,[],'roc_auc',[cell('A',0,'z')]);
+  assert.equal(other.columns[0].protocol.id,'v3');
+  const before=buildMatrix(source,[],'accuracy',cells);
+  assert.equal(before.rows[0].cells.get(before.columns[0].id).entries[0].score.id,original.id);
 });

@@ -199,7 +199,8 @@ function SampleDetails({ row: { id, left, right, reason }, compare }: { row: Sam
               <SampleField label="输出" value={sample.output}/>
             </dl>
             <div className="flex flex-wrap gap-x-3 text-xs text-ink-2">
-              <span>得分 {sample.score ?? '—'}</span>
+              {sample.positive_score!=null&&<span>排序分数{sample.positive_label?'（'+sample.positive_label+'）':''} {Number(sample.positive_score.toPrecision(6))}</span>}
+              {sample.score!=null&&<span>得分 {sample.score}</span>}
               <span>耗时 {sample.elapsed_ms === undefined ? '—' : `${sample.elapsed_ms} ms`}</span>
               <span>输出 {i ? b : a} 字符</span>
             </div>

@@ -14,6 +14,7 @@ export interface ParsedRoute {
   nodeId: string | null;
   chartKey: string | null;
   runId: string | null;
+  metric: string;
   goalId: string | null;
   nosse: boolean;
 }
@@ -121,12 +122,13 @@ export function parseLocation(
   const nosse = params.get('nosse') === '1';
 
   const runId = tab === 'runs' || tab === 'artifacts' ? params.get('run') || null : null;
+  const metric = tab==='evaluations' ? params.get('metric') || '' : '';
   const goalId = params.get('goal') || null;
   const blind=tab==='compare' && params.get('blind')==='1';
   const comparison=tab==='compare' && !blind
     ? {left:params.get('left'),right:params.get('right')}
     : {left:null,right:null,blind};
-  return { projectSlug, tab, nodeId, chartKey, runId, goalId, comparison, nosse };
+  return { projectSlug, tab, nodeId, chartKey, runId, metric, goalId, comparison, nosse };
 }
 
 export function buildRouteUrl(opts: {
@@ -136,6 +138,7 @@ export function buildRouteUrl(opts: {
   nodeId?: string | null;
   chartKey?: string | null;
   runId?: string | null;
+  metric?: string;
   goalId?: string | null;
   nosse?: boolean;
 }): string {
@@ -150,6 +153,7 @@ export function buildRouteUrl(opts: {
     if (opts.tab==='compare' && opts.comparison?.right) params.set('right',opts.comparison.right);
   }
   if (opts.tab === 'charts' && opts.chartKey) params.set('chart', opts.chartKey);
+  if (opts.tab==='evaluations' && opts.metric) params.set('metric', opts.metric);
   if (opts.goalId) params.set('goal', opts.goalId);
   if ((opts.tab === 'runs' || opts.tab === 'artifacts') && opts.runId) params.set('run', opts.runId);
   if (opts.nosse) params.set('nosse', '1');

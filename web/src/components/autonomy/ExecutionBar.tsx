@@ -228,8 +228,8 @@ export function ExecutionBar({
                 <div className="space-y-4 py-3">
                   {!conversation.length && <p className="text-ink-2">尚无对话。可以从一个问题开始。</p>}
                   {conversation.map((event) => {
-                    const sender = event.kind === 'lead_reply' ? 'Lead' : event.kind === 'message' ?
-                      (event.source === 'human' ? '你 · 留言' : event.source === 'coding-agent' ? 'Coding Agent' : event.source) : '你 · ' + intents[event.body.intent as Intent]?.[0];
+                    const sender = event.kind === 'lead_reply' ? (event.body.local?'本地复评':'Lead') : event.kind === 'message' ?
+                      (event.source === 'human' ? '你 · 留言' : event.source === 'coding-agent' ? 'Coding Agent' : event.source) : '你 · ' + (event.body.intent==='evaluate'?'评测':intents[event.body.intent as Intent]?.[0]);
                     const job = event.kind === 'lead' && events.find((e) => e.kind === 'queued' && e.source === event.id);
                     const pending = job && !conversation.some((e) => e.body.target === event.id) && tasks.find((t) => t.id === job.body.task);
                     return (

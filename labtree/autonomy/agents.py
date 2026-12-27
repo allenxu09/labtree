@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import continuity, profiles
+from . import continuity, evaluation, profiles
 from .evidence import overview
 from .insights import choices, recall, strategies
 from .service import lead_request
@@ -210,6 +210,23 @@ def prompt(store, db, task, session=None):
     question = lead_request(db, task)
     parts = [BASE]
     ref = SKILLS / "references" / "exploration.md"
+    if question and question["intent"] == "evaluate":
+        # No general Lead actions, project-wide history, or raw sample values.
+        scoped = {
+            "goal": spec["goal"],
+            "request": question,
+            "inputs": evaluation.describe_inputs(store, db, view),
+            "approved": {
+                k: {"commands": list(t.commands), "evaluators": list(t.evaluators)}
+                for k, t in access_for(store).targets.items()
+            },
+            "protocols": [
+                {"id": e["id"], **{k: v for k, v in e["body"].items() if k != "evaluators"}}
+                for e in view["events"] if e["kind"] == "protocol" and not e["body"].get("derived_from")
+            ][-24:],
+            "versions": {e["body"]["node"]: e["body"]["title"] for e in view["events"] if e["kind"] == "fork"},
+        }
+        return bounded_prompt([(ref.parent / "design-evaluation.md").read_text()], scoped)
     if question and question["intent"] != "execute":
         purpose = (
             "Answer the question" if question["intent"] == "discuss" else "Suggest options and tradeoffs"

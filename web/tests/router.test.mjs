@@ -34,3 +34,11 @@ test('a named comparison survives Back or reload but blind mode hides the versio
   assert.match(blind,/blind=1/);
   assert.doesNotMatch(blind,/node=|left=|right=|artifact-/);
 });
+
+test('a metric deep link stays scoped to its goal and only to evaluation pages',()=>{
+  const options={projectName:'示例',metric:'roc_auc',goalId:'m1'};
+  for (const tab of ['evaluations','compare','runs']) {
+    const u=new URL(buildRouteUrl({...options,tab}),'http://localhost/');
+    assert.equal(parseLocation(u.pathname,u.search).metric,tab==='evaluations'?'roc_auc':'');
+  }
+});

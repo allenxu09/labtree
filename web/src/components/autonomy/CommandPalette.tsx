@@ -43,7 +43,7 @@ export function CommandPalette({ open, nodes, snapshot, research, readOnly, onSe
     if (!open) return [];
     const tabs: NavView[] = readOnly ? snapshotPages : [...primaryPages, ...(snapshot ? goalPages : []), ...(research ? researchPages.slice(snapshot?1:0) : []), 'settings'];
     const out: PaletteItem[] = tabs.map(page => ({
-      id:page, kind:'page', page, title:pages[page][0], subtitle:page === 'settings' ? '探索设置 · 模型 · 预算 · 评测协议' : '工作区',
+      id:page, kind:'page', page, title:pages[page][0], subtitle:page === 'settings' ? '目标设置 · 模型 · 预算' : page==='evaluations'?'描述评测需求 · 指标与结果':'工作区',
     }));
     for (const node of nodes) {
       out.push({id:node.id, kind:'node', title:node.title, subtitle:'节点 · '+node.id});

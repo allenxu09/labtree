@@ -119,6 +119,19 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 
 GPU 任务的 `claimed` 事件和 `task.usage.gpu_hourly_usd` 记录领取时的已知价格。`usage.round_gpu` 分别给出本轮已用 `seconds`、含预留的 `committed_seconds`、估算 `estimated_usd` 与含预留的 `committed_usd`。任一已用任务价格未知时金额为 `null`。估算与供应商上报的 `reported_usd` 分离，详见[调度和预算范围](COMPUTE.md)。
 
+### 自然语言评测
+
+向当前目标的 `POST /missions/{mid}/actions` 发送用户描述，或运行以下命令。
+
+```sh
+labtree action MID '{"op":"lead","intent":"evaluate","text":"更怕漏判，同时检查排序质量，以后每次都看"}' --key my-evaluation-1
+```
+
+- 对 `discussion` 和 `completed` 另加 `"after_completion":true`。有授权模型的辅助或自主目标会单独调用一次 Lead。活跃目标占用本轮调用额度，结束后的评测保留原目标状态。此请求不重启调度器、不派发实验、不接受通用 `actions`。
+- 返回的 `id` 是 `lead` 事件。查看 `lead_reply.body.target` 匹配的回执。计算状态在 `text`，模型选择指标的说明在 `rationale`。手动或无模型目标只能按名称本地复评常用指标，回执带 `local: true`，没有模型任务。
+- Lead 可以提供 `evaluation` 公式，或使用同一执行目标已获准的命令及评测器注册新基准。计算器只解释受限的聚合运算。缺少字段、分母为零或无法校验文件时会说明原因，不生成该分数。每份样本文件上限 8 MiB，一次请求最多 256 次运行、64 MiB。
+- `evaluation` 事件记录请求、方案、已计算项和缺失原因。复评的 `protocol.derived_from` 引用原基准，未指定基准时按运行隔离。`score` 引用原运行和样本文件，来源为 `program`。指定持续评测时，匹配的新运行完成后按最近的长期方案记录 `evaluation_update`，不消耗新的模型调用。详见[样本要求和复评示例](EXPERIMENTS.md)。
+
 ### 登记输入、评测和实验组
 
 使用已启用的独立项目。完整运行示例见[从零跑 CPU 评测](EXPERIMENTS.md)。以下前两行分别提交至 `/missions/{mid}/actions`，将返回的实际 ID 代入第三行，先提交至 `/missions/{mid}/plan`。命令和评测器名称来自同一目标机器的本机策略。
@@ -233,7 +246,7 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 
 ### 长期目标与多轮运行
 
-项目共享代码、数据、授权和实验树。每个 `mission` 代表一个长期目标，有独立的对话、节点引用、评测协议和预算。已有的 mission ID 沿用原值。创建 `discussion` 目标不会启动调度器，也不会开始计时。可使用上面的只读追问功能。人可以手动登记方案版本（`fork`）、输入版本（`checkpoint`）和基准（`protocol`）。仅登记版本不会派发任务，运行仍需显式开始一轮。
+项目共享代码、数据、授权和实验树。每个 `mission` 代表一个长期目标，有独立的对话、节点引用、评测协议和预算。已有的 mission ID 沿用原值。创建 `discussion` 目标不会启动调度器，也不会开始计时。可使用上面的只读追问功能。网页可登记方案版本（`fork`）、输入版本（`checkpoint`），在「评测」描述需求让 Lead 定义基准。底层接口保留 `protocol` 供已有脚本使用。仅登记版本不会派发任务，运行仍需显式开始一轮。
 
 用户可对 discussion、completed、stopped 状态的目标提交 `next_round`。此动作在同一目标中启动新一轮并沿用工具、协议与授权。先检查所有旧任务是否已退出。新一轮的时间、实验和 Agent 任务限额独立计算，GPU 和费用上限沿用原授权。列表仍保留旧轮次的任务。通过 `mission.round`、`mission.round_started` 和日志中的 `round` 事件定位边界。相同请求重试需复用 Idempotency-Key。
 

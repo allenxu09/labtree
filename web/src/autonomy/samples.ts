@@ -8,6 +8,8 @@ export interface Sample {
   output: string;
   correct: boolean;
   score?: number;
+  positive_label?:string;
+  positive_score?:number;
   elapsed_ms?: number;
 }
 
@@ -34,6 +36,8 @@ export function parseSamples(text: string): Map<string, Sample> {
     if (samples.has(row.id)) throw new Error(`${location}的样本 ID 重复`);
     if (typeof row.input !== 'string' || typeof row.output !== 'string' || typeof row.correct !== 'boolean'
       || (row.expected !== undefined && typeof row.expected !== 'string')
+      || (row.positive_score!==undefined&&!Number.isFinite(row.positive_score))
+      || (row.positive_label!==undefined&&typeof row.positive_label!=='string')
       || (row.score !== undefined && !Number.isFinite(row.score))
       || (row.elapsed_ms !== undefined && (!Number.isFinite(row.elapsed_ms) || row.elapsed_ms < 0))) {
       throw new Error(`${location}的输入、输出、评判或指标格式有误`);

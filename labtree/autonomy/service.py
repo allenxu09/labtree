@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import batches, budget
+from . import batches, budget, evaluation
 from . import schema as s
 from .evidence import allocated_count, attach, evaluator_version, score
 from .resources import gpu_budget, price_block, release
@@ -364,6 +364,21 @@ def control(db, mid, cmd, source):
 
 
 def ask_lead(store, db, mid, cmd):
+    if cmd.intent == "evaluate":
+        m, spec = mission(db, mid)
+        if m["state"] not in ("active", "waiting", "discussion", "completed") or spec.ideas_only:
+            raise ValueError("当前目标暂不能发起评测。")
+        if cmd.targets:
+            raise ValueError("在评测描述中指定当前目标下的方案即可。")
+        if not spec.providers or spec.mode == "manual":
+            request = record(db, mid, "lead", cmd.model_dump())
+            evaluation.local_request(store, db, mid, request, cmd.text)
+            return request
+        if db.execute(
+            "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "
+            "('queued','held','starting','running','stopping','killing','unknown')", (mid,)
+        ).fetchone():
+            raise ValueError("请等当前 Lead 任务结束再提交评测要求。")
     if cmd.after_completion:
         m, spec = mission(db, mid)
         if m["state"] not in ("completed","discussion") or cmd.intent == "execute" or not spec.providers:
@@ -402,6 +417,48 @@ def lead_request(db, job):
     if row:
         return {"id": row["id"], **json.loads(row["body"])}
     return None
+
+
+def protocol_body(store, db, mid, cmd):
+    raw = cmd.model_dump()
+    if cmd.command:
+        batches.validate_params(cmd.params)
+        if not any(cmd.command in t.commands and cmd.evaluator in t.evaluators
+                   for t in access_for(store).targets.values()):
+            raise ValueError("没有同时授权此命令和评测器的运行目标。")
+    if cmd.supersedes:
+        scoped(db, mid, cmd.supersedes, "protocol")
+    raw["evaluators"] = {
+        k: evaluator_version(store, t.evaluators[cmd.evaluator])
+        for k, t in access_for(store).targets.items()
+        if cmd.evaluator in t.evaluators
+    }
+    if cmd.evaluator and not raw["evaluators"]:
+        raise ValueError("Evaluator must be approved locally")
+    return raw
+
+
+def apply_evaluation(store, db, mid, source, request, answer):
+    # This path is available only for a user-requested evaluation turn.
+    if answer.get("actions"):
+        raise ValueError("评测请求不能派发任务或执行通用操作。")
+    plan = answer.get("evaluation")
+    registration = answer.get("protocol")
+    if plan and registration:
+        raise ValueError("每次评测只登记一种实现。")
+    if registration:
+        cmd = s.Protocol.model_validate(registration)
+        if not cmd.command or cmd.supersedes:
+            raise ValueError("新评测必须使用已授权的命令和评测器，原版本保持不变。")
+        raw = protocol_body(store, db, mid, cmd)
+        ident = record(db, mid, "protocol", raw | {"request": request}, source)
+        summary = f"已登记“{cmd.name}”，待运行验证。没有启动新任务。"
+        record(db, mid, "evaluation", {"request": request, "protocols": [ident], "summary": summary}, source)
+        return summary
+    if plan:
+        spec = evaluation.Evaluation.model_validate(plan)
+        return evaluation.evaluate(store, db, mid, request, spec, source)
+    return "评测未执行。" + str(answer.get("summary") or "需要补充评测要求。")[:1200]
 
 
 def apply(store, db, mid, cmd, source="human", request_id=None):
@@ -576,20 +633,7 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
         ident = score(db, mid, cmd, source, "human" if source == "human" else "agent")
     else:
         if isinstance(cmd, s.Protocol):
-            if cmd.command:
-                batches.validate_params(cmd.params)
-                if not any(cmd.command in t.commands and cmd.evaluator in t.evaluators
-                           for t in access_for(store).targets.values()):
-                    raise ValueError("没有同时授权此命令和评测器的运行目标。")
-            if cmd.supersedes:
-                scoped(db, mid, cmd.supersedes, "protocol")
-            raw["evaluators"] = {
-                k: evaluator_version(store, t.evaluators[cmd.evaluator])
-                for k, t in access_for(store).targets.items()
-                if cmd.evaluator in t.evaluators
-            }
-            if cmd.evaluator and not raw["evaluators"]:
-                raise ValueError("Evaluator must be approved locally")
+            raw = protocol_body(store, db, mid, cmd)
         if isinstance(cmd, s.Feedback) and cmd.kind == "correction":
             if not cmd.targets:
                 raise ValueError("Reference the feedback being corrected")

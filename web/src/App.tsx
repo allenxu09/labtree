@@ -37,7 +37,6 @@ import { ConnectDialog } from './components/autonomy/ConnectionBar';
 import { ControlConfirmModal } from './components/autonomy/ControlConfirmModal';
 import { ExecutionBar } from './components/autonomy/ExecutionBar';
 import { MissionForm } from './components/autonomy/MissionForm';
-import { ProtocolSettings } from './components/autonomy/ProtocolSettings';
 import { PulseView } from './components/autonomy/PulseView';
 import { BriefModal } from './components/BriefModal';
 import { GpuPopover } from './components/GpuPopover';
@@ -87,8 +86,8 @@ const RunsView = lazy(()=>import('./components/autonomy/RunsView').then(m=>({def
 const ArtifactsView = lazy(()=>import('./components/autonomy/ArtifactsView').then(m=>({default:m.ArtifactsView})));
 const ComputeView = lazy(()=>import('./components/autonomy/ComputeView').then(m=>({default:m.ComputeView})));
 
-type SettingsTab = 'mission' | 'protocols' | ProjectTab;
-const sections = {mission:'目标设置', protocols:'评测协议', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
+type SettingsTab = 'mission' | ProjectTab;
+const sections = {mission:'目标设置', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
 const formPages: NavView[] = ['settings', 'new-mission', 'dispatch'];
 
 function currentRoute() {
@@ -115,6 +114,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(initialRouteRef.current.nodeId);
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadUserPrefs());
   const { reducedMotion } = useAppearance(prefs);
+  const [metric,setMetric]=useState(initialRouteRef.current.metric);
   const [runId,setRunId] = useState(initialRouteRef.current.runId);
   const [selectedTab, setNav] = useState<NavView>(() => {
     if (initialRouteRef.current.tab) return initialRouteRef.current.tab;
@@ -235,6 +235,7 @@ export default function App() {
         nodeId?: string | null;
         chartKey?: string | null;
         runId?: string | null;
+        metric?:string;
         goalId?: string | null;
         comparison?: ComparisonLink;
       },
@@ -246,6 +247,7 @@ export default function App() {
         nodeId: opts.nodeId,
         chartKey: opts.chartKey,
         runId: opts.runId,
+        metric: opts.metric,
         goalId: opts.goalId,
         comparison:opts.comparison,
         nosse: initialRouteRef.current.nosse,
@@ -304,7 +306,8 @@ export default function App() {
         if (!routeHydratedRef.current) {
           routeHydratedRef.current = true;
           if (!initialRouteRef.current.tab) {
-            if (savedUi.lastTab) setNav(savedUi.lastTab);
+            if (data.benchmark_preview) setNav('pulse');
+            else if (savedUi.lastTab) setNav(savedUi.lastTab);
             else if (data.nodes.length && loadUserPrefs().defaultTab === 'pulse') setNav('overview');
           }
           if (savedUi.seriesMode) {
@@ -484,13 +487,13 @@ export default function App() {
         tab: nav,
         nodeId: routeNodeId,
         chartKey: nav === 'charts' ? expandedChartKey : null,
-        runId,
+        runId, metric,
         goalId: autonomy.activeMissionId ?? parseLocation().goalId,
         comparison:compareInit,
       },
       'replace',
     );
-  }, [stateKey, nav, routeNodeId, expandedChartKey, runId, compareInit, autonomy.activeMissionId, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
+  }, [stateKey, nav, routeNodeId, expandedChartKey, runId, metric, compareInit, autonomy.activeMissionId, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
 
   // Persist tab & node selection per project
   useEffect(() => {
@@ -506,6 +509,7 @@ export default function App() {
     const onPopState = async () => {
       const parsed = currentRoute();
       setRunId(parsed.runId);
+      setMetric(parsed.metric);
       setCompareInit(parsed.comparison);
       if (parsed.goalId && parsed.goalId !== autonomy.activeMissionId && !demo &&
           parsed.projectSlug === toProjectSlug(stateKey) && autonomy.index.missions.some(m=>m.id===parsed.goalId)) {
@@ -1075,7 +1079,8 @@ export default function App() {
     if(!autonomy.hasToken && !demo) setConnectOpen(true);
     else handleSelectTab('new-mission');
   }
-  const openSettings = (tab: SettingsTab = 'mission') => {
+  const openSettings = (tab: SettingsTab | 'evaluations' = 'mission') => {
+    if (tab==='evaluations') {handleSelectTab('evaluations');return}
     if (autonomy.preview) {setConnectOpen(true);return}
     setSettingsTab(tab);
     handleSelectTab('settings');
@@ -1103,7 +1108,7 @@ export default function App() {
   const canBrowse = (nav === 'explore' || nav === 'compare') && !!state?.nodes.length && !parseLocation().goalId;
   const needsConnection = nav !== 'settings' && isAutonomyView && !canBrowse && !demo && !autonomy.client;
   const welcome = showLauncher || needsConnection;
-  const currentSection = !autonomy.snapshot && (settingsTab==='mission'||settingsTab==='protocols') ? 'project' : settingsTab;
+  const currentSection = !autonomy.snapshot && settingsTab==='mission' ? 'project' : settingsTab;
   const workerRunning = !!autonomy.index.worker?.running;
   const inResearch = !!state && !isAutonomyView && !welcome;
   const landing = welcome && (showLauncher || !state?.nodes.length);
@@ -1128,12 +1133,13 @@ export default function App() {
     if (nav !== 'compare') setCompareInit(prev=>prev.left||prev.right||prev.blind?{left:null,right:null}:prev);
     if (nav !== 'dispatch') setOrchestrate(null);
     if (nav !== 'new-mission') setScope(undefined);
+    if (nav !== 'evaluations') setMetric('');
   }, [nav]);
   useEffect(()=>{
     if(!demo) return;
-    const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode,runId,comparison:compareInit});
+    const target=buildRouteUrl({projectName:'example',tab:nav,nodeId:demoNode,runId,metric,comparison:compareInit});
     window.history.replaceState(nav==='compare'&&compareInit.blind?{pair:compareInit}:null,'',demoUrl(target,autonomy.activeMissionId));
-  },[demo,nav,demoNode,runId,compareInit,autonomy.activeMissionId]);
+  },[demo,nav,demoNode,runId,metric,compareInit,autonomy.activeMissionId]);
   useEffect(()=>{
     setHighlightedFeedbackId(null);
     setPendingControl(null);
@@ -1221,7 +1227,7 @@ export default function App() {
               {nav === 'settings' && (
                 <SectionTabs label="设置分类" className="mb-5 pt-2"
                   options={(Object.keys(sections) as SettingsTab[])
-                    .filter(tab=>tab==='mission'||tab==='protocols' ? autonomy.snapshot : !demo && state)
+                    .filter(tab=>tab==='mission' ? autonomy.snapshot : !demo && state)
                     .map(value=>({value,label:sections[value]}))}
                   value={currentSection} onChange={setSettingsTab}/>
               )}
@@ -1233,10 +1239,7 @@ export default function App() {
                   onCreate={async (payload,background,discussion) => { await autonomy.createMission(payload,background,discussion); }}
                   onClose={() => handleSelectTab('pulse')}/>
               )}
-              {nav === 'settings' && currentSection === 'protocols' && autonomy.snapshot &&
-                <ProtocolSettings key={autonomy.activeMissionId} snapshot={autonomy.snapshot} index={autonomy.index}
-                  isDemo={demo} onExecuteAction={autonomy.executeAction} onBack={() => setSettingsTab('mission')}/>}
-              {nav === 'settings' && currentSection !== 'mission' && currentSection !== 'protocols' && !demo && state &&
+              {nav === 'settings' && currentSection !== 'mission' && !demo && state &&
                 <ProjectSettings key={state.repo_root} tab={currentSection} prefs={prefs} onChangePrefs={handleChangePrefs}
                   onClose={() => handleSelectTab(returnTab.current)}
                   onSaved={async () => {await loadState(); await loadProjects(); await loadGpu(true);}}/>}
@@ -1274,10 +1277,11 @@ export default function App() {
                 onEvaluation={()=>handleSelectTab('evaluations')} onDispatch={openDispatch}
                 onLegacy={!demo&&state?.nodes.some(n=>n.metrics.length || n.metrics_source)?()=>handleSelectTab('overview'):undefined}
                 onReference={reference}/>}
-              {nav==='evaluations'&&<EvaluationView key={autonomy.snapshot.mission.id}
+              {nav==='evaluations'&&<EvaluationView key={autonomy.snapshot.mission.id} metric={metric} setMetric={setMetric}
                 snapshot={autonomy.snapshot} index={autonomy.index} nodes={goalNodes}
                 isDemo={demo} client={autonomy.client} onExecute={autonomy.executeAction}
                 onRun={id=>handleSelectTab('runs',id)} onNode={handleJumpToAutonomyNode} onReference={reference}
+                onConnect={()=>setConnectOpen(true)} onSettings={()=>openSettings('mission')}
                 onStart={()=>autonomy.startMission(autonomy.snapshot!.mission.id)}/>}
               {nav==='artifacts'&&<ArtifactsView key={autonomy.snapshot.mission.id}
                 snapshot={autonomy.snapshot} nodes={goalNodes} isDemo={demo} client={autonomy.client}

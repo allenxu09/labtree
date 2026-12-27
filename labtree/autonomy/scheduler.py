@@ -261,7 +261,7 @@ def submit_action(store, mid, command, request_id=None):
         return event
     with database(store) as db:
         event = apply(store, db, mid, command, request_id=request_id)
-        if command.op != "lead" or not command.after_completion:
+        if command.op != "lead" or not (command.after_completion or command.intent == "evaluate"):
             return event
         # Duplicate requests resolve to their receipt, without relaunching the answer.
         job = db.execute(
@@ -274,10 +274,19 @@ def submit_action(store, mid, command, request_id=None):
         if not shutil.which(provider):
             raise ValueError(f"找不到 {provider}，请检查本机安装。")
         ident, now, attempt = job["id"], time.time(), key("attempt")
-        _, spec = mission(db, mid)
+        current, spec = mission(db, mid)
+        deadline = now + spec.limits.task_seconds
+        if not command.after_completion:
+            active = db.execute(
+                "SELECT count(*) FROM tasks WHERE mission=? AND state IN "
+                "('starting','running','stopping','killing','unknown')", (mid,)
+            ).fetchone()[0]
+            if active >= (spec.limits.parallel or MAX_PARALLEL):
+                raise ValueError("并行任务已满，请等待一个任务完成。")
+            deadline = min(deadline, spec.limits.deadline(current["round_started"]))
         db.execute(
             "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=? WHERE id=?",
-            (now, now + spec.limits.task_seconds, attempt, provider, ident),
+            (now, deadline, attempt, provider, ident),
         )
         record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": []})
     try:

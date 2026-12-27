@@ -363,7 +363,7 @@ class NextRound(Model):
 class Lead(Model):
     op: Literal["lead"] = "lead"
     after_completion: bool = False
-    intent: Literal["discuss", "suggest", "execute"]
+    intent: Literal["discuss", "suggest", "execute", "evaluate"]
     text: Text
     targets: list[ID] = []
 

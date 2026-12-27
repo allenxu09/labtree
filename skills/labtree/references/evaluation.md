@@ -10,7 +10,9 @@ tradeoffs matter. State which features the user liked and which you merely infer
 A one-time selection is local evidence. An inferred preference can be revised. Keep
 separate alternatives when cost, appearance and reliability trade off.
 
-For any domain, register a new protocol when the comparison conditions change. Do not
-merge scores from different cohorts, hide failed checks or silently change the metric.
+When comparison conditions change, keep the previous measurements separate. A user can
+describe what matters in Evaluations. The dedicated evaluation turn defines metrics and
+checks the available evidence. Ordinary review and exploration turns cannot change
+criteria. Do not merge scores from different cohorts or hide failed checks.
 External control programs measure objective scores. Agent and human scores retain
 their separate provenance. Where possible distinguish a bad method from bad execution.

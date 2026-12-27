@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Boxes, ChevronRight, Database, FlaskConical, History, Play, Plus, RefreshCw } from 'lucide-react';
 import { groupCells } from '../../autonomy/runs';
-import { catalog, describeParams, recipe, type Benchmark, type GroupEvent } from '../../autonomy/evaluation';
+import { catalog, describeParams, recipe, type GroupEvent } from '../../autonomy/evaluation';
 import { formatUnixTime, TASK_STATE_META } from '../../autonomy/lineage';
 import type { AutonomyClient } from '../../autonomy/client';
 import type { AutonomyCommand, AutonomyIndexResponse, AutonomyNode, BatchCommand, BatchPlan, MissionSnapshot } from '../../autonomy/types';
@@ -11,7 +11,9 @@ import { EmptyState, SectionTabs, SelectField, Skeleton } from '../ui/controls';
 import { Surface } from '../ui/layers';
 import { StatusPill } from '../ui/primitives';
 import { BatchPlanner } from './BatchPlanner';
-import { RegistryForm } from './RegistryForm';
+import { CheckpointForm } from './CheckpointForm';
+import { EvaluationRequest } from './EvaluationRequest';
+import { metricName } from '../../autonomy/activity';
 import { ResultMatrix } from './ResultMatrix';
 import './evaluation.css';
 
@@ -23,6 +25,10 @@ interface Props {
   isDemo: boolean;
   onExecute: (cmd:AutonomyCommand,key?:string)=>Promise<{id:string}>;
   onRun: (id:string)=>void;
+  onConnect: ()=>void;
+  onSettings: ()=>void;
+  metric:string;
+  setMetric:(key:string)=>void;
   onNode: (id:string)=>void;
   onReference: (ids:string[],prompt:string)=>void;
   onStart: ()=>Promise<unknown>;
@@ -52,11 +58,11 @@ function usePlan(client: AutonomyClient|null, snapshot: MissionSnapshot, command
   return {plan:result?.key===key ? result.plan : null, error:result?.key===key?result.error:null, refresh:()=>setUpdate(v=>v+1)};
 }
 
-export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,onRun,onNode,onReference,onStart }:Props) {
+export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,onRun,onNode,onReference,onStart,onConnect,onSettings,metric,setMetric }:Props) {
   const data=useMemo(()=>catalog(snapshot),[snapshot]);
   const [page,setPage]=useState('matrix');
   const [groupId,setGroupId]=useState('current');
-  const [create,setCreate]=useState<{kind:'checkpoint'|'protocol';source?:Benchmark}|null>(null);
+  const [create,setCreate]=useState(false);
   const [initial,setInitial]=useState<BatchCommand|null>(null);
   const [details,setDetails]=useState<GroupEvent|null>(null);
   const [notice,setNotice]=useState('');
@@ -78,15 +84,11 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
   const {plan,error,refresh}=usePlan(client,snapshot,page==='matrix'&&!frozen?command:null);
   const preselected=plan?.cells.filter(c=>c.eligible).map(c=>c.key)??[];
   const offline=canPlan&&!index.worker?.running&&snapshot.mission.state==='active'&&snapshot.tasks.some(t=>t.state==='queued');
-  const labels={checkpoint:'输入版本',protocol:'基准'};
   function fill(keys:string[]) {
     if(command)setInitial({...command,name:'补跑 · '+command.name.replace(/^补跑 · /,''),only:keys});
   }
   function inspectGroup(g:GroupEvent){
     setGroupId(g.id);setPage('matrix');setDetails(null);
-  }
-  function openRegistry(kind:'checkpoint'|'protocol',source?:Benchmark){
-    setNotice('');setCreate({kind,source});
   }
   const sourceOptions=[
     ...(auto?[{value:'current',label:'当前基准'}]:[]),
@@ -111,11 +113,16 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
     <div className="flex min-w-0 flex-wrap items-center gap-3">
       <h1 className="text-heading-18">评测</h1>
       <span title={snapshot.mission.spec.goal} className="min-w-0 flex-1 truncate text-copy-13 text-ink-2">{snapshot.mission.spec.goal}</span>
-      {isDemo?<Badge>示例数据</Badge>:client?.preview?null:page==='inputs'||page==='protocols'?
-        <Button disabled={!canEdit} onClick={()=>openRegistry(page==='inputs'?'checkpoint':'protocol')}><Plus size={14}/>登记{page==='inputs'?'输入版本':'基准'}</Button>
+      {isDemo?<Badge>示例数据</Badge>:client?.preview||page==='protocols'?null:page==='inputs'?
+        <Button disabled={!canEdit} onClick={()=>setCreate(true)}><Plus size={14}/>登记输入版本</Button>
         :<Button disabled={!canEdit} onClick={()=>setInitial(defaults)}><Plus size={14}/>新建实验组</Button>}
     </div>
     <SectionTabs label="评测视图" value={page} options={sections} onChange={p=>{setPage(p);setNotice('')}}/>
+    <div hidden={!isMatrix&&page!=='protocols'}>
+      <EvaluationRequest snapshot={snapshot} onConnect={onConnect} onSettings={onSettings}
+        preview={isDemo||!!client?.preview} onExecute={onExecute}
+        onResult={key=>{setMetric(key);setGroupId('current');setPage('matrix')}}/>
+    </div>
     {notice&&<p className="text-copy-13 text-ink-2" role="status">{notice}</p>}
     {offline&&<div className="flex flex-wrap items-center gap-3 text-copy-13">
       <span className="text-orange">调度器未启动，任务已排队。启动将处理该项目中所有活跃目标的队列。</span>
@@ -127,11 +134,10 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
       {(loading||error||(!command&&!group&&!data.scores.size))&&<div className="flex flex-wrap items-center gap-2 text-copy-13">{controls}</div>}
       {loading?<div className="grid gap-3 rounded-lg border border-line bg-surface p-5" aria-label="读取评测"><Skeleton/><Skeleton/><Skeleton/></div>:
       error?<p className="break-words text-copy-13 text-red" role="alert">{error}</p>:
-      !command&&!group&&!data.scores.size?<EmptyState icon={<FlaskConical size={19}/>} action={canEdit&&
-        <Button variant="outline" onClick={()=>data.current.length?setInitial(defaults):openRegistry('protocol')}>{data.current.length?'配置实验组':'登记第一个基准'}</Button>}>
-        {isDemo?'该目标还没有评分。':data.current.length?'选择方案和随机种子，预览首批任务。':'先登记可执行的评测基准，或导入已有评分。'}
+      !command&&!group&&!data.scores.size?<EmptyState icon={<FlaskConical size={19}/>}>
+        {isDemo?'该目标还没有评分。':data.current.length?'选择方案和随机种子，预览首批任务。':'还没有评测结果。描述你在意的表现，Agent 会根据可用数据设计评测。'}
       </EmptyState>:
-      <ResultMatrix key={groupId} snapshot={snapshot} data={data} nodes={nodes} client={client}
+      <ResultMatrix key={groupId} selectedMetric={metric} setMetric={setMetric} snapshot={snapshot} data={data} nodes={nodes} client={client}
         controls={controls} cells={historical??(command?frozen??plan?.cells??null:null)} onRun={onRun} onPlan={canPlan&&command?fill:undefined} onReference={onReference}/>}
       {group&&<p className="text-copy-12 text-ink-3">历史记录仅包含该组实际派发的运行及续跑。当前基准会重新检查版本和文件。</p>}
       {!!plan?.blocked&&<p className="text-copy-13 text-orange">{plan.blocked}</p>}
@@ -166,12 +172,11 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
       {[...data.protocols].reverse().map(p=><div key={p.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-copy-13">
         <FlaskConical size={15}/><div className="grid min-w-0 flex-1 gap-1">
           <div className="flex items-center gap-2"><strong className="truncate font-medium">{p.body.name}</strong>
-            <Badge>{superseded.has(p.id)?'历史版本':p.body.command?'可执行':'仅记录'}</Badge></div>
+            <Badge>{p.body.derived_from?'样本复评':superseded.has(p.id)?'历史版本':p.body.command?'可执行':'仅记录'}</Badge></div>
           <span className="break-words text-ink-2">{[p.body.dataset,p.body.dataset_version,p.body.split,
-            Object.keys(p.body.directions).join(' / '),p.body.conditions].filter(Boolean).join(' · ')}</span>
-          {p.body.command&&<code className="truncate text-copy-12 text-ink-3">{p.body.command} → {p.body.evaluator}</code>}
+            Object.keys(p.body.directions).map(metricName).join(' / '),p.body.conditions].filter(Boolean).join(' · ')}</span>
+          {p.body.positive_label&&<span className="text-ink-3">正类 · {p.body.positive_label}</span>}
         </div>
-        {canEdit&&!superseded.has(p.id)&&<Button size="sm" variant="outline" onClick={()=>openRegistry('protocol',p)}>新版本</Button>}
       </div>)}
     </div>}
     <Surface sheet title={details?.body.name??'实验组'} open={!!details} onClose={()=>setDetails(null)}>
@@ -198,10 +203,9 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
         setInitial(null);setNotice('已派发 '+(cmd.only?.length??'')+' 项运行');
         if(cmd.protocols?.length){ setGroupId(initial.only && groupId==='current'?'current':id);setPage('matrix') } else setPage('groups');
       }}/>}
-    {create&&<RegistryForm {...create} snapshot={snapshot} nodes={nodes} index={index}
-      onClose={()=>setCreate(null)} onExecute={onExecute} onCreated={()=>{
-        setNotice(labels[create.kind]+'已登记');setCreate(null);setGroupId('current');
-        setPage(create.kind==='protocol'?'protocols':'inputs');
+    {create&&<CheckpointForm snapshot={snapshot} nodes={nodes}
+      onClose={()=>setCreate(false)} onExecute={onExecute} onCreated={()=>{
+        setNotice('输入版本已登记');setCreate(false);setGroupId('current');
       }}/>}
   </section>;
 }

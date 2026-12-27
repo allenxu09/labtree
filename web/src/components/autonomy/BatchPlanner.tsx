@@ -103,7 +103,7 @@ function RunRow({ cell, source, operation, selected, onChange, locked }: {
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-line-soft py-3 pr-2 [overflow-wrap:anywhere] [&>dt]:text-ink-3">
         <dt>输入</dt><dd>{source}</dd>
         <dt>命令</dt><dd className="font-mono">{cell.command}</dd>
-        {cell.protocol && <><dt>评测协议</dt><dd>{operation} · {cell.protocol}</dd></>}
+        {cell.protocol && <><dt>评测基准</dt><dd>{operation} · {cell.protocol}</dd></>}
         <dt>运行参数</dt><dd className="font-mono text-xs">{JSON.stringify(cell.params)}</dd>
         <dt>代码版本</dt><dd className="font-mono text-xs">{cell.code}</dd>
         {cell.task && <><dt>关联运行</dt><dd className="font-mono text-xs">{cell.task}</dd></>}
@@ -258,14 +258,14 @@ export function BatchPlanner({ snapshot, index, nodes, client, initial, onExecut
             </div>
             <div className="min-w-0 space-y-3">
               <SegmentedControl label="执行方式" value={form.operation} onChange={operation => update({ operation })}
-                options={[{ value: 'protocols', label: '评测协议' }, { value: 'command', label: '独立命令' }]}/>
-              {form.operation === 'protocols' ? <Choices label="可执行协议" options={evaluations} selected={form.protocols}
-                onChange={ids => update({ protocols: ids })} empty="此机器没有同时获准执行命令和评测器的协议，可改选独立命令。"/>
+                options={[{ value: 'protocols', label: '评测基准' }, { value: 'command', label: '独立命令' }]}/>
+              {form.operation === 'protocols' ? <Choices label="可执行基准" options={evaluations} selected={form.protocols}
+                onChange={ids => update({ protocols: ids })} empty="此机器没有同时获准执行命令和评测器的基准，可改选独立命令。"/>
                 : <div className="grid min-w-0 gap-2">
                   <span className="text-label-13">已授权的运行命令</span>
                   <SelectField label="运行命令" value={form.command} className="min-w-0" onChange={command => update({ command })}
                     options={[{ value: '', label: '请选择命令' }, ...(machine?.commands ?? []).map(value => ({ value, label: value }))]}/>
-                  <p className="text-copy-13 text-ink-2">独立运行，不接入评测协议。</p>
+                  <p className="text-copy-13 text-ink-2">独立运行，不接入评测基准。</p>
                 </div>}
             </div>
           </div>
