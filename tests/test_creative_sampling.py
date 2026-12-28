@@ -2,9 +2,9 @@
 
 import unittest
 
-from labtree.autonomy import agents
-from labtree.autonomy.schema import Access, Dispatch
-from labtree.autonomy.storage import authorize
+from labtree.autonomy import agents, service
+from labtree.autonomy.schema import Access, Dispatch, Sample
+from labtree.autonomy.storage import authorize, database, find
 from tests import test_autonomy as fixtures
 
 
@@ -48,10 +48,6 @@ class SamplingTest(unittest.TestCase):
                 self.assertEqual(jobs[item["task"]][key], route.get(key, ""))
 
     def test_draws_cannot_bypass_user_routes_or_partially_queue(self):
-        from labtree.autonomy import service
-        from labtree.autonomy.schema import Sample
-        from labtree.autonomy.storage import database
-
         self.start(providers=self.providers, subagent={
             "rules": {"explore": {"provider": "claude", "model": "locked", "locked": True}}
         })
@@ -63,3 +59,55 @@ class SamplingTest(unittest.TestCase):
         self.assertFalse(self.state()["tasks"])
         self.send("sample", instruction="Test", count=1, routes=routes[:1])
         self.assertEqual(self.state()["tasks"][0]["request"]["model"], "locked")
+
+    def test_preview_inherited_materials_are_read_only_and_match_queued_prompts(self):
+        self.start(providers=self.providers, models={"codex": "default-model"})
+        idea = self.send("idea", text="Wider base", mechanism="width")
+        spec = {
+            "instruction": "Modify this idea",
+            "context": "informed",
+            "inputs": [idea],
+            "count": 2,
+            "routes": [
+                {"provider": "codex", "perspective": "low compute"},
+                {"provider": "claude", "model": "chosen", "effort": "low"},
+            ],
+        }
+        before = self.state()["events"]
+        result = self.project_client().post("/api/autonomy/sample/preview?mission_id=" + self.mid, json=spec)
+        self.assertEqual(result.status_code, 200, result.text)
+        preview = result.json()
+        self.assertEqual([p["model"] for p in preview], ["default-model", "chosen"])
+        self.assertIn("Wider base", preview[0]["prompt"])
+        self.assertNotIn("low compute", preview[1]["prompt"])
+        self.assertFalse(self.state()["tasks"])
+        self.assertEqual(before, self.state()["events"])
+        spec["confirmations"] = [p["signature"] for p in preview]
+        self.send("sample", **spec)
+        with database(self.store, write=False) as db:
+            for task, item in zip(self.state()["tasks"], preview, strict=True):
+                job = find(db, "tasks", task["id"])
+                self.assertEqual(agents.prompt(self.store, db, job), item["prompt"])
+        self.send("memory", kind="constraint", text="New constraint")
+        with self.assertRaisesRegex(ValueError, "重新预览"):
+            self.send("sample", **spec)
+        self.assertEqual(len(self.state()["tasks"]), 2)
+
+    def test_preview_rejects_hidden_or_out_of_scope_inputs(self):
+        note = self.send("message", text="Private", targets=["someone"])
+        spec = {"instruction": "Test", "inputs": [note], "providers": ["codex"]}
+        with database(self.store, write=False) as db:
+            with self.assertRaisesRegex(ValueError, "公开证据"):
+                service.preview_sample(
+                    self.store, db, self.mid, Sample(**spec, context="review")
+                )
+            with self.assertRaisesRegex(ValueError, "独立采样"):
+                service.preview_sample(self.store, db, self.mid, Sample(**spec))
+        self.start(providers=self.providers)
+        with (
+            database(self.store, write=False) as db,
+            self.assertRaisesRegex(ValueError, "outside"),
+        ):
+            service.preview_sample(
+                self.store, db, self.mid, Sample(**spec, context="informed")
+            )

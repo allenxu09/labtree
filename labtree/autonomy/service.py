@@ -157,6 +157,38 @@ def providers_for(mid, spec, access, kind):
     return spec.providers
 
 
+def check_inputs(db, mid, cmd, *, lead=False):
+    for ref in cmd.inputs:
+        body = scoped(db, mid, ref)
+        if not lead and (
+            find(db, "journal", ref)["kind"] in ("conversation", "lead", "lead_reply", "direction", "routing")
+            or (body.get("op") == "message" and body.get("targets"))
+            or body.get("assignment")
+        ):
+            raise ValueError("只能向子任务传递公开证据。")
+
+
+def resolve_agent(mid, spec, access, cmd, *, lead=False):
+    kind = "lead" if lead else "agent"
+    preferred = spec.subagent.provider
+    if lead:
+        cmd.provider = cmd.provider or next(iter(spec.providers), None)
+    if cmd.provider not in providers_for(mid, spec, access, kind) or cmd.provider not in access.providers:
+        raise ValueError(f"{cmd.provider or '所选工具'} 未获本项目或目标授权，请检查子任务分工。")
+    default_model = spec.models.get(cmd.provider, "")
+    # agy publishes different thought levels for each model. An explicit
+    # switch to a different family must not carry over the previous level.
+    if not lead and cmd.provider == preferred:
+        child_model = spec.subagent.model or default_model
+        cmd.model = cmd.model or child_model
+        if cmd.provider != "agy" or cmd.model == child_model:
+            cmd.effort = cmd.effort or spec.subagent.effort
+    cmd.model = cmd.model or default_model
+    if cmd.provider != "agy" or cmd.model == default_model:
+        cmd.effort = cmd.effort or spec.efforts.get(cmd.provider, "")
+    s.check_effort(cmd.provider, cmd.effort)
+
+
 def queue(
     store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=False, local_args=None, group=None
 ):
@@ -198,14 +230,7 @@ def queue(
         raise ValueError("Fresh tasks have no inherited context or editing access")
     if cmd.context == "review" and cmd.edit:
         raise ValueError("Review tasks are read-only")
-    for ref in cmd.inputs:
-        body = scoped(db, mid, ref)
-        if not lead and (
-            find(db, "journal", ref)["kind"] in ("conversation", "lead", "lead_reply", "direction", "routing")
-            or (body.get("op") == "message" and body.get("targets"))
-            or body.get("assignment")
-        ):
-            raise ValueError("只能向子任务传递公开证据。")
+    check_inputs(db, mid, cmd, lead=lead)
     for ident in cmd.after:
         if find(db, "tasks", ident)["mission"] != mid:
             raise ValueError("Invalid dependency")
@@ -228,23 +253,7 @@ def queue(
             if protocol["evaluator"] and protocol["evaluator"] not in target.evaluators:
                 raise ValueError("Evaluator not configured")
     else:
-        preferred = spec.subagent.provider
-        if lead:
-            cmd.provider = cmd.provider or next(iter(spec.providers), None)
-        if cmd.provider not in providers_for(mid, spec, access, kind) or cmd.provider not in access.providers:
-            raise ValueError(f"{cmd.provider or '所选工具'} 未获本项目或目标授权，请检查子任务分工。")
-        default_model = spec.models.get(cmd.provider, "")
-        # agy publishes different thought levels for each model. An explicit
-        # switch to a different family must not carry over the previous level.
-        if not lead and cmd.provider == preferred:
-            child_model = spec.subagent.model or default_model
-            cmd.model = cmd.model or child_model
-            if cmd.provider != "agy" or cmd.model == child_model:
-                cmd.effort = cmd.effort or spec.subagent.effort
-        cmd.model = cmd.model or default_model
-        if cmd.provider != "agy" or cmd.model == default_model:
-            cmd.effort = cmd.effort or spec.efforts.get(cmd.provider, "")
-        s.check_effort(cmd.provider, cmd.effort)
+        resolve_agent(mid, spec, access, cmd, lead=lead)
         if cmd.gpus or cmd.target or cmd.command:
             raise ValueError("Schedule compute as a separate run")
         if cmd.resume:
@@ -305,11 +314,46 @@ def draws(cmd, rules=None):
             model=route.model if route else cmd.model,
             effort=route.effort if route else cmd.effort,
             inputs=cmd.inputs,
+            expected_prompt=cmd.confirmations[i] if cmd.confirmations else "",
         )
         if route and rules:
             routing.resolve(req, rules, operator=True)
         s.check_effort(req.provider, req.effort)
         yield lens, req
+
+
+def preview_sample(store, db, mid, cmd):
+    """Render through the worker's prompt builder without creating or starting tasks."""
+    from . import agents
+
+    access = access_for(store)
+    rules = {}
+    if cmd.context == "fresh" and cmd.inputs:
+        raise ValueError("独立采样不能引用历史材料。")
+    if mid:
+        _, spec = mission(db, mid)
+        if cmd.node and not store.get_node(cmd.node):
+            raise ValueError("Unknown node")
+        check_inputs(db, mid, cmd)
+        rules = routing.policy(db, spec, mid)
+        if not routing.resolve(cmd, rules, operator=True):
+            raise ValueError("请选择采样工具。")
+    elif cmd.context != "fresh" or cmd.node or not set(cmd.providers) <= set(access.providers):
+        raise ValueError("请指定目标或使用已授权工具独立采样。")
+    result = []
+    for lens, req in draws(cmd, rules):
+        if mid:
+            resolve_agent(mid, spec, access, req)
+        job = {
+            "mission": mid, "kind": "agent", "id": "preview", "node": req.node,
+            "origin": "human", "provider": req.provider, "request": req.model_dump_json(),
+        }
+        text = agents.prompt(store, db, job)
+        result.append({
+            "provider": req.provider, "model": req.model, "effort": req.effort,
+            "perspective": lens, "prompt": text, "signature": agents.prompt_signature(req.model_dump(), text),
+        })
+    return result
 
 
 def sample(store, db, mid, cmd, source, group, rules):
@@ -325,6 +369,10 @@ def sample(store, db, mid, cmd, source, group, rules):
     try:
         for lens, req in draws(cmd, rules):
             task = queue(store, db, mid, req, source, group=group)
+            if req.expected_prompt:
+                from . import agents
+
+                agents.prompt(store, db, find(db, "tasks", task))
             members.append({
                 "task": task, "perspective": lens, "provider": req.provider,
                 "model": req.model, "effort": req.effort,
@@ -699,7 +747,7 @@ def apply_evaluation(store, db, mid, source, request, answer):
 def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None):
     raw = cmd.model_dump()
     if isinstance(cmd, (s.Dispatch, s.Sample)):
-        for field in ("role", "constraints", "method", "expected_prompt", "routes"):
+        for field in ("role", "constraints", "method", "expected_prompt", "routes", "confirmations"):
             if field not in cmd.model_fields_set:
                 raw.pop(field, None)
     if channel:

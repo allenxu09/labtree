@@ -222,9 +222,12 @@ class Memory(Model):
     scope: Literal["project", "global"] = "project"
 
 
+PromptSignature = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class Dispatch(Model):
     role: Role = "any"
-    expected_prompt: str = Field(default="", pattern=r"^[0-9a-f]{64}$|^$")
+    expected_prompt: PromptSignature | Literal[""] = ""
     constraints: list[Text] = []
     op: Literal["dispatch"] = "dispatch"
     kind: Literal["agent", "run"]
@@ -265,6 +268,7 @@ class Sample(Model):
     count: int = Field(default=3, ge=1, le=64)
     perspectives: list[Text] = []
     routes: list[DrawRoute] = Field(default=[], max_length=64)
+    confirmations: list[PromptSignature] = Field(default=[], max_length=64)
     providers: list[Provider] = []
     model: str = ""
     effort: Effort = ""
@@ -274,6 +278,8 @@ class Sample(Model):
 
     @model_validator(mode="after")
     def check_routes(self):
+        if self.confirmations and len(self.confirmations) != self.count:
+            raise ValueError("请重新预览每份题面。")
         if self.routes:
             providers = list(dict.fromkeys(route.provider for route in self.routes))
             if self.providers and self.providers != providers:
