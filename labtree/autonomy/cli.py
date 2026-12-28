@@ -20,6 +20,7 @@ from . import (
     batches,
     cooperation,
     dialogues,
+    drawing,
     evidence,
     exploration,
     insights,
@@ -567,6 +568,46 @@ def delegate(
 
 
 @click.command()
+@click.argument("instruction")
+@click.option("--count", "-n", type=click.IntRange(1, 64), default=3, show_default=True)
+@click.option("--lens", "lenses", multiple=True, help="Independent perspective, repeatable.")
+@click.option("--view", help="Include this turn's frozen observation ID. Omit for blind sampling.")
+@click.option("--goal", help="Only needed when several goals are linked.")
+@click.option("--key", help="Unique request ID for a native terminal. A managed turn is its own key.")
+@click.option("--wait", type=click.IntRange(0, 3600), default=180, show_default=True)
+@command
+def draw(store, instruction, count, lenses, view, goal, key, wait):
+    """Draw independent proposals and return their public results in dispatch order."""
+    channel = os.getenv("LABTREE_GOAL") or goal
+    if not channel or not access_for(store).native_agent:
+        raise ValueError("请在已绑定的本机 Agent 对话中抽卡。")
+    with database(store) as db:
+        goal = drawing.destination(db, channel, goal)
+        source, _ = caller(db, goal)
+        question = {}
+        if source not in ("native", "human"):
+            task = find(db, "tasks", source)
+            question = service.lead_request(db, task)
+            if not question or question["intent"] != "discuss":
+                raise ValueError("只有当前对话负责人可以发起抽卡。")
+            key = source
+            # A waiting Lead must never hold the only slot needed by its own workers.
+            if channel == goal and load_mission(db, goal)[1].limits.parallel == 1:
+                wait = 0
+            if task["deadline"]:
+                wait = max(0, min(wait, task["deadline"] - time.time() - 15))
+        if not key:
+            raise ValueError("请为本次抽卡提供一个唯一的 --key。")
+        ident, created = drawing.submit(
+            store, db, channel, source, goal, question, instruction=instruction, count=count,
+            lenses=lenses, view=view, key=key,
+        )
+    if created:
+        scheduler.ensure_worker(store)
+    return drawing.collect(store, channel, ident, wait)
+
+
+@click.command()
 @click.argument("thread", required=False)
 @click.option("--after", type=click.IntRange(0), default=0)
 @click.option("--work", help="Filter by registered work ID.")
@@ -753,6 +794,7 @@ def install(main):
         group,
         talk,
         delegate,
+        draw,
         inbox,
         action,
         explore,

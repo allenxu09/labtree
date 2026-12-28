@@ -150,6 +150,7 @@ def deliver(db, job, state, summary):
             "evidence": ids,
             "parent": meta.get("parent"),
             "batch": meta.get("batch"),
+            **({"card": meta["card"]} if meta.get("card") else {}),
             "target": job["origin"],
         },
         task,

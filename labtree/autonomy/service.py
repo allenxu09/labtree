@@ -394,6 +394,8 @@ def sample(store, db, mid, cmd, source, group, rules):
     db.execute("SAVEPOINT samples")
     try:
         for lens, req in draws(cmd, rules):
+            if "card" in group:
+                group["card"] = len(members) + 1
             task = queue(store, db, mid, req, source, group=group)
             if req.expected_prompt:
                 from . import agents
@@ -882,9 +884,16 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
         }
         if task["kind"] == "lead":
             valid |= {"dispatch", "sample", "fork", "reply", "verdict"}
-        elif task["kind"] == "agent" and cooperation.assignment(db, source):
+        elif task["kind"] == "agent" and (assignment := cooperation.assignment(db, source)):
             req = s.Dispatch.model_validate_json(task["request"])
-            if req.grouping_review:
+            if assignment.get("card"):
+                if not isinstance(cmd, s.Idea) or cmd.replaces or cmd.status != "open":
+                    raise ValueError("本次抽卡只接受一个新想法。")
+                if db.execute("SELECT 1 FROM journal WHERE kind='idea' AND source=?", (source,)).fetchone():
+                    raise ValueError("这个视角已经提交了想法。")
+                cmd.sources = req.inputs
+                raw["sources"] = req.inputs
+            elif req.grouping_review:
                 if not (
                     isinstance(cmd, s.Argument) and cmd.kind == "claim"
                     and not (cmd.node or cmd.protocol or cmd.target)
