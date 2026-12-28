@@ -43,8 +43,10 @@ Running several research sessions in parallel creates three recurring problems.
 The Web UI is only half of `labtree`. The real engine is [`skills/labtree/SKILL.md`](skills/labtree/SKILL.md), installed in one command:
 
 ```bash
-labtree install-skill --target agents   # agents | codex | claude | all
+labtree install-skill --target agents   # agents | codex | claude | agy | all
 ```
+
+For an enabled workbench, run `labtree install-skill --target all --link-project` inside that project. Fresh native sessions can then locate the right CLI and read the current goals with [the session guide](docs/COOPERATION.md).
 
 ### Handoffs and collaboration
 
@@ -99,7 +101,7 @@ labtree ui   # http://127.0.0.1:8765
 
 | Command | Action |
 | :--- | :--- |
-| `labtree install-skill [--target agents\|codex\|claude\|all]` | Install bundled [`SKILL.md`](skills/labtree/SKILL.md) |
+| `labtree install-skill [--target agents\|codex\|claude\|agy\|all]` | Install bundled [`SKILL.md`](skills/labtree/SKILL.md) |
 | `labtree brief [node] [--for work\|review\|paper]` | Compile deterministic Context Capsule for experiment, review, or paper writing |
 | `labtree claim add\|set\|ls` / `labtree paper status\|link\|brief` | Maintain Hypothesis ↔ Experiment ↔ Paper graph, detect stale tables, and emit scoped write-back packets |
 | `labtree add` / `signal` / `kill` / `debate` | Evolve hypothesis tree, set verdicts/ETA, record decisions and review rounds |

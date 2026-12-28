@@ -43,8 +43,10 @@
 Web UI 只是呈现层，真正让科研流程跑起来的是仓库内置的 [`skills/labtree/SKILL.md`](skills/labtree/SKILL.md)，一行命令即可装给你的所有 Agent：
 
 ```bash
-labtree install-skill --target agents   # 支持: agents | codex | claude | all
+labtree install-skill --target agents   # 支持: agents | codex | claude | agy | all
 ```
+
+在已启用的工作台项目里运行 `labtree install-skill --target all --link-project` 后，新会话可找到该项目的命令并读取目标、分工和任务进度。详见[新会话接手](docs/COOPERATION.md#新会话接手)。
 
 ### 交接与协作
 
@@ -99,7 +101,7 @@ labtree ui   # http://127.0.0.1:8765
 
 | 命令 | 用途 |
 | :--- | :--- |
-| `labtree install-skill [--target agents\|codex\|claude\|all]` | 一键安装配套 [`SKILL.md`](skills/labtree/SKILL.md) |
+| `labtree install-skill [--target agents\|codex\|claude\|agy\|all]` | 一键安装配套 [`SKILL.md`](skills/labtree/SKILL.md) |
 | `labtree brief [node] [--for work\|review\|paper]` | 编译实验 / 审查 / 论文写作专用精简上下文启动包 |
 | `labtree claim add\|set\|ls` / `labtree paper status\|link\|brief` | 维护「论点 ↔ 实验 ↔ 论文图表」耦合图、自动检测待回写过期表、生成定向 Agent 数据包 |
 | `labtree add` / `signal` / `kill` / `debate` | 推进演化树、更新红绿灯/ETA、记录失败原因与协作结论 |
