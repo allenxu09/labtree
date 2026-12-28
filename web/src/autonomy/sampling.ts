@@ -1,0 +1,58 @@
+import type { AutonomyCommand, ContextMode, DrawRoute, JournalEvent, Provider } from './types';
+
+export const approaches = {
+  independent: { name: '独立抽卡', context: 'fresh', instruction: '' },
+  inherit: { name: '继承已有思路', context: 'informed',
+    instruction: '沿用已有证据，指出仍未解决的问题，提出可检验的新想法。' },
+  challenge: { name: '定向反例', context: 'review',
+    instruction: '找出引用观点最可能失效的条件。给出具体反例、能区分两种解释的预测和低成本验证。用 argument 关联被质疑的原文，并用 idea 记录替代解释。' },
+  mutate: { name: '变异', context: 'focused',
+    instruction: '只改变原想法中的一个关键假设，说明保留和改变的部分，预测结果如何变化。' },
+  fuse: { name: '融合', context: 'focused',
+    instruction: '组合所选想法，说明各自贡献、冲突和失效条件，给出能区别于各个原想法的预测。' },
+  gap: { name: '定向补采样', context: 'focused',
+    instruction: '针对当前证据缺口，提出不同机制和能区分解释的最小观察，保留尚未被证据排除的可能。' },
+} as const;
+
+export type Approach = keyof typeof approaches;
+export type SampleCommand = Extract<AutonomyCommand, {op:'sample'}>;
+
+export function materialLabel(event: JournalEvent) {
+  const { body, kind } = event;
+  const names: Record<string, string> = {
+    idea: '想法', argument: '观点', verification: '验证', artifact: '成果', score: '评分', observation: '观察',
+    verdict: '结论', memory: '记忆', feedback: '反馈', message: '留言', checkpoint: '检查点', protocol: '基准',
+  };
+  if (!names[kind] || body.assignment || (kind === 'message' && body.targets?.length)) return '';
+  const text = body.text || body.reason || body.label || body.name || body.title || body.note || JSON.stringify(body.values);
+  return names[kind] + ' · ' + String(text || body.node || event.id);
+}
+
+export function sampleCommand(approach: Approach, data: {
+  instruction: string; method: string; constraints: string; count: number;
+  routes: DrawRoute[]; context: ContextMode; inputs: string[]; node: string;
+}): SampleCommand {
+  const fresh = approach === 'independent';
+  const inputs = fresh ? [] : data.inputs;
+  const sources = inputs.length ? '\n用 idea 记录机制、可证伪预测和低成本验证。在 sources 中标出实际采用的材料 ID。' : '';
+  return {
+    op: 'sample', role: approach === 'challenge' ? 'rebut' : 'explore',
+    method: data.method.trim() || approaches[approach].name,
+    instruction: data.instruction.trim() + sources, count: data.count,
+    constraints: data.constraints.split('\n').map(line => line.trim()).filter(Boolean),
+    context: fresh ? 'fresh' : data.context, inputs, node: fresh ? null : data.node || null,
+    routes: data.routes,
+  };
+}
+
+export function sampleIssue(approach: Approach, count: number, providers: (Provider | '')[], selected: JournalEvent[]) {
+  if (providers.some(provider => !provider)) return '请为每组视角选择模型工具。';
+  if (providers.length > count) return '尝试次数少于视角组数，请增加次数或减少分组。';
+  const ideas = selected.filter(e => e.kind === 'idea');
+  if (approach === 'mutate' && !ideas.length) return '变异需要引用一个原想法。';
+  if (approach === 'fuse' && ideas.length < 2) return '融合需要引用至少两个不同的想法。';
+  if (approach === 'challenge' && !selected.some(e => ['idea','argument','verification'].includes(e.kind))) {
+    return '请选择要质疑的想法、观点或验证结论。';
+  }
+  return '';
+}
