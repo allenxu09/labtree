@@ -207,3 +207,18 @@ class SamplingTest(unittest.TestCase):
             [t["request"]["context"] for t in self.state()["tasks"]],
             ["review", "fresh", "review", "fresh", "informed"],
         )
+
+    def test_proposal_conditions_survive_as_distinct_fields_in_selected_materials(self):
+        conditions = {
+            "assumptions": "Rigid base",
+            "falsifier": "Lower tilt with a wider base",
+            "difference": "Vary width only; keep mass fixed",
+        }
+        proposal = self.send("idea", text="Widen base", mechanism="geometry", **conditions)
+        with database(self.store, write=False) as db:
+            preview, = service.preview_sample(self.store, db, self.mid, Sample(
+                instruction="Check assumptions", count=1, providers=["codex"], context="review", inputs=[proposal],
+            ))
+        for field, text in conditions.items():
+            self.assertEqual(self.state()["ideas"][0]["body"][field], text)
+            self.assertIn(text, preview["prompt"])

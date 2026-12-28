@@ -144,6 +144,9 @@ class Idea(Model):
     op: Literal["idea"] = "idea"
     text: Text
     mechanism: str = ""
+    assumptions: str = Field(default="", max_length=32000)
+    falsifier: str = Field(default="", max_length=32000)
+    difference: str = Field(default="", max_length=32000)
     prediction: str = ""
     probe: str = ""
     sources: list[ID] = []

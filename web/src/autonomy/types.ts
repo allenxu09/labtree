@@ -179,6 +179,9 @@ export interface IdeaBody {
   op: 'idea';
   text: string;
   mechanism: string;
+  assumptions?: string;
+  falsifier?: string;
+  difference?: string;
   prediction: string;
   probe: string;
   sources: string[];
@@ -575,6 +578,9 @@ export type AutonomyCommand =
       op: 'idea';
       text: string;
       mechanism?: string;
+      assumptions?: string;
+      falsifier?: string;
+      difference?: string;
       prediction?: string;
       probe?: string;
       sources?: string[];

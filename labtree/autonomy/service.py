@@ -756,6 +756,10 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
                 raw.pop(field, None)
     if channel:
         raw["return_to"] = channel
+    if isinstance(cmd, s.Idea):
+        for field in ("assumptions", "falsifier", "difference"):
+            if field not in cmd.model_fields_set:
+                raw.pop(field)
     if isinstance(cmd, s.Regroup) and not cmd.undo:
         raw.pop("undo")
     if isinstance(cmd, s.Fork) and not cmd.combine:

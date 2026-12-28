@@ -15,8 +15,10 @@ export function probePlan(ideas: JournalEvent<IdeaBody>[], predictions: Record<s
     '固定版本、评测条件和样本，优先用 CPU 和最小样本做一次共同观察。',
     ...ideas.map((idea,i)=>[
       (i+1) + '. ' + idea.body.text,
+      idea.body.assumptions && '前提 · ' + idea.body.assumptions,
       '预测 · ' + (predictions[idea.id]?.trim() || '待补充可区分的结果'),
-    ].join('\n')),
+      idea.body.falsifier && '反证条件 · ' + idea.body.falsifier,
+    ].filter(Boolean).join('\n')),
     tests.length ? '候选检验 · ' + tests.join(' / ') : '选择能区分上述预测的最小对照，记录原始结果和适用条件。',
     '选定同一观测口径后逐条判断。结果不能区分时保留分歧，执行失败单独记录。',
   ].filter(Boolean).join('\n');

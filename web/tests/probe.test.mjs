@@ -14,3 +14,10 @@ test('one local plan keeps separate predictions and the reason for the dispute',
   assert.match(plan,/tilt to the right/);
   assert.match(probePlan(ideas,{}),/待补充/);
 });
+
+test('a plan retains explicit preconditions and what would refute each prediction',()=>{
+  const body={text:'width',assumptions:'rigid base',falsifier:'falls sooner'};
+  const plan=probePlan([{id:'a',body}],{a:'more stable'});
+  assert.match(plan,/前提 · rigid base/);
+  assert.match(plan,/反证条件 · falls sooner/);
+});
