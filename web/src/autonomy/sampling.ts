@@ -37,6 +37,12 @@ export function neutralQuestion(subject: string, observable: string) {
     '哪些机制可以解释或改变这一现象？提出一个可检验的想法，列出成立条件、预测、可能推翻它的结果和最小验证方法。' : '';
 }
 
+export const perspectiveOptions = [
+  {label: '资源约束', value: '在给定条件下，怎样减少所需的时间、材料或算力？提出最小可行的验证方案。'},
+  {label: '跨领域类比', value: '从另一领域借用一种机制，说明对应关系、迁移条件和类比失效的边界。'},
+  {label: '挑战问题定义', value: '检查问题的前提和成功标准，提出另一种问题定义，并给出区分两种定义的观察。'},
+];
+
 export const approaches = {
   independent: { name: '独立抽卡', context: 'fresh', instruction: '' },
   inherit: { name: '继承已有思路', context: 'informed',

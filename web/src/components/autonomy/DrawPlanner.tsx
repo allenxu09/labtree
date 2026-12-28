@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
 import { createIdempotencyKey } from '../../autonomy/client';
 import { ObservationCard } from './ObservationCard';
-import { approaches, materialLabel, neutralQuestion, sampleCommand, sampleIssue, type Approach } from '../../autonomy/sampling';
+import { approaches, materialLabel, neutralQuestion, perspectiveOptions, sampleCommand, sampleIssue, type Approach } from '../../autonomy/sampling';
 import type { ContextMode, DrawPreview, DrawRoute, Provider } from '../../autonomy/types';
 import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
@@ -217,8 +217,11 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
             onModel={model=>updateRoute(i,{model})} onEffort={effort=>updateRoute(i,{effort})}/>
         </div>
         <div className="flex min-w-0 items-center gap-2">
-          <input aria-label={`第 ${i+1} 组视角`} className={control} placeholder="视角（可选），例如从材料成本考虑"
-            value={route.perspective || ''} onChange={e=>updateRoute(i,{perspective:e.target.value})}/>
+          <input aria-label={`第 ${i+1} 组视角`} className={control} placeholder="自定义视角（可选）"
+            title={route.perspective} value={route.perspective || ''} onChange={e=>updateRoute(i,{perspective:e.target.value})}/>
+          {!grouping && <SelectField variant="inline" label={`第 ${i+1} 组视角预设`} className="shrink-0" value=""
+            options={[{value:'',label:'预设'}, ...perspectiveOptions]}
+            onChange={perspective=>{if (perspective) updateRoute(i,{perspective})}}/>}
           {routes.length>1 && <Button type="button" size="icon" variant="ghost" aria-label={`移除第 ${i+1} 组`}
             onClick={()=>setRoutes(routes.filter((_,j)=>j!==i))}><X size={15}/></Button>}
         </div>
