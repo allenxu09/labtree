@@ -110,6 +110,9 @@ export function AgentLink({ snapshot, demo, onboarding, path, onClose, onChat, o
         </p>}
         {chat.provider==='codex'&&!chat.enabled&&chat.id&&<p className="text-ink-2">重新打开会恢复同步，跳过暂停期间的消息。</p>}
       </div>
+      {chat.auto_view&&chat.ready&&<p className="text-xs text-ink-2">
+        agy 原生界面通过临时项目钩子在提问时读取画面。退出时清理，已有项目钩子会保留并改用手动复制。
+      </p>}
       <AgentChatLink chat={chat} onChange={onChat} manage handoff={handoff}/>
       {client&&fullAccess&&snapshot.thread&&!['fresh','review'].includes(snapshot.thread.mode||'')&&chat.enabled&&<p className="text-xs text-ink-2">
         已授权本机工具可读取当前图表和实验选择，离开后最多保留 5 分钟。暂停同步即可停止共享。

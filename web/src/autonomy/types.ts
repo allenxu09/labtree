@@ -385,6 +385,7 @@ export interface AgentChat {
   enabled: boolean;
   opened?: boolean;
   ready?: boolean;
+  auto_view?: boolean;
   native?: boolean;
   id?: string;
   error?: string;
