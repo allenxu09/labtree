@@ -96,8 +96,10 @@ def discover_runs(base: Path) -> list[ExperimentRun]:
     for run in runs:
         groups.setdefault((run.regime, run.arm), []).append(run)
     for group in groups.values():
-        seeds = [r.seed for r in group if r.seed]
-        if len(seeds) != len(set(seeds)) or any(r.setup != group[0].setup for r in group[1:]):
+        if len(group) == 1:
+            continue
+        seeds = {r.seed for r in group if r.seed}
+        if len(seeds) != len(group) or any(r.setup != group[0].setup for r in group[1:]):
             for run in group:
                 run.arm = str(run.path.relative_to(base))
     return runs

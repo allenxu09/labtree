@@ -54,6 +54,13 @@ class ExperimentDiscovery(unittest.TestCase):
         rows = load_metrics_from_source(self.root, "runs", self.cfg)
         self.assertEqual({r.arm for r in rows}, {"old", "new"})
 
+    def test_shared_directory_without_seed_evidence_is_not_a_replication(self):
+        for folder, value in [("method/retry", 1), ("method/other", 3), ("method/42", 5)]:
+            self.write(folder, "metrics.jsonl", {"step": 4, "eval": {"score": value}})
+        curves = self.curves()
+        self.assertEqual(len(curves["series"]), 3)
+        self.assertEqual(curves["comparisons"], [])
+
     def test_same_named_runs_with_different_nested_conditions_are_not_averaged(self):
         for seed in (42, 43):
             folder = f"dataset/router/{seed}"
