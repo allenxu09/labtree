@@ -1,6 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, AtSign, Bot, ChartNoAxesCombined, Check, ChevronDown, ChevronRight,
   CircleStop, Ellipsis, GitBranch, History, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Pin, PinOff, Plus, X } from 'lucide-react';
+import { ObservationCard } from './ObservationCard';
+import { createIdempotencyKey } from '../../autonomy/client';
+import type { Observation } from '../../lib/observation';
 import { changedChatLogin, taskInstruction } from '../../autonomy/activity';
 import { fileLabel } from '../../autonomy/artifacts';
 import { contextMeter } from '../../autonomy/usage';
@@ -36,7 +39,10 @@ interface ExecutionBarProps {
   setPinned:(value:boolean)=>void;
   leadOpen: boolean;
   setLeadOpen: (value:boolean)=>void;
-  incoming: {ids:string[];prompt:string}|null;
+  incoming: {ids:string[];prompt:string;item?:Observation;channel?:string}|null;
+  contextualize?: (text:string)=>Observation|undefined;
+  onRestore: (item:Observation)=>void;
+  onExplore?: (item:Observation)=>void;
   onReceived: () => void;
   message: TaskRow | null;
   setMessage: (value:TaskRow|null)=>void;
@@ -150,7 +156,7 @@ export function LeadStatusBar({snapshot,label,onOpen}:{
 
 export function ExecutionBar({
   snapshot,manager,workspaceGoal,nodes,personal,project,projectName,focus,hasRecords,modelName,isDemo,workerRunning,
-  message,setMessage,embedded,wide,pinned,setPinned,leadOpen,setLeadOpen,incoming,onReceived,
+  message,setMessage,embedded,wide,pinned,setPinned,leadOpen,setLeadOpen,incoming,onReceived,contextualize,onRestore,onExplore,
   onPage,onTask,onRequestControl,onExecuteAction,onSendMessage,onSettings,onOrchestrate,onStart,onNewGoal,chatLink,
 }:ExecutionBarProps) {
   const {mission,tasks,events}=snapshot;
@@ -177,6 +183,27 @@ export function ExecutionBar({
   const draftKey='labtree:draft:'+mission.id+':'+recipient;
   const [drafts,setDrafts]=useState<Record<string,string>>({});
   const text=drafts[recipient]??'';
+  const observationKey='labtree:observation:'+mission.id;
+  const [selection,select]=useState<Observation|null|undefined>(()=>{
+    try {return JSON.parse(sessionStorage.getItem(observationKey)??'') as Observation|null} catch {return undefined}
+  });
+  const pin=(value:Observation|null|undefined)=>{
+    select(value);
+    try {
+      if(value===undefined)sessionStorage.removeItem(observationKey);
+      else sessionStorage.setItem(observationKey,JSON.stringify(value));
+    }catch {}
+  };
+  const automatic=useMemo(()=>!message&&(embedded||leadOpen)&&selection===undefined&&text.trim()&&!text.startsWith('/')?
+    contextualize?.(text):undefined,[message,embedded,leadOpen,selection,text,contextualize]);
+  const observation=message?undefined:selection??automatic;
+  const capture=useRef<{key:string;value:string} | null>(null);
+  async function saveObservation(item:Observation) {
+    if(!manager?.client||!manager.current||manager.current.channel!==mission.id)throw new Error('请先选定接收观察的对话。');
+    const value=JSON.stringify(item);
+    if(capture.current?.value!==value)capture.current={key:createIdempotencyKey('observe'),value};
+    return (await manager.client.capture(mission.id,manager.current.id,item,capture.current.key)).id;
+  }
   const [references,setReferences]=useState<string[]>([]);
   const [referencing,setReferencing]=useState(false);
   const [query,setQuery]=useState('');
@@ -195,7 +222,11 @@ export function ExecutionBar({
   const managedWork=manager?snapshot.work||[]:[];
   const requests=manager?routeRequests(manager):[];
   const activeWork=managedWork.filter(w=>w.tasks.some(t=>!['done','failed','cancelled','interrupted'].includes(t.state)));
-  const conversation=[...(snapshot.earlier??[]),...events].filter(e=>
+  const history=[...(snapshot.earlier??[]),...events];
+  const items=new Map(history.filter(e=>e.kind==='observation').map(e=>[e.id,e.body as Observation]));
+  const cited=new Set(history.map(e=>e.body.observation).filter(Boolean));
+  const conversation=history.filter(e=>
+    e.kind==='observation' ? !cited.has(e.id) :
     e.kind==='delivery' ? !e.body.batch || !managedWork.some(w=>w.id===e.body.work) :
     (e.kind==='sample'||e.kind==='sample_card') ? !!manager&&managedWork.some(w=>w.id===e.body.work) :
     e.kind==='native_result'||e.kind==='separator'||e.kind==='lead' || e.kind==='lead_reply' || (e.kind==='message'&&!e.body.targets?.length));
@@ -216,7 +247,8 @@ export function ExecutionBar({
     ...events.filter(e=>e.kind==='artifact').map(e=>({id:e.id,label:fileLabel(e.body,jobs.get(e.body.run),titles.get(e.body.node)),type:'成果'})),
     ...tasks.map(t=>({id:t.id,label:taskInstruction(t)||t.id,type:'任务'})),
   ];
-  const target=nodes.find(n=>n.id===focus);
+  const selectedNode=observation?.node??focus;
+  const target=nodes.find(n=>n.id===selectedNode);
   const blocked=!message && (native?'请先退出原生终端':!provider||spec.mode==='manual'?'请先设置模型':
     !followUp&&!active?'正在结束当前任务':null);
   const needWorker=active && !personal && !linked && !workerRunning && !isDemo;
@@ -229,6 +261,10 @@ export function ExecutionBar({
   },[draftKey,recipient]);
   useEffect(()=>{
     if(!incoming)return;
+    if(incoming.channel&&incoming.channel!==mission.id){
+      setNotice('对话已切换，未带入原来的引用。');onReceived();return;
+    }
+    if(incoming.item)pin(incoming.item);
     setReferences(old=>[...new Set([...old,...incoming.ids])]);
     if(incoming.prompt)setText([text,incoming.prompt].filter(Boolean).join('\n'));
     onReceived();
@@ -268,10 +304,13 @@ export function ExecutionBar({
         await onSendMessage([message.id],text.trim());
         setMessage(null);
       }else{
+        const ident=observation?await saveObservation(observation):undefined;
         await onExecuteAction({op:'lead',intent:'discuss',text:text.trim(),targets:references,
-          ...(focus&&{focus}),...(followUp&&{after_completion:true}),
+          ...(selectedNode&&{focus:selectedNode}),...(ident&&{observation:ident}),...(followUp&&{after_completion:true}),
           ...(linked&&snapshot.agent_chat?.provider!=='codex'&&snapshot.agent_chat?.id&&{chat_id:snapshot.agent_chat.id})});
         setReferences([]);
+        pin(undefined);
+        capture.current=null;
         if(needWorker)await onStart(mission.id);
         if(isDemo)setNotice('示例仅记录，不调用模型。');
       }
@@ -280,6 +319,13 @@ export function ExecutionBar({
     finally{setBusy(false)}
   };
   const model=provider && (modelName || spec.models[provider] || providerName[provider]);
+  function card(item:Observation,draft=false){
+    return <ObservationCard item={item} automatic={draft&&!!automatic}
+      onUse={!busy&&!message?(value)=>{pin(value);composer.current?.focus()}:undefined}
+      onRemove={draft&&!busy?()=>pin(null):undefined}
+      onRestore={hasRecords&&item.kind==='chart'&&item.metric&&nodes.some(n=>n.id===item.node)?()=>onRestore(item):undefined}
+      onExplore={onExplore&&(()=>onExplore(item))}/>;
+  }
   const titleNode=manager ? <button type="button" aria-label={'选择对话，'+title} title={title}
       className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-copy-13 font-medium hover:bg-hover" onClick={()=>manager.show('list')}>
       <span className="truncate">{title}</span><ChevronDown size={14} className="shrink-0 text-ink-2"/>
@@ -344,6 +390,8 @@ export function ExecutionBar({
               <span className="shrink-0 text-ink-2">{draw?draw.completed+' / '+draw.count+' · '+draw.mechanisms+' 种机制 · 新增 '+draw.new:'已完成 '+done+' / '+group.tasks.length}</span><ChevronRight size={14}/>
             </button>
           }
+          if(event.kind==='observation')return <div key={event.id}>{card(event.body)}</div>;
+          const evidence=items.get(event.body.observation);
           if(event.kind==='separator')return <div key={event.id} className="flex items-center gap-3 text-xs text-ink-2 before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">{event.body.text}</div>;
           const mine=event.kind==='lead'||(event.kind==='message'&&event.source==='human');
           const task=mine?tasks.find(t=>t.origin===event.id):jobs.get(event.body.task);
@@ -379,6 +427,7 @@ export function ExecutionBar({
             <div className={cn('min-w-0 break-words',mine?'max-w-[90%] rounded-2xl bg-hover px-4 py-2.5':'w-full')}>
               <MarkdownView text={answer}/>
             </div>
+            {evidence&&card(evidence)}
             {mine&&manager&&!ongoing&&<button className="inline-flex items-center gap-1 text-xs text-ink-2 hover:text-ink [@media(hover:hover)]:opacity-0 group-hover/entry:opacity-100 focus:opacity-100"
               onClick={()=>revise('fork',event.id)} disabled={busy}><GitBranch size={13}/>从这里分叉</button>}
             {event.body.targets?.length>0&&<span className="text-xs text-ink-2">
@@ -394,7 +443,7 @@ export function ExecutionBar({
             {failed&&<div className="flex flex-wrap items-center justify-end gap-2 text-copy-13 text-ink-2">
               {changedChatLogin(snapshot,task)?'上次未通过验证，已切换到本机对话':task.summary||'上次请求未完成'}
               {!text&&!references.length&&!busy&&!message&&event.source==='human'&&['discuss','suggest'].includes(event.body.intent)&&
-                <button className="text-accent-ink hover:underline" onClick={()=>fill(answer,event.body.targets)}>填回输入框</button>}
+                <button className="text-accent-ink hover:underline" onClick={()=>{fill(answer,event.body.targets);pin(evidence??null)}}>填回输入框</button>}
             </div>}
             {mentioned.length>0&&<div className="flex flex-wrap gap-2">
               {mentioned.map(n=><Button key={n.id} size="sm" variant="outline" title={n.title}
@@ -448,8 +497,9 @@ export function ExecutionBar({
         <span className="break-words">{notice}</span><button onClick={()=>setNotice('')} aria-label="关闭提示"><X size={14}/></button>
       </div>}
       <form onSubmit={send} className="rounded-xl border border-line-strong bg-surface p-2 shadow-btn focus-within:border-ink-3">
+        {observation&&<div className="mb-1">{card(observation,true)}</div>}
         {(references.length>0||target||message)&&<div className="flex flex-wrap items-center gap-1 px-1 pb-1 text-copy-13 text-ink-2">
-          {target&&<button type="button" className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded px-1 tabular-nums hover:bg-hover" title={target.title}
+          {target&&!observation&&<button type="button" className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded px-1 tabular-nums hover:bg-hover" title={target.title}
             onClick={()=>open(hasRecords?'overview':'explore',target.id)}>
             <GitBranch size={13} className="shrink-0"/>
             <span className="truncate">{versionCaption(target.title).tag||target.title}</span>

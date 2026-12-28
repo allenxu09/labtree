@@ -1,3 +1,4 @@
+import type { Observation } from '../lib/observation';
 import type {
   AutonomyCommand,
   AutonomyIndexResponse,
@@ -205,6 +206,16 @@ export class AutonomyClient {
     const snapshot:MissionSnapshot=await res.json();
     if (!snapshot.agent_chat && snapshot.codex_chat) snapshot.agent_chat={provider:'codex',...snapshot.codex_chat};
     return snapshot;
+  }
+
+  async capture(mid:string,thread:string,item:Observation,key:string):Promise<{id:string}>{
+    if(this.preview) throw new Error('连接项目后才能保存观察。');
+    const res=await fetch(this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/observations',{
+      method:'POST', headers:buildHeaders(this.token,{'Content-Type':'application/json','Idempotency-Key':key}),
+      body:JSON.stringify({thread,item}),
+    });
+    if(!res.ok)throw await parseError(res);
+    return res.json();
   }
 
   async configureChat(mid:string, provider:Provider, enabled:boolean, launch:boolean, native=false): Promise<AgentChat> {
