@@ -23,3 +23,16 @@ export function observationText(o: Observation) {
     o.refs?.length && '引用  ' + o.refs.join('、'),
   ].filter(Boolean).join('\n');
 }
+
+// A comparison should use only the last intentionally viewed item in the same conversation.
+// Keep its identity and measurements separate from the current series.
+export function compareWithPrevious(question:string, current?:Observation, previous?:Observation) {
+  if (!previous || !/(刚才|刚刚|之前那|上一个|上一[张条组次]|前一个|previous|last one)/i.test(question)) return current;
+  if (!current || !/(对比|比较|相比|跟|和|区别|差|比|compare|versus|vs\b|difference)/i.test(question)) return previous;
+  if (previous.observedAt === current.observedAt || current.node !== previous.node) return current;
+  const label = [previous.title, previous.metric, previous.observedAt].filter(Boolean).join(' · ');
+  const prior = previous.facts.filter(f=>/选中|原始|实测|Seed|Step/i.test(f)).slice(0,3);
+  const result = {...current,facts:[...current.facts,'此前查看（单独对照，先核对条件） '+label,
+    previous.summary,...prior]};
+  return result.facts.length<=128 && JSON.stringify(result).length<10000 ? result : current;
+}

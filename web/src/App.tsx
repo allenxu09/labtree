@@ -54,7 +54,7 @@ import { NodePicker, type NavView, type SeriesMode } from './components/Sidebar'
 import { StatusModal } from './components/StatusModal';
 import { StorylinePaperView } from './components/StorylinePaperView';
 import { contextualChart } from './lib/chartInspection';
-import type { Observation } from './lib/observation';
+import { compareWithPrevious, type Observation } from './lib/observation';
 import { observationMaterial } from './autonomy/sampling';
 import { SwanCharts } from './components/SwanCharts';
 import { ExperimentChanges } from './components/ExperimentChanges';
@@ -989,15 +989,33 @@ export default function App() {
     );
   }, [curves?.available_metrics, node?.effective_metrics, state?.config.metrics, smoothOverrides]);
 
-  const contextualize=useMemo(()=>{
-    if(nav!=='charts'||!node||!curves||!chats.enabled||lastCurvesNodeRef.current!==node.id)return;
-    const shown=activeSeries.filter(s=>!hiddenIds.has(s.id));
-    return (question:string)=>contextualChart(question,{
-      node,source:curves.source,runs:curves.runs,runSeries:curves.run_series,
-      mode:seriesMode,visible:shown,metrics:chartMetrics,aliases:state?.config.aliases,
-      smoothing:chartView.smoothing??prefs.defaultSmoothing,logScale:chartView.scaleMode==='log',expandedChartKey,
+  const scene=JSON.stringify([stateKey,nav,selectedId,autonomy.activeMissionId,chats.current?.channel,seriesMode]);
+  const [attention,setAttention]=useState<{scene:string;current:Observation;previous?:Observation}>();
+  const watchSelection=useCallback((item?:Observation)=>{
+    setAttention(old=>{
+      if(!item)return old?.scene===scene ? undefined : old;
+      return {scene,current:item,previous:old?.scene===scene?old.current:undefined};
     });
-  },[nav,node,curves,chats.enabled,activeSeries,hiddenIds,seriesMode,chartMetrics,state?.config.aliases,
+  },[scene]);
+  const onSelection=chats.enabled&&!demo&&!autonomy.preview?watchSelection:undefined;
+  const contextualize=useMemo(()=>{
+    if(!onSelection)return;
+    const picked=attention?.scene===scene?attention:undefined;
+    if(nav==='compare'||nav==='overview'){
+      if(!picked)return;
+      return (q:string)=>compareWithPrevious(q,picked.current,picked.previous);
+    }
+    if(nav!=='charts'||!node||!curves||lastCurvesNodeRef.current!==node.id)return;
+    const shown=activeSeries.filter(s=>!hiddenIds.has(s.id));
+    return (q:string)=>{
+      const current=contextualChart(q,{
+        node,source:curves.source,runs:curves.runs,runSeries:curves.run_series,
+        mode:seriesMode,visible:shown,metrics:chartMetrics,aliases:state?.config.aliases,
+        smoothing:chartView.smoothing??prefs.defaultSmoothing,logScale:chartView.scaleMode==='log',expandedChartKey,
+      },picked?.current);
+      return current ? compareWithPrevious(q,current,picked?.previous) : undefined;
+    };
+  },[nav,node,curves,onSelection,attention,scene,activeSeries,hiddenIds,seriesMode,chartMetrics,state?.config.aliases,
     chartView.smoothing,prefs.defaultSmoothing,chartView.scaleMode,expandedChartKey]);
 
   const formPage = formPages.includes(nav);
@@ -1192,15 +1210,22 @@ export default function App() {
     if (!hasDock || formPage) return;
     const toggle = (e: KeyboardEvent) => {
       if (e.repeat || e.isComposing || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'j') return;
-      if (document.querySelector('dialog[open],[role="dialog"]:not(.lt-sheet)')) return;
+      if (document.querySelector('dialog[open]:not([data-chart-dialog]),[role="dialog"]:not(.lt-sheet):not([data-chart-dialog])')) return;
       e.preventDefault();
       setMessageTask(null);
-      if (chatOnly) document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Lead"]')?.focus();
+      if(document.querySelector('[data-chart-dialog]')){
+        handleExpandedChartChange(null);
+        chats.inspect(null);
+        chats.show(null);
+        setLeadOpen(true);
+        requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Lead"]')?.focus());
+      }
+      else if (chatOnly) document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Lead"]')?.focus();
       else setLeadOpen(value => !value);
     };
     window.addEventListener('keydown', toggle);
     return () => window.removeEventListener('keydown', toggle);
-  }, [hasDock,formPage,chatOnly]);
+  }, [hasDock,formPage,chatOnly,handleExpandedChartChange,chats.inspect,chats.show]);
   useEffect(() => {
     if (!leadPinned || formPage || chatOnly) setLeadOpen(false);
     setMessageTask(null);
@@ -1355,6 +1380,7 @@ export default function App() {
             : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回总览选择目标</Button></div>)}
           {(nav==='versions'||(nav==='pulse'&&!chatOnly)) && !welcome && (
             <ProjectOverview key={demo ? projectTitle : stateKey} index={autonomy.index} versions={summaryNodes}
+              snapshot={autonomy.snapshot} claims={state?.config.paper_claims}
               onCreateVersion={state && !demo && !autonomy.preview && !readOnly ? async cmd=>{
                 const created=await createNode({id:cmd.node,title:cmd.title,parent:cmd.parent,bet:cmd.bet});
                 await Promise.all([loadState(),loadProjects(),autonomy.refreshLive()]);
@@ -1421,7 +1447,7 @@ export default function App() {
           )}
 
           {nav === 'compare' && !welcome && (!autonomy.activeMissionId||autonomy.snapshot) && (
-            <CompareStudio onReference={referenceObservation?reference:undefined}
+            <CompareStudio onSelection={onSelection}
               key={autonomy.activeMissionId}
               onPair={setCompareInit}
               onChooseNode={pickNode}
@@ -1456,8 +1482,9 @@ export default function App() {
           {nav==='overview' && !welcome && state && node && (
             <div key={JSON.stringify([state.repo_root, node.id])} className="h-full overflow-y-auto bg-white">
               <ExperimentChanges node={node} curves={lastCurvesNodeRef.current === node.id ? curves : null}
+                snapshot={autonomy.snapshot} claims={state.config.paper_claims} ideas={autonomy.index.project?.ideas}
                 gpu={gpu} aliases={state.config.aliases} onReference={referenceObservation}/>
-              <SwanOverview onReference={referenceObservation}
+              <SwanOverview onSelection={onSelection}
                 node={node}
                 tableMetrics={tableMetrics}
                 onOpenCharts={()=>handleSelectTab('charts')}
@@ -1526,7 +1553,7 @@ export default function App() {
           ) : nav === 'charts' ? (
             <SwanCharts
               node={node} runs={curves?.runs ?? []} runSeries={curves?.run_series} source={curves?.source}
-              onReference={referenceObservation} restoreObservation={restoreObservation}
+              onSelection={onSelection} restoreObservation={restoreObservation}
               view={chartView}
               activity={activity}
               onViewChange={changeChartView}
