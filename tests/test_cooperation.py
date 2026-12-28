@@ -324,8 +324,7 @@ class CooperationTest(unittest.TestCase):
                     node=node,
                 )
             )
-        self.assertEqual(len(self.advance()), 2)
-        self.assertEqual(len(self.advance()), 1)
+        self.assertEqual(len(self.advance()), 3)
         self.assertEqual([t["state"] for t in self.state()["tasks"]], ["done"] * 3)
         self.send(
             "fork",

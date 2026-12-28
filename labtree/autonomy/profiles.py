@@ -44,6 +44,22 @@ def _codex_config(source, destination):
         atomic(destination, "\n".join(lines) + "\n")
 
 
+def _claude_settings(source, destination):
+    if not source.is_file():
+        return
+    if destination.exists() and destination.stat().st_mtime >= source.stat().st_mtime:
+        return
+    try:
+        settings = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    env_block = settings.get("env")
+    if isinstance(env_block, dict) and env_block:
+        clean = {str(k): str(v) for k, v in env_block.items() if isinstance(v, (str, int, float, bool))}
+        if clean:
+            atomic(destination, json.dumps({"env": clean}, indent=2) + "\n")
+
+
 def local_agy():
     return (home() / "runtimes" / "agy.local").is_file()
 
@@ -80,6 +96,7 @@ def environment(provider, *, agy_local=None):
     elif provider == "claude":
         source = Path(env.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")).expanduser()
         _link_login(source / ".credentials.json", root / ".credentials.json")
+        _claude_settings(source / "settings.json", root / "settings.json")
         env["CLAUDE_CONFIG_DIR"] = str(root)
     elif provider == "agy":
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"

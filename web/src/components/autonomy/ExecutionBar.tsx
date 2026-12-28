@@ -422,6 +422,27 @@ export function ExecutionBar({
           const ongoing=mine&&task && ['running','starting','queued','unknown'].includes(task.state);
           const {mentioned,historical}=mine ? {mentioned:[],historical:null} :
             replyVersions(answer,nodes,questions.get(event.body.target));
+          if(event.kind==='delivery') {
+            const worker=event.body.provider?providerName[event.body.provider as keyof typeof providerName]:'子 Agent';
+            const state=(event.body.state as keyof typeof TASK_STATE_META|undefined)??task?.state??'done';
+            const roleLabel=({explore:'调研',review:'审查',rebut:'反驳',verify:'验证',implement:'实现',recover:'接手'} as Record<string,string>)[String(event.body.role||'')]||'协作';
+            return <details key={event.id} className="w-full min-w-0 rounded-lg border border-line bg-inset/40 px-3 py-2 text-copy-13">
+              <summary className="flex cursor-pointer list-none items-center gap-2 text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
+                <ChevronRight size={14} className="shrink-0 transition-transform [[open]>&]:rotate-90"/>
+                <span className="font-medium text-ink">子 Agent 回执 · {worker}</span>
+                <span className="rounded bg-hover-2 px-1.5 py-0.5 text-xs">{roleLabel}</span>
+                <span>{TASK_STATE_META[state]?.label ?? '已完成'}</span>
+                <time className="ml-auto text-xs tabular-nums">{formatUnixTime(event.created)}</time>
+              </summary>
+              <div className="mt-2.5 space-y-2 border-t border-line-soft pt-2.5 text-ink">
+                <MarkdownView text={answer}/>
+                <div className="flex items-center gap-3 pt-1 text-xs text-ink-2">
+                  {manager&&managedWork.some(g=>g.id===event.body.work)?<button className="hover:text-ink" onClick={()=>manager.show('work')}>协作记录</button>:task&&<button className="hover:text-ink" onClick={()=>inspect(task.id)}>执行记录</button>}
+                  {manager&&<button className="inline-flex items-center gap-1 hover:text-ink" onClick={()=>revise('fork',event.id)} disabled={busy}><GitBranch size={12}/>分叉</button>}
+                </div>
+              </div>
+            </details>;
+          }
           return <article key={event.id} className={cn('group/entry grid min-w-0 gap-2',mine?'justify-items-end':'justify-items-start')}>
             {!mine&&<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-copy-13 text-ink-2"><Bot size={16}/>
               <strong className="font-medium text-ink">{event.kind==='lead_reply'?task?.provider?providerName[task.provider]:'Lead':event.body.provider?providerName[event.body.provider as keyof typeof providerName]:'协作'}</strong>

@@ -394,8 +394,12 @@ def turn(store, db, mid, text, question, task, *, first=False):
             "and wait for approval. Honor locks and worker_rules.explore_pool. Use the bound prefix with "
             "draw --spec JSON --key UNIQUE. Each entry in cards has its own prompt, strategy and exposure: "
             "blind (strip methods and history), scoped (view = current observation ID), or context (project history). "
-            "Reuse the key on retry. Map mechanisms with card numbers, novelty, minority ideas and the cheapest "
-            "test separating predictions. No experiments or follow-up draws without authorization."
+            "Reuse the key on retry. Write in plain, concrete engineering language — no LaTeX formulas, "
+            "no invented acronyms, no walls of text. Keep the Mechanism Map under one screen (2–3 short "
+            "sentences per route: what is broken, what to try, and the cheapest check), include card numbers "
+            "and minority ideas, and expand details only when asked. For a separate read-only repo study, "
+            "delegate with --role explore --context informed (uses explore_pool and keeps read-only repo "
+            "access) instead of --role review. No experiments or follow-up draws without authorization."
         )
     chunks.append(
         "Answer directly in the user's language. Do not start a job, delegate or edit without an explicit "

@@ -34,21 +34,26 @@ pass `--goal` only when multiple open goals exist). Rotate through the configure
 Mix blind first principles, scoped evidence and context-aware challenges. For ambiguous
 or multi-model draws, confirm count, split and models in 2–3 lines first.
 
-Return a **Mechanism Map (机制地图)**. Group by causal mechanism, cite card numbers,
-preserve minority routes and name the cheapest probe that separates their predictions.
+Return a concise, plain-language **Mechanism Map (机制地图)** that fits in one screen.
+No LaTeX formulas, no invented acronyms, no walls of text: 2–3 plain sentences per route
+(what's broken, what to try, cheapest check), citing card numbers and preserving minority
+routes. Expand deeper details only when the user asks.
 
 ## 3. Cross-Tool Ask · 互调
 
 ```sh
 labtree ask "挑这个方案的刺，重点看是否存在数据泄漏" --to claude --role rebut --blind
 labtree ask "解释我浏览器里刚选的这个尖峰" --to claude --role review --view
+labtree ask "深入研究仓库里的蒸馏可行性，不要改代码" --to codex --role explore
 labtree ask "实现方案 B 并在单测里验证" --to codex --role implement --version v8-idea-b
 ```
 
-Use `--to codex`, `--to claude` or `--to agy`, or omit it to follow role routing.
-Give blind reviewers a self-contained question. Use `--view` or repeated `--input ID` for
-evidence. Implementation with a version enables isolated edits. Read `summary`, `evidence`
-and `pending` directly. Add `--goal` to resolve ambiguity and `--key` for repeatable retries.
+Use `--to codex`, `--to claude` or `--to agy`, or omit it to follow role routing (and
+`explore_pool` for `--role explore`). Use `--role explore` (not `review`) when the worker
+needs read-only repo access to study code/history; reserve `--role review|rebut` for
+isolated checks on supplied evidence. Implementation with a version enables isolated edits.
+Read `summary`, `evidence` and `pending` directly. Add `--goal` to resolve ambiguity and
+`--key` for repeatable retries.
 
 ## 4. Record Back · 写回演化树
 

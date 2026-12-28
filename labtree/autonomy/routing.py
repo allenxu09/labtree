@@ -186,6 +186,12 @@ def resolve(cmd, rules, *, operator):
     cmd.role = kind
     rule = rules.get(kind)
     chosen = cmd.providers if cmd.op == "sample" else ([cmd.provider] if cmd.provider else [])
+    if not rule and kind == "explore" and rules.get("explore_pool"):
+        pool = rules["explore_pool"]
+        if chosen:
+            rule = next((entry for entry in pool if entry.get("provider") in chosen), None)
+        else:
+            rule = pool[0]
     if not rule and (not chosen or not operator):
         return False
     if rule:

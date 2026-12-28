@@ -180,3 +180,23 @@ class NativeGlueTest(unittest.TestCase):
             spec = json.loads(find(db, "missions", created)["spec"])
             self.assertEqual(spec["providers"], self.providers)
 
+    def test_explore_pool_routes_single_delegation_and_claude_settings_sync_env_only(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from labtree.autonomy import profiles, routing
+        from labtree.autonomy.schema import Dispatch
+
+        cmd = Dispatch(kind="agent", role="explore", instruction="Study repo", provider="codex")
+        rules = {"explore_pool": [{"provider": "agy", "model": "m1"}, {"provider": "codex", "model": "m2", "effort": "high"}]}
+        self.assertTrue(routing.resolve(cmd, rules, operator=False))
+        self.assertEqual((cmd.provider, cmd.model, cmd.effort), ("codex", "m2", "high"))
+
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src.json"
+            dst = Path(tmp) / "dst.json"
+            src.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://example.test"}, "hooks": {"bad": True}}))
+            profiles._claude_settings(src, dst)
+            copied = json.loads(dst.read_text())
+            self.assertEqual(copied, {"env": {"ANTHROPIC_BASE_URL": "https://example.test"}})
+
+
