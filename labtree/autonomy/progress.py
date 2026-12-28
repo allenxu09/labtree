@@ -333,6 +333,7 @@ def turn_facts(store, db, mid, text, question, *, first=False):
     selection = question.get("observation")
     focus = question.get("focus")
     frame = handover(store, db, mid, thread, focus=focus, selected=bool(selection))
+    frame["channel"] = mid
     chunks = []
     if selection:
         frame["observation"] = observations.resolve(db, mid, selection, focus)

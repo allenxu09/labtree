@@ -590,7 +590,7 @@ def delegate(
 @click.argument("instruction")
 @click.option("--count", "-n", type=click.IntRange(1, 64), default=3, show_default=True)
 @click.option("--lens", "lenses", multiple=True, help="Independent perspective, repeatable.")
-@click.option("--view", help="Include this turn's frozen observation ID. Omit for blind sampling.")
+@click.option("--view", help="Use this turn's observation ID, or 'visible' from a linked native session. Omit for a blind draw.")
 @click.option("--goal", help="Only needed when several goals are linked.")
 @click.option("--key", help="Unique request ID for a native terminal. A managed turn is its own key.")
 @click.option("--wait", type=click.IntRange(0, 3600), default=180, show_default=True)

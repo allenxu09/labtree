@@ -8,7 +8,14 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from labtree.autonomy import dialogues, intro, service
+from labtree.autonomy import (
+    dialogues,
+    goal_chat,
+    intro,
+    observations,
+    scheduler,
+    service,
+)
 from labtree.autonomy.schema import Access, Dispatch, Start
 from labtree.autonomy.storage import authorize, database, history, record, tasks
 from labtree.cli import main
@@ -112,6 +119,61 @@ class NativeContextTest(unittest.TestCase):
             self.assertRaises(ValueError),
         ):
             intro.context(self.store)
+
+    def test_external_agent_uses_only_the_current_shared_view_for_a_draw(self):
+        channel = self.thread["channel"]
+        with patch.object(goal_chat.shutil, "which", return_value="/fixture/agy"):
+            link = goal_chat.configure(self.store, channel, "agy", True)
+        view = observations.Visible(
+            thread=self.thread["id"],
+            tab="one",
+            link=link["id"],
+            item={
+                "node": "v1",
+                "kind": "chart",
+                "title": "KL",
+                "summary": "Step 28",
+                "steps": [28],
+                "facts": ["seed 43"],
+                "observedAt": "2026-12-27T14:23:01Z",
+            },
+        )
+        with database(self.store) as db:
+            observations.publish_visible(self.store, db, channel, view)
+        project = intro.context(self.store)
+        sharing = [t["id"] for t in project["threads"] if t.get("shares_view")]
+        self.assertEqual(sharing, [self.thread["id"]])
+        self.assertNotIn("seed 43", json.dumps(project))
+        args = [
+            "--repo",
+            str(self.store.root),
+            "draw",
+            "explain",
+            "-n",
+            "1",
+            "--view",
+            "visible",
+            "--wait",
+            "0",
+            "--key",
+        ]
+        with (
+            patch.dict(os.environ, LABTREE_GOAL=channel),
+            patch.object(scheduler, "ensure_worker") as worker,
+        ):
+            result = CliRunner().invoke(main, [*args, "first"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            observations.drop_visible(self.store, channel)
+            stale = CliRunner().invoke(main, [*args, "second"])
+            self.assertNotEqual(stale.exit_code, 0)
+            self.assertIn("没有正在共享", stale.output)
+            self.assertEqual(
+                CliRunner().invoke(main, [*args, "first"]).output, result.output
+            )
+            worker.assert_called_once()
+        with database(self.store, write=False) as db:
+            self.assertEqual(len(history(db, self.goal, "observation")), 1)
+            self.assertEqual(observations.current(db, self.goal)["steps"], [28])
 
     def test_global_skill_finds_import_from_a_clean_native_session(self):
         import subprocess

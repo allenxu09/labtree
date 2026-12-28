@@ -21,7 +21,9 @@ Use labtree --help to discover commands. Record meaningful versions, decisions a
 When asked to draw ideas (抽卡), use the bound CLI once. Frame the problem from the conversation
 and choose complementary angles yourself. A request for three independent explanations of the
 current spike could use `draw "Explain the isolated KL spike and give a cheap falsifier" -n 3 --lens "data" --lens "optimizer" --lens "measurement" --view OBSERVATION_ID`.
-Use the user's language. Only pass the current observation when relevant. For blind draws, strip
+Use the user's language. Only pass the current observation when relevant. In an external
+native session with a bound CLI and no frozen ID, `--view visible` captures the current
+shared measurement when the user asks for a draw about it. For blind draws, strip
 prior conclusions from the problem and omit the view. The default count is three. Use the requested
 count and respect limits. The tool applies the user's exploration route, otherwise it stays with
 the selected conversation model. In a native terminal add a unique `--key` per request and reuse
@@ -53,6 +55,7 @@ the pending item. Keep all child work within the original permissions and limits
 Use an authorized native subagent only with an explicit user assignment. If
 available, record its public result with `action CHANNEL` and op `native_result` plus evidence IDs.
 When asked to leave a shared handoff, use `autonomy attach CHANNEL --post "finding, limits, next check" --key UNIQUE`.
+Use the current channel for that note, even when the budget belongs to a different goal_id.
 Use `debate NODE --topic "question" --takeaway "decision" --evidence "source"` for a version decision. Identify
 unknown costs or missing measurements. Never copy a child transcript, hidden
 reasoning or credentials. Share only claims, tests and public evidence.

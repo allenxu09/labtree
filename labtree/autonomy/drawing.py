@@ -102,6 +102,11 @@ def submit(
         )
 
     inputs = []
+    if view == "visible" and source == "native":
+        current_view = observations.visible(store, db, channel, save=True)
+        if not current_view:
+            raise ValueError("当前对话没有正在共享的画面，未派发任何任务。")
+        view = current_view["id"]
     if view:
         if question and view != question.get("observation"):
             raise ValueError("只能附带本次提问共享的观察。")
