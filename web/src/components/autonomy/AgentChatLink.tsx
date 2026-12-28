@@ -22,7 +22,7 @@ export function AgentChatLink({chat, onChange, manage=false, onFallback}:{
     try {
       const link=await onChange(chat.provider,open,launch,native);
       if (open && launch && !link.opened) {
-        if (!link.id) throw new Error('没有找到目标对话。');
+        if (!link.id) throw new Error('没有找到这条对话。');
         if (desktop) window.location.assign('codex://threads/'+encodeURIComponent(link.id));
         else if (onFallback) onFallback();
         else setError('未能自动唤起终端，请复制下方命令。');
@@ -39,7 +39,7 @@ export function AgentChatLink({chat, onChange, manage=false, onFallback}:{
   </span>;
   return <div className="flex min-w-0 flex-wrap items-center gap-2">
     <Button type="button" size="sm" variant={manage?'default':'outline'} disabled={busy}
-      aria-label={label} title={'打开 '+providerName[chat.provider]+' 并同步此目标的对话'} onClick={()=>change(true)}>
+      aria-label={label} title={'打开 '+providerName[chat.provider]+' 并同步这条对话'} onClick={()=>change(true)}>
       {busy?<Loader2 size={13} className="animate-spin"/>:chat.enabled?
         <span className={'size-1.5 rounded-full '+(chat.error?'bg-orange':'bg-green')} aria-label={chat.error?'正在重连':'正在同步'}/>:
         !desktop&&<Terminal size={14}/>}

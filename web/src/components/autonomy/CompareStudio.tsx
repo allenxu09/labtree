@@ -74,7 +74,7 @@ export function CompareStudio({
   onHighlightFeedbackInTree,
   onJumpToNode,
 }: CompareStudioProps) {
-  const writable = !client?.preview && !!snapshot && snapshot.mission.state !== 'draft';
+  const writable = !client?.preview && !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
   const candidates = useMemo<CompareCandidate[]>(() => {
     const out: CompareCandidate[] = [];
     const scoresByRun = new Map<string, JournalEvent<ScoreBody>>();
@@ -261,7 +261,7 @@ export function CompareStudio({
 
   const pickerObjects = useMemo(() => {
     const out: { id: string; label: string; kind: string }[] = [];
-    for (const n of nodes) out.push({ id: n.id, label: `${n.id} · ${n.title}`, kind: '节点' });
+    for (const n of nodes) out.push({ id: n.id, label: `${n.id} · ${n.title}`, kind: '版本' });
     if (snapshot) {
       const jobs = new Map(snapshot.tasks.map(t=>[t.id,t]));
       for (const t of snapshot.tasks) out.push({ id: t.id, label: `${t.id} (${t.state})`, kind: '任务' });
@@ -392,10 +392,20 @@ export function CompareStudio({
             comparison
           />
         ) : (
-          <div className="min-h-36 flex-1 border-t border-line bg-inset px-5 py-6 text-sm text-ink-2">
-            {node?.bet&&<p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{node.bet}</p>}
-            {node?.pass_criteria&&<p className="mt-2 text-copy-13 [overflow-wrap:anywhere]">通过条件 · {node.pass_criteria}</p>}
-            {!blind&&(node?.verdict||cand.latestScore?.body.text)&&<p className="mt-2">{node?.verdict||cand.latestScore?.body.text}</p>}
+          <div key={cand.id} className="min-h-36 flex-1 space-y-3 border-t border-line px-4 py-4 text-copy-13 text-ink-2 [overflow-wrap:anywhere]">
+            {!blind && (node?.benchmark || node?.model) && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-medium text-ink">
+              {node.benchmark && <span>{node.benchmark}</span>}
+              {node.model && <span>{node.model}</span>}
+            </div>}
+            {(node?.bet || node?.pass_criteria || (!blind && (node?.verdict || cand.latestScore?.body.text))) && <details className="group/notes">
+              <summary className="list-none [&::-webkit-details-marker]:hidden">
+                {node?.bet && <span className="line-clamp-3 whitespace-pre-wrap group-open/notes:line-clamp-none">{node.bet}</span>}
+                <span className="mt-2 inline-block font-medium text-ink hover:underline group-open/notes:hidden">展开详情</span>
+                <span className="mt-2 hidden font-medium text-ink hover:underline group-open/notes:inline-block">收起详情</span>
+              </summary>
+              {node?.pass_criteria && <div className="mt-3"><p className="mb-1 font-medium text-ink">通过条件</p>{node.pass_criteria}</div>}
+              {!blind && (node?.verdict || cand.latestScore?.body.text) && <div className="mt-3"><p className="mb-1 font-medium text-ink">结论</p>{node?.verdict || cand.latestScore?.body.text}</div>}
+            </details>}
             {!node?.bet&&!node?.pass_criteria&&(blind||(!node?.verdict&&!cand.latestScore?.body.text))&&
               <span>{blind?'暂无预览':node?.parent?'基于 '+(nodes.find(n=>n.id===node.parent)?.title||node.parent):'尚未记录假设或成果'}</span>}
           </div>
@@ -403,7 +413,7 @@ export function CompareStudio({
         {!blind && <div className="mt-auto flex flex-wrap items-center gap-4 border-t border-line px-3 py-2 text-[13px] tabular-nums">
           {Object.entries(cand?.latestScore?.body.values || {}).slice(0,3).map(([k,v])=><span key={k} className="text-ink-3">
             {metricName(k)} <strong className="font-medium text-ink">{metricValue(k,v)}</strong></span>)}
-          {cand?.nodeId&&<button type="button" className="ml-auto inline-flex items-center gap-1 text-ink-2 hover:text-ink" onClick={()=>onJumpToNode(cand.nodeId!)}><GitBranch size={14}/>查看节点</button>}
+          {cand?.nodeId&&<button type="button" className="ml-auto inline-flex items-center gap-1 text-ink-2 hover:text-ink" onClick={()=>onJumpToNode(cand.nodeId!)}><GitBranch size={14}/>查看版本</button>}
         </div>}
       </div>
     );
@@ -413,7 +423,7 @@ export function CompareStudio({
     <div className="mx-auto w-full max-w-[1500px] p-4 md:p-6 md:pt-4">
       <section className="mb-3 grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-heading-14">{blind?'盲评':versions.length+' 个方案版本'}</h1>
+          <h1 className="text-heading-14">{blind?'盲评':'项目版本 · '+versions.length}</h1>
           <div className="flex items-center gap-4 text-[13px]">
             {!blind && feedbackHistory.some(e=>e.body.location && Object.keys(e.body.location).length) && <button className="text-ink-2 hover:text-ink" aria-pressed={showNotes} onClick={()=>setShowNotes(v=>!v)}>{showNotes?'隐藏标注':'显示标注'}</button>}
             {writable && <label className="inline-flex items-center gap-1.5 font-medium text-ink">
@@ -670,7 +680,7 @@ export function CompareStudio({
                   </p>
                   {impact && (
                     <div className="flex flex-wrap items-center gap-2 font-mono text-ink-3">
-                      <span>节点：{Array.from(impact.affectedNodeIds).join(', ') || '—'}</span>
+                      <span>版本：{Array.from(impact.affectedNodeIds).join(', ') || '—'}</span>
                       {impact.affectedTaskIds.size > 0 && (
                         <span>· 派生任务：{Array.from(impact.affectedTaskIds).join(', ')}</span>
                       )}

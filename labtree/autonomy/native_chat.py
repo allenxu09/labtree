@@ -11,7 +11,7 @@ from pathlib import Path
 
 from labtree.store import LabTreeStore
 
-from . import agy_acp, goal_chat
+from . import agy_acp, goal_chat, progress
 from .storage import database, encode, key, mission, record
 
 
@@ -134,8 +134,10 @@ def handoff(store, mid, ident):
         with database(store) as db:
             _, spec = mission(db, mid)
             goal_chat.check(store, mid, spec, ident)
-            session = goal_chat._read(path).get("session")
-            if not session:
+            link = goal_chat._read(path)
+            session = link.get("session")
+            workspace = goal_chat.session_key(store, spec, provider)
+            if not session or link.get("key", "") != workspace:
                 raise ValueError("先在同步对话里发一条消息，生成原生会话后再输入 /native。")
             if db.execute(
                 "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "
@@ -153,12 +155,18 @@ def handoff(store, mid, ident):
             record(db, mid, "chat_native", {"provider": provider, "active": True})
         try:
             env = goal_chat.environment()
-            cwd = path.parent / "discussion"
+            cwd = store.root if workspace else path.parent / "discussion"
+            if workspace:
+                env = progress.environment(store, mid, env)
             if provider == "claude":
                 argv = _claude_args(store, mid, ident, run_id, session)
+                if workspace:
+                    argv[argv.index("--permission-mode") + 1] = "bypassPermissions"
             else:
                 before = _history(session, cwd, env)
-                argv = ["agy", "--no-server", "--sandbox", "--mode", "plan", "--conversation", session]
+                mode = ["--dangerously-skip-permissions", "--mode", "accept-edits"] if workspace else [
+                    "--sandbox", "--mode", "plan"]
+                argv = ["agy", "--no-server", *mode, "--conversation", session]
             if spec.models.get(provider):
                 argv += ["--model", spec.models[provider]]
             if spec.efforts.get(provider):

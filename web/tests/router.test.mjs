@@ -42,3 +42,31 @@ test('a metric deep link stays scoped to its goal and only to evaluation pages',
     assert.equal(parseLocation(u.pathname,u.search).metric,tab==='evaluations'?'roc_auc':'');
   }
 });
+
+test('the project entry is independent of the last goal and version',()=>{
+  const ctx = {projectName:'GRAZE',goalId:'goal-a',nodeId:'v7'};
+  assert.equal(buildRouteUrl({...ctx,tab:'pulse'}),'/graze/pulse');
+  assert.equal(buildRouteUrl({...ctx,tab:'versions'}),'/graze/versions');
+  assert.equal(buildRouteUrl({...ctx,tab:'briefing'}),'/graze/briefing?goal=goal-a');
+  const goal=buildRouteUrl({...ctx,tab:'goal'});
+  assert.equal(goal,'/graze/goal?goal=goal-a');
+  assert.equal(parseLocation('/graze/goal','?goal=goal-a').tab,'goal');
+});
+
+
+test('a conversation link does not change workspace scope or replace old goal bookmarks',()=>{
+  const ctx={projectName:'Bird',goalId:'mission-1',threadId:'mission-chat-2'};
+  const u=new URL(buildRouteUrl({...ctx,tab:'pulse'}),'http://localhost/');
+  assert.equal(parseLocation(u.pathname,u.search).threadId,'mission-chat-2');
+  assert.equal(parseLocation(u.pathname,u.search).goalId,null);
+  assert.equal(buildRouteUrl({...ctx,tab:'charts'}),'/bird/charts?goal=mission-1');
+  assert.equal(parseLocation('/bird/goal','?goal=mission-1').threadId,null);
+});
+
+test('opening the idea pool keeps its goal and does not leak into charts',()=>{
+  const opts={projectName:'bird',goalId:'mission-1',ideas:true};
+  const url=new URL(buildRouteUrl({...opts,tab:'explore'}),'http://localhost/');
+  assert.equal(parseLocation(url.pathname,url.search).ideas,true);
+  assert.equal(parseLocation(url.pathname,url.search).goalId,'mission-1');
+  assert.equal(buildRouteUrl({...opts,tab:'charts'}),'/bird/charts?goal=mission-1');
+});

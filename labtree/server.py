@@ -11,20 +11,30 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from threading import Lock
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+import yaml
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-import yaml
+from pydantic import BaseModel, Field
 
 from labtree.autonomy.api import router as autonomy_router
-from labtree.autonomy.storage import home as autonomy_home, operator
+from labtree.autonomy.progress import curve_summary
+from labtree.autonomy.storage import home as autonomy_home
+from labtree.autonomy.storage import atomic, operator
 from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
-from labtree.legacy import Mode, check_agents_file, ensure_writable, metadata, open_project
+from labtree.legacy import (
+    Mode,
+    check_agents_file,
+    ensure_writable,
+    followed_source,
+    metadata,
+    open_project,
+)
 from labtree.metrics import (
     comparable_parent,
     compute_parent_deltas,
@@ -32,12 +42,19 @@ from labtree.metrics import (
     load_curves_from_dir,
     resolve_node_metrics,
 )
-from labtree.models import GpuProbeConfig, NodeStatus, PaperClaim, PaperLink, ProjectConfig, SignalKind
+from labtree.models import (
+    GpuProbeConfig,
+    NodeStatus,
+    PaperClaim,
+    PaperLink,
+    ProjectConfig,
+    SignalKind,
+)
 from labtree.paper import inspect_paper
 from labtree.probe import GpuProbeRunner
 from labtree.registry import list_projects, register_project
 from labtree.sessions import discover_sessions, lookup_session_by_id
-from labtree.store import LABTREE_DIR, LabTreeStore, TZ_BJ, git_diff_stat, git_head_meta
+from labtree.store import LABTREE_DIR, TZ_BJ, LabTreeStore, git_diff_stat, git_head_meta
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -145,6 +162,32 @@ def _dir_latest_mtime(path_str: str | None) -> dict[str, Any]:
     return {"exists": True, "path": str(p), "updated_at": updated, "latest_file": latest_name}
 
 
+class SeriesSelection(BaseModel, extra="forbid"):
+    visible: list[str]
+    solo: list[str] | None = None
+
+
+class ChartView(BaseModel, extra="forbid"):
+    seriesMode: Literal["grouped", "seeds"] | None = None
+    seriesPanelOpen: bool | None = None
+    smoothing: float | None = Field(None, ge=0, le=0.9)
+    scaleMode: Literal["linear", "log"] | None = None
+    collapsedGroups: list[str] | None = None
+    orders: dict[str, list[str]] | None = None
+    customColors: dict[str, str] | None = None
+    selections: dict[str, dict[Literal["grouped", "seeds"], SeriesSelection]] | None = None
+
+
+def _chart_view(store: LabTreeStore) -> dict[str, Any]:
+    path = store.dir / "chart-view.json"
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        return ChartView.model_validate_json(path.read_bytes()).model_dump(exclude_none=True)
+    except (OSError, ValueError) as exc:
+        raise ValueError("曲线偏好文件无法读取，请检查 chart-view.json。") from exc
+
+
 def create_app(
     repo_root: Path, *, benchmark: APIRouter | None = None, local_port: int | None = None
 ) -> FastAPI:
@@ -233,15 +276,57 @@ def create_app(
             pass
         return (count, latest)
 
-    def _state_file_sig() -> tuple[int, int, int]:
+    curve_summaries = {}
+
+    def _summary(st, node, config):
+        # The dashboard needs only the count and step. Invalidate when the measured files change.
+        source = node.metrics_source
+        sig = _dir_tree_sig(st, source)
+        key = (st.root, source)
+        cached = curve_summaries.get(key)
+        if cached and cached[0] == sig:
+            return cached[1]
+        try:
+            summary = curve_summary(load_curves_from_dir(st.root, source, config))
+        except (OSError, ValueError):
+            return None
+        summary.pop("latest_run", None)
+        curve_summaries[key] = (sig, summary)
+        return summary
+
+    def _state_file_sig() -> tuple[int, ...]:
         st = _store()
         t_mt = st.tree_path.stat().st_mtime_ns if st.tree_path.exists() else 0
         c_mt = st.config_path.stat().st_mtime_ns if st.config_path.exists() else 0
-        return (ctx["project_version"], t_mt, c_mt)
+        source_mt = 0
+        if link := followed_source(st):
+            try:
+                source_mt = LabTreeStore(Path(link["source"])).tree_path.stat().st_mtime_ns
+            except OSError:
+                source_mt = -1
+        view = st.dir / "chart-view.json"
+        return (ctx["project_version"], t_mt, c_mt, source_mt, view.stat().st_mtime_ns if view.is_file() else 0)
+
+    def file_changes():
+        """One watch per connected page, shared by the public and authenticated stream formats."""
+        previous, curves, sync, checked = None, {}, None, 0
+        while True:
+            st = _store()
+            stamp = _state_file_sig()
+            version = _probe().sync_version
+            changed = stamp != previous
+            kind = "state" if changed and previous is not None else None
+            if changed or checked + 4 <= time.monotonic() or sync != version:
+                paths = {n.metrics_source for n in st.load_nodes() if n.metrics_source} if changed else curves.keys()
+                current = {path: _dir_tree_sig(st, path) for path in paths}
+                if not changed and (current != curves or sync != version):
+                    kind = "curves"
+                previous, curves, sync, checked = stamp, current, version, time.monotonic()
+            yield kind
 
     app = FastAPI(title="labtree", version="0.2.0")
     local_project = ctx["project_id"] if local_port and (operator(init_store) / "access.json").is_file() else None
-    app.include_router(autonomy_router(_store, local_project=local_project))
+    app.include_router(autonomy_router(_store, local_project=local_project, file_changes=file_changes))
     if benchmark is not None:
         app.include_router(benchmark)
     if local_port:
@@ -396,6 +481,8 @@ def create_app(
             data["metrics"] = compute_parent_deltas(cur_metrics, parent_metrics, eff_cfg)
             data["effective_metrics"] = [s.model_dump() for s in eff_cfg.metrics]
             data["metrics_live"] = bool(n.metrics_source and cur_metrics != n.metrics)
+            if local_project and n.metrics_source and n in nodes[-2:]:
+                data["curve_summary"] = _summary(store, n, eff_cfg)
             data["diff_stat"] = diff_stat
             recs = []
             for rec in n.session_records:
@@ -431,19 +518,50 @@ def create_app(
             data["session_records"] = recs
             enriched_nodes.append(data)
 
+        try:
+            chart_view = _chart_view(store)
+        except ValueError:
+            chart_view = {}
         return {
             "config": cfg.model_dump(),
+            "chart_view": chart_view,
             "repo_root": str(store.root),
             "project_id": operator(store).name,
             **({"benchmark_preview": True} if benchmark and store.root == init_store.root else {}),
             **({"local_connect": True} if local_project and local_project == operator(store).name else {}),
             "legacy": info,
+            "source_warning": getattr(store,"follow_error",None),
             "code": code_meta,
             "paper": {**paper_meta, "sync": paper_sync, "sync_note": paper_sync_note},
             "figures": figures_meta,
             "active_node_id": active.id if active else None,
             "nodes": enriched_nodes,
         }
+
+    chart_lock = Lock()
+
+    @app.patch("/api/chart-view")
+    def patch_chart_view(request: Request, body: ChartView) -> dict[str, bool]:
+        with chart_lock:
+            store = _writable_store(request)
+            if not request.headers.get("X-LabTree-Project"):
+                raise HTTPException(409, "请先打开项目。")
+            path = store.dir / "chart-view.json"
+            if path.is_symlink():
+                raise HTTPException(403, "曲线偏好不能写入符号链接。")
+            try:
+                view = _chart_view(store)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            update = body.model_dump(exclude_none=True)
+            for node_id, modes in update.pop("selections", {}).items():
+                if not store.get_node(node_id):
+                    raise HTTPException(404, "版本不存在。")
+                # Replace a whole mode so clearing solo retains the ordinary selection.
+                view.setdefault("selections", {}).setdefault(node_id, {}).update(modes)
+            view.update(update)
+            atomic(path, json.dumps(view, ensure_ascii=False, indent=2) + "\n")
+        return {"ok": True}
 
     @app.post("/api/nodes")
     def create_node(request: Request, body: CreateNodeBody) -> dict[str, Any]:
@@ -468,34 +586,15 @@ def create_app(
     @app.get("/api/events")
     async def sse_events(request: Request) -> StreamingResponse:
         async def event_stream():
-            prev_state = _state_file_sig()
-            st = _store()
-            active = st.active_node()
-            prev_curves = _dir_tree_sig(st, active.metrics_source if active else None)
-            prev_sync = _probe().sync_version
+            files = file_changes()
+            await asyncio.to_thread(next, files)
             ticks = 0
             yield f"data: {json.dumps({'kind': 'connected'})}\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
+            while not await request.is_disconnected():
                 await asyncio.sleep(1.0)
                 ticks += 1
-                st = _store()
-                cur_state = _state_file_sig()
-                if cur_state != prev_state:
-                    prev_state = cur_state
-                    active = st.active_node()
-                    prev_curves = _dir_tree_sig(st, active.metrics_source if active else None)
-                    prev_sync = _probe().sync_version
-                    yield f"data: {json.dumps({'kind': 'state'})}\n\n"
-                    continue
-                cur_sync = _probe().sync_version
-                cur_curves = _dir_tree_sig(st, active.metrics_source if active else None)
-                if cur_sync != prev_sync or cur_curves != prev_curves:
-                    prev_sync = cur_sync
-                    prev_curves = cur_curves
-                    yield f"data: {json.dumps({'kind': 'curves'})}\n\n"
-                    continue
+                if kind := await asyncio.to_thread(next, files):
+                    yield f"data: {json.dumps({'kind': kind})}\n\n"
                 if ticks % 20 == 0:
                     yield ": ping\n\n"
 

@@ -86,8 +86,8 @@ export function RunsView(props: Props) {
     <header className="mb-4 flex flex-wrap items-center gap-2">
       <h1 className="text-heading-18">实验</h1>
       {isDemo && <Badge>示例数据</Badge>}
-      <span className="mr-auto min-w-0 flex-1 basis-44 truncate text-ink-2" title={mission.spec.goal}>{mission.spec.goal}</span>
-      {onLegacy && <Button variant="ghost" onClick={onLegacy}><History size={15}/>离线实验记录</Button>}
+      <span className="mr-auto text-ink-2">{data.runs.size} 次运行</span>
+      {onLegacy && <Button variant="ghost" onClick={onLegacy}><History size={15}/>历史实验记录</Button>}
       <Button variant="outline" onClick={onEvaluation}><Table2 size={15}/>评测矩阵</Button>
       {canDispatch && <Button onClick={() => onDispatch({ kind: 'run', node: nodes.find(n => n.id === version)?.id })}>
         <Plus size={15}/>新建运行

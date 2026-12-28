@@ -10,8 +10,9 @@ export function runtimeTotals(snapshot: MissionSnapshot) {
   for (const task of calls) {
     const record = latest.get(task.id);
     const usage = task.usage;
-    if (task.session) sessions.add(task.provider + '/' + task.session);
-    if (record?.continued_from && task.session) reused++;
+    const session=record?.root || task.session;
+    if (session) sessions.add(task.provider + '/' + session);
+    if (record?.continued_from && session) reused++;
     if (record?.reset) resets++;
     if (typeof usage.compactions === 'number') { compacted+=usage.compactions; withCompaction++; }
     if (typeof usage.output_tokens === 'number') { output+=usage.output_tokens; withOutput++; }
@@ -37,4 +38,23 @@ export function runtimeTotals(snapshot: MissionSnapshot) {
     partial:withCache!==calls.length || withUsage!==calls.length || withOutput!==calls.length,
     uncached:withCache ? measured-cached : null, context:context?.context_tokens, window:context?.model_context_window,
   };
+}
+
+// Only the most recent compatible Lead session describes the current context.
+export function contextMeter(snapshot: MissionSnapshot) {
+  const spec=snapshot.mission.spec;
+  const provider=spec.providers[0];
+  const lane=snapshot.agent_chat?.enabled?provider+'_chat':'discussion';
+  const calls=new Map(snapshot.events.filter(e=>e.kind==='provider').map(e=>[e.body.task,e.body]));
+  const last=[...snapshot.tasks].reverse().find(t=>{
+    const source=calls.get(t.id)?.lane;
+    return t.kind==='lead' && t.state==='done' && (!source || source===lane);
+  });
+  if (!provider || last?.provider!==provider) return null;
+  const auth=calls.get(last.id);
+  if (auth && (auth.model || '')!==(spec.models[provider] || '')) return null;
+  const {context_tokens:used, model_context_window:limit}=last.usage;
+  if (typeof used!=='number' || !Number.isFinite(used) || used<0) return null;
+  const total=typeof limit==='number' && Number.isFinite(limit) && limit>0 ? limit : null;
+  return {used,total,percent:total?100*used/total:null};
 }

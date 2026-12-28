@@ -27,6 +27,20 @@ def estimate(text):
     return len(_encoder().encode_ordinary(text))
 
 
+def excerpt(text, limit):
+    """Keep both ends of a public note within an estimated prompt token allocation."""
+    tokenizer = _encoder()
+    ids = tokenizer.encode_ordinary(text)
+    if len(ids) <= limit:
+        return text
+    front = limit * 2 // 3
+    return (
+        tokenizer.decode(ids[:front], errors="ignore")
+        + " … "
+        + tokenizer.decode(ids[front - limit + 4 :], errors="ignore")
+    )
+
+
 @dataclass(frozen=True)
 class Session:
     lane: str
@@ -68,7 +82,9 @@ def select(
         encode(
             [
                 provider,
-                str(profiles.directory(provider)),
+                "local-agy"
+                if provider == "agy" and profiles.local_agy()
+                else str(profiles.directory(provider)),
                 model,
                 effort,
                 transport,
@@ -79,7 +95,7 @@ def select(
                 spec.strategy,
                 spec.ideas_only,
                 spec.scope.model_dump(),
-                spec.subagent.model_dump(),
+                spec.subagent.model_dump(exclude=None if spec.subagent.rules else {"rules"}),
                 spec.providers,
                 spec.models,
                 spec.efforts,
@@ -158,6 +174,11 @@ def incremental(data, view, session):
             "score",
             "artifact",
             "idea",
+            "argument",
+            "verification",
+            "regroup",
+            "delivery",
+            "native_result",
             "memory",
             "verdict",
             "feedback",
@@ -177,6 +198,14 @@ def incremental(data, view, session):
         ):
             continue
         body = event["body"]
+        if (
+            event["kind"] == "message"
+            and body.get("targets")
+            and not any(e["id"] == event["id"] for e in data.get("directed", []))
+        ):
+            continue
+        if event["kind"] in ("lead", "lead_reply", "delivery") and "mission" not in data:
+            continue
         if event["id"] == data.get("request", {}).get("id"):
             continue
         if event["source"] == session.previous and event["kind"] in (

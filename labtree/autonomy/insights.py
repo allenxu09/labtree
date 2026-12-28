@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections import Counter, defaultdict
 
+from . import exploration
 from .storage import rows
 
 
@@ -69,6 +69,7 @@ def choices(db, node=None, *, lead=False):
 
 def strategies(view):
     """Use multi-touch attribution. A merged run is counted at most once per group."""
+    pool = view.get("exploration") or exploration.summarize(view)
     jobs = {t["id"]: t for t in view["tasks"]}
     events = view["events"]
     by_id = {e["id"]: e for e in events}
@@ -95,6 +96,10 @@ def strategies(view):
                     "kept",
                     "rejected",
                     "frontier_scores",
+                    "verified",
+                    "refuted",
+                    "recheck",
+                    "implementation_failed",
                 )
             }
         return groups[key]
@@ -147,12 +152,16 @@ def strategies(view):
     for idea in view["ideas"]:
         ident = idea["id"]
         origins = lineage(ident)
-        label = idea["body"]["mechanism"]
-        normalized = " ".join(unicodedata.normalize("NFKC", label).casefold().split())
+        result = pool["ideas"][ident]
+        normalized = exploration.normalize(result["mechanism"])
         if normalized:
             mechanism_groups[normalized].append(ident)
         for k in origins:
             group(k)["ideas"].add(ident)
+            if result["status"] in ("verified", "refuted", "recheck", "implementation_failed"):
+                group(k)[result["status"]].add(ident)
+            if result.get("run"):
+                group(k)["runs"].add(result["run"])
             if normalized:
                 group(k)["mechanisms"].add(normalized)
     nodes = {}
@@ -177,6 +186,12 @@ def strategies(view):
     }
     for event in events:
         b = event["body"]
+        if event["kind"] == "verification" and b.get("run"):
+            for idea in b["predictions"]:
+                for k in lineage(idea):
+                    group(k)["runs"].add(b["run"])
+                    if any(by_id.get(ref, {}).get("kind") == "score" for ref in b["evidence"]):
+                        group(k)["scored"].add(b["run"])
         if event["kind"] == "score":
             for k in runs.get(b["run"], ()):
                 group(k)["scored"].add(b["run"])
@@ -202,10 +217,8 @@ def strategies(view):
         "strategies": result,
         "mechanisms": dict(mechanism_groups),
         "unexplored": [
-            i["id"]
-            for i in view["ideas"]
-            if i["body"]["status"] == "open"
-            and not any(i["id"] == e["body"].get("idea") for e in events if e["kind"] == "fork")
-            and not any(t["request"].get("idea") == i["id"] and t["kind"] == "run" for t in jobs.values())
+            ident
+            for ident, data in pool["ideas"].items()
+            if data["status"] in ("untested", "insufficient", "recheck", "implementation_failed")
         ],
     }

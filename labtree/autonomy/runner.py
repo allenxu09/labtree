@@ -24,10 +24,13 @@ from . import (
     checkpoints,
     codex_chat,
     continuity,
+    cooperation,
     evaluation,
     goal_chat,
     profiles,
+    progress,
     resources,
+    routing,
     ssh,
     workspace,
 )
@@ -38,8 +41,11 @@ from .service import (
     apply_evaluation,
     handoff,
     lead_request,
+    local_args_path,
     pending_blockers,
+    providers_for,
     queue,
+    run_permitted,
     scoped,
 )
 from .storage import access_for, database, encode, find, mission, record, set_state
@@ -145,7 +151,19 @@ def handle_turn(store, db, job, answer):
             apply(store, db, mid, cmd, ident, f"{ident}-{i}")
             if cmd.op == "fork":
                 failed_forks.discard(cmd.node)
-            if cmd.op in ("idea", "dispatch", "sample", "fork", "decision", "verdict", "reply", "score"):
+            if cmd.op in (
+                "idea",
+                "dispatch",
+                "sample",
+                "fork",
+                "decision",
+                "verdict",
+                "reply",
+                "score",
+                "argument",
+                "verification",
+                "regroup",
+            ):
                 progress = True
         except (ValueError, KeyError, TypeError) as exc:
             rejected = True
@@ -158,6 +176,9 @@ def handle_turn(store, db, job, answer):
     idle = 0 if progress else m["idle"] + 1
     db.execute("UPDATE missions SET idle=? WHERE id=?", (idle, mid))
     if any(not x["node"] for x in pending_blockers(db, mid)):
+        return
+    if routing.outstanding(db, mid=mid):
+        set_state(db, mid, "waiting", "等待指定子任务工具", ident)
         return
     if rejected and idle < 3:
         return
@@ -205,28 +226,43 @@ def execute(store, ident, attempt, reconnect=False):
             detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)
             finish(store, task, None, f"{type(exc).__name__}: {detail}"[:1000], unknown=uncertain)
 
+    # Follow-ups survive a closed browser. Only a distinct, still queued request can run.
+    from . import scheduler
+
+    with database(store) as db:
+        claim = scheduler.claim_reply(store, db, mid)
+    if claim:
+        scheduler.launch_reply(store, mid, *claim)
+
 
 def recover_edit(store, db, job):
     access = access_for(store)
     if not access.handoff_edits:
         return None
     _, spec = mission(db, job["mission"])
-    # Never cycle providers or replay a native session. The new task receives
-    # the last saved checkout, the assignment and the public handoff only.
-    attempted = set()
-    old = job
-    while True:
-        attempted.add(old["provider"])
-        if not (old["origin"] or "").startswith("agent-"):
-            break
-        old = find(db, "tasks", old["origin"])
-    for provider in spec.providers:
-        if provider in attempted or provider not in access.providers or not shutil.which(provider):
-            continue
-        assignment = Dispatch.model_validate_json(job["request"]).instruction
-        cmd = Handoff(task=job["id"], provider=provider, instruction=assignment)
-        return handoff(store, db, job["mission"], cmd, automatic=True)
-    return None
+    route = spec.subagent.rules.get("recover")
+    selected = route.model_dump() if route else routing.project(db).get("recover")
+    if not selected:
+        return None
+    provider = selected["provider"]
+    if (
+        provider == job["provider"]
+        or provider not in access.providers
+        or provider not in spec.providers
+        or not shutil.which(provider)
+        or db.execute(
+            "SELECT 1 FROM journal WHERE kind='handoff' AND json_extract(body,'$.task')=?", (job["id"],)
+        ).fetchone()
+    ):
+        return None
+    cmd = Handoff(
+        task=job["id"],
+        provider=provider,
+        model=selected.get("model", ""),
+        effort=selected.get("effort", ""),
+        instruction=Dispatch.model_validate_json(job["request"]).instruction,
+    )
+    return handoff(store, db, job["mission"], cmd, automatic=True)
 
 
 def finish(
@@ -248,7 +284,12 @@ def finish(
     ident, mid = task["id"], task["mission"]
     with database(store) as db:
         row = find(db, "tasks", ident)
-        if row["attempt"] != task["attempt"]:
+        if row["attempt"] != task["attempt"] or row["state"] in (
+            "done",
+            "failed",
+            "cancelled",
+            "interrupted",
+        ):
             return
         state = (
             "unknown"
@@ -259,6 +300,15 @@ def finish(
                 else ("done" if code == 0 else "failed")
             )
         )
+        if state == "done" and final and json.loads(row["request"])["edit"]:
+            before = db.execute(
+                "SELECT json_extract(body,'$.basis') FROM journal WHERE kind='edit_base' AND source=?",
+                (ident,),
+            ).fetchone()
+            if before and before[0] != workspace.edit_basis(store, db, row):
+                state = "interrupted"
+                summary = "编辑期间来源版本已变化。已保留独立快照，未更新当前版本。"
+                record(db, mid, "conflict", {"task": ident, "basis": before[0], "revision": final}, ident)
         recovered = None
         if checkpoint and state == "failed":
             try:
@@ -314,6 +364,7 @@ def finish(
             {"task": ident, "node": task["node"], "state": state, "summary": summary[:1200]},
             ident,
         )
+        cooperation.deliver(db, row, state, summary)
         if task["kind"] == "lead" and state == "failed" and m["state"] == "active":
             if not lead_request(db, row):
                 set_state(db, mid, "paused", "Lead failed. Check its run log before resuming.")
@@ -321,6 +372,7 @@ def finish(
             task["kind"] != "lead"
             and not recovered
             and m["state"] == "waiting"
+            and not routing.outstanding(db, mid=mid)
             and not any(not q["node"] for q in pending_blockers(db, mid))
         ):
             sibling = db.execute(
@@ -345,24 +397,38 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
         text = "请给我建议和取舍。\n" + text
     provider = task["provider"]
     with database(store, write=False) as db:
-        if question["targets"]:
+        native = access_for(store).native_agent and not spec.ideas_only
+        if question["targets"] and not native:
             refs = agents.references(db, {n.id: n for n in store.load_nodes()}, question["targets"])
             text += "\n\nLabTree 引用资料\n" + encode(refs)
         if question.get("codex_chat"):
             transport, lane = "desktop", "codex_chat"
+            if native:
+                text = progress.turn(store, db, mid, text, question, ident)
         else:
-            argv, cwd, env, text, transport = goal_chat.prepare(store, db, mid, spec, question, req, text)
+            argv, cwd, env, text, transport, key, previous = goal_chat.prepare(
+                store, db, mid, spec, question, req, text, ident)
             lane = provider + "_chat"
+        prior = db.execute(
+            "SELECT t.id, json_extract(j.body,'$.root') FROM tasks t JOIN journal j "
+            "ON t.id=json_extract(j.body,'$.task') WHERE j.mission=? AND j.kind='provider' "
+            "AND json_extract(j.body,'$.lane')=? AND t.state='done' ORDER BY j.seq DESC LIMIT 1",
+            (mid, lane),
+        ).fetchone()
+        resumed = prior and (question.get("codex_chat") or previous)
     tokens = continuity.estimate(text)
     if tokens > continuity.PROMPT_TOKENS:
         raise ValueError("引用内容过多，请减少引用。")
     if poll():
         return finish(store, task, -1, "已取消发送。")
     with database(store) as db:
-        db.execute("UPDATE tasks SET context=? WHERE id=?", (text, ident))
+        db.execute("UPDATE tasks SET context=?,workspace=? WHERE id=?",
+                   (text, str(store.root) if native else None, ident))
         record(db, mid, "provider", {
             "task": ident, "provider": provider, "transport": transport, "lane": lane,
             "model": req.model, "effort": req.effort, "estimated_prompt_tokens": tokens,
+            "workspace_access": native, "continued_from": prior[0] if resumed else None,
+            "root": (prior[1] or prior[0]) if resumed else ident,
         })
 
     def queued():
@@ -382,7 +448,7 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
         reply, session, usage = agents.read_answer(folder / "stdout", public_text=True)
         if provider == "claude" and "--session-id" in argv and session != argv[argv.index("--session-id") + 1]:
             raise ValueError("Claude Code 没有确认新会话，未自动重试。")
-        goal_chat.remember(store, mid, provider, question["chat_id"], session)
+        goal_chat.remember(store, mid, provider, question["chat_id"], session, key, usage)
         answer = reply["summary"]
     # Discussion text is never an action, even if it happens to contain JSON.
     finish(store, task, 0, answer, answer={"summary": answer}, usage=usage)
@@ -391,17 +457,12 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
 def agent_work(store, task, folder, req, base, question, spec, poll):
     ident, mid = task["id"], task["mission"]
     provider = task["provider"]
-    tool_free = question and question["intent"] != "execute"
+    trusted = access_for(store).native_agent and not spec.ideas_only
+    interactive = bool(trusted and question and question["intent"] in ("discuss", "suggest"))
+    native_tools = trusted and (req.edit or (task["kind"] == "lead" and
+                                           (not question or question["intent"] != "evaluate")))
+    tool_free = question and question["intent"] != "execute" and not interactive
     invocation = req.model_copy(update={"context": "fresh"}) if tool_free else req
-    follow_up = bool(question and question.get("after_completion"))
-    alternatives = [
-        p
-        for p in dict.fromkeys(spec.providers)
-        if p != provider
-        and p in access_for(store).providers
-        and shutil.which(p)
-        and not (req.resume or req.edit or follow_up)
-    ]
     reset = ""
     prepared_root = None
     while True:
@@ -414,19 +475,26 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
         )
         effort = (
             req.effort
-            if req.provider == provider and req.effort
+            if req.provider == provider and (req.effort or (provider == "agy" and req.model))
             else spec.efforts.get(provider, "")
         )
         env = profiles.environment(provider)
         env.update(CUDA_VISIBLE_DEVICES="", LABTREE_OUTPUT=str(folder / "output"))
         for name in ("LABTREE_RESUME_FROM", "LABTREE_CHECKPOINT"):
             env.pop(name, None)
+        if native_tools:
+            env = progress.environment(store, mid, env, ident)
         transport = agents.transport(provider, invocation, task["kind"] == "lead", env)
         with database(store, write=False) as db:
             access = access_for(store)
             _, current = mission(db, mid)
-            if provider not in current.providers or provider not in access.providers:
+            if (
+                provider not in providers_for(mid, current, access, task["kind"])
+                or provider not in access.providers
+            ):
                 raise ValueError("Provider no longer authorized")
+            if native_tools and (not access.native_agent or current.ideas_only):
+                raise ValueError("本机 Agent 的授权已更改。")
             plan = continuity.select(
                 db,
                 task,
@@ -454,7 +522,12 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                     "Requested session is incompatible. Submit a new task to rebuild."
                 )
             try:
-                text = agents.prompt(store, db, task, plan)
+                if interactive:
+                    text = progress.turn(store, db, mid, question["text"], question, ident, first=not plan.native_id)
+                    if continuity.estimate(text) > continuity.PROMPT_TOKENS:
+                        raise ValueError("引用内容过多，请减少引用。")
+                else:
+                    text = agents.prompt(store, db, task, plan)
             except agents.PromptTooLarge:
                 if not plan.native_id or req.resume:
                     raise
@@ -468,7 +541,10 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                 )
                 text = agents.prompt(store, db, task)
         if plan.root != prepared_root:
-            cwd, revision = workspace.prepare(store, task, base, folder, plan)
+            if native_tools and task["kind"] == "lead":
+                cwd, revision = store.root, None
+            else:
+                cwd, revision = workspace.prepare(store, task, base, folder, plan)
             prepared_root = plan.root
         argv = agents.argv(
             provider,
@@ -478,6 +554,7 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
             plan.native_id,
             effort=effort,
             transport=transport,
+            native=native_tools,
         )
         with database(store) as db:
             db.execute(
@@ -494,6 +571,7 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                     "model": model,
                     "effort": effort,
                     "transport": transport,
+                    "workspace_access": native_tools,
                     "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
                     "estimated_prompt_tokens": continuity.estimate(text),
                     **plan.event(),
@@ -526,12 +604,17 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
             and plan.native_id
             and not (req.edit or req.resume or reset)
         )
-        if reason or not (rebuild or (retryable and alternatives)) or poll():
+        if reason or not rebuild or poll():
             final = (
                 workspace.snapshot(cwd, folder, created=True) if req.edit else revision
             )
             if not reason and failure == "authentication":
-                reason = f"{provider} 登录失效，请在项目目录运行 labtree autonomy login {provider}"
+                if provider == "agy" and profiles.local_agy():
+                    reason = "本机 agy 未通过身份验证，请用 agy login --status 检查当前登录。"
+                elif provider == "agy":
+                    reason = "LabTree 的独立 agy 环境未通过身份验证。请在目标设置中查看后台登录方式。"
+                else:
+                    reason = f"{provider} 未通过身份验证，请在项目目录运行 labtree autonomy login {provider}"
             return finish(
                 store,
                 task,
@@ -547,9 +630,7 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                 ),
             )
         previous = provider
-        if not rebuild:
-            provider = alternatives.pop(0)
-        reset = "session_missing" if rebuild else "fallback"
+        reset = "session_missing"
         for log in ("stdout", "stderr"):
             (folder / log).rename(folder / f"{previous}-{reset}-{log}")
         with database(store) as db:
@@ -560,7 +641,7 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                 "fallback",
                 {"task": ident, "from": previous, "to": provider, "reason": failure},
             )
-    answer, native, usage = agents.read_answer(folder / "stdout")
+    answer, native, usage = agents.read_answer(folder / "stdout", public_text=interactive)
     if plan.native_id and native != plan.native_id:
         raise ValueError(
             "Provider did not confirm the requested session; actions were not applied"
@@ -599,7 +680,7 @@ def work(store, task, folder, reconnect):
             m, spec = mission(db, mid)
             if m["state"] == "stopping":
                 return "stop"
-            if question and question.get("after_completion"):
+            if m["state"] == "discussion" or (question and question.get("after_completion")):
                 return "timeout" if time.time() >= task["deadline"] else ""
             if time.time() >= min(
                 task["deadline"],
@@ -613,6 +694,10 @@ def work(store, task, folder, reconnect):
         _, spec = mission(db, mid)
         question = lead_request(db, task)
         base = checkpoints.source(db, task) or workspace.predecessor(db, task)
+        basis = workspace.edit_basis(store, db, task) if req.edit else None
+    if basis:
+        with database(store) as db:
+            record(db, mid, "edit_base", {"task": ident, "basis": basis}, ident)
     if question and (question.get("codex_chat") or question.get("chat_provider")):
         return linked_discussion(store, task, folder, req, question, spec, poll)
     if task["kind"] != "run":
@@ -632,10 +717,13 @@ def work(store, task, folder, reconnect):
     if poll() and not reconnect:
         finish(store, task, -1, "Stopped before execution")
         return
+    access = access_for(store)
+    if not run_permitted(store, access, req, ident):
+        raise ValueError("任务的执行授权已更改。")
     target = access.targets[req.target]
     devices = json.loads(task["devices"])
     job = {
-        "argv": target.commands[req.command],
+        "argv": target.commands[req.command] if req.command else json.loads(local_args_path(store, ident).read_text()),
         "devices": devices,
         "params": req.params,
         "datasets": target.datasets,

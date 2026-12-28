@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState } from 'react';
 import type { UserPrefs } from './prefs';
 
-function useMedia(query: string) {
+export function useMedia(query: string) {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
   useLayoutEffect(() => {
     const media = window.matchMedia(query);

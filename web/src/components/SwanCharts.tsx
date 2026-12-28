@@ -1,6 +1,6 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, GripVertical, Maximize2, RotateCcw, Search, X } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, GripVertical, ListFilter, Maximize2, RotateCcw, Search, Spline, X } from 'lucide-react';
+import { AnimatePresence, motion, useDragControls, useReducedMotionConfig } from 'motion/react';
 import {
   CartesianGrid,
   Line,
@@ -11,20 +11,18 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { ChartSeriesPanel, type SeriesListProps } from './Sidebar';
+import { Button } from './ui/button';
+import { metricLabel } from '../lib/experimentData';
 import { armLabel, regimeLabel } from '../lib/aliases';
 import { publishHoverReadout } from '../lib/hoverStore';
-import { loadProjectUiState, patchProjectUiState } from '../lib/uiState';
 import { cn } from '../lib/utils';
-import type { AliasGlossary, CurvePoint, CurveSeries, MetricSpec } from '../types';
+import type { ChartView, CurvePoint, CurveSeries, MetricSpec } from '../types';
 
-interface SwanChartsProps {
-  projectName?: string;
+interface SwanChartsProps extends SeriesListProps {
+  view: ChartView;
+  onViewChange: (patch: ChartView) => void;
   metrics: MetricSpec[];
-  series: CurveSeries[];
-  hiddenIds: Set<string>;
-  hoveredId: string | null;
-  colorMap: Map<string, string>;
-  aliases?: AliasGlossary;
   loading: boolean;
   onRestore?: () => void;
   defaultSmoothing?: number;
@@ -214,28 +212,6 @@ function isMetricSmoothed(ch: MetricSpec): boolean {
   return !ch.group.toLowerCase().includes('eval');
 }
 
-function chartOrderKey(projectName: string) {
-  return `labtree:chart-order:v1:${projectName || 'default'}`;
-}
-
-function loadChartOrders(projectName: string): Record<string, string[]> {
-  try {
-    const raw = window.localStorage.getItem(chartOrderKey(projectName));
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, string[]>;
-  } catch {
-    return {};
-  }
-}
-
-function saveChartOrders(projectName: string, orders: Record<string, string[]>) {
-  try {
-    window.localStorage.setItem(chartOrderKey(projectName), JSON.stringify(orders));
-  } catch {
-    // ignore
-  }
-}
-
 function computeSeriesStats(
   series: CurveSeries[],
   visibleIds: Set<string>,
@@ -325,13 +301,45 @@ function renderSplitTitle(ch: MetricSpec) {
 }
 
 const CHART_MARGIN = { top: 6, right: 8, left: 0, bottom: 0 };
-const AXIS_TICK_STYLE = { fontSize: 10.5, fill: '#9CA3AF', fontFamily: 'ui-monospace, monospace' };
+const AXIS_TICK_STYLE = { fontSize: 11, fill: 'var(--ink-3)' };
 const TOOLTIP_CURSOR = { stroke: '#9CA3AF', strokeWidth: 1, strokeDasharray: '3 3' };
 const ACTIVE_DOT_STYLE = { r: 4 };
 
-interface ChartCardProps {
+// Hit-test the grid slots, not the moving cards. A sibling sliding under the
+// pointer must not trigger another reorder.
+function chartSlot(grid: HTMLElement, point: { x: number; y: number }) {
+  const rect = grid.getBoundingClientRect();
+  const x = point.x - rect.left;
+  const y = point.y - rect.top;
+  if (x < 0 || y < 0 || x > rect.width || y > rect.height) return -1;
+  let nearest = -1;
+  let row = Infinity;
+  let col = Infinity;
+  for (let i = 0; i < grid.children.length; i++) {
+    const card = grid.children[i] as HTMLElement;
+    const dy = Math.abs(y - card.offsetTop - card.offsetHeight / 2);
+    const dx = Math.abs(x - card.offsetLeft - card.offsetWidth / 2);
+    if (dy < row || (dy === row && dx < col)) {
+      nearest = i;
+      row = dy;
+      col = dx;
+    }
+  }
+  return nearest;
+}
+
+function moveChart(charts: MetricSpec[], key: string, to: number) {
+  const from = charts.findIndex(ch => ch.key === key);
+  if (from < 0 || to < 0 || to >= charts.length || from === to) return charts;
+  const next = [...charts];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+
+type ChartMove = { groupId: string; key: string; to: number };
+
+interface PlotProps {
   ch: MetricSpec;
-  groupId: string;
   series: CurveSeries[];
   visibleSeries: CurveSeries[];
   visibleIds: Set<string>;
@@ -341,20 +349,101 @@ interface ChartCardProps {
   smoothing: number;
   logScale: boolean;
   flashedMap: Map<string, number>;
-  isDragged: boolean;
-  isDropTarget: boolean;
   onToggleSmooth: (ch: MetricSpec) => void;
-  onExpand: (key: string) => void;
-  onDragStart: (groupId: string, key: string, dt: DataTransfer) => void;
-  onDragOver: (groupId: string, key: string, e: React.DragEvent) => void;
-  onDragLeave: (key: string) => void;
-  onDrop: (groupId: string, key: string, e: React.DragEvent) => void;
-  onDragEnd: () => void;
 }
 
-const ChartCard = memo(function ChartCard({
+function ChartCard({ groupId, isDragged, slot, onExpand, onPreview, onDrop, ...plot }: PlotProps & {
+  groupId: string;
+  isDragged: boolean;
+  slot: number;
+  onExpand: (key: string) => void;
+  onPreview: (move: ChartMove) => void;
+  onDrop: (move: ChartMove) => void;
+}) {
+  const { ch } = plot;
+  const card = useRef<HTMLDivElement>(null);
+  const controls = useDragControls();
+  const reduceMotion = useReducedMotionConfig();
+  const gesture = useRef<'idle' | 'dragging' | 'cancelled'>('idle');
+
+  useEffect(() => {
+    if (!isDragged) return;
+    function cancel() {
+      gesture.current = 'cancelled';
+      controls.stop();
+    }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', cancel);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', cancel);
+    };
+  }, [isDragged, controls]);
+
+  return (
+    <motion.div
+      ref={card}
+      role="button"
+      aria-label={'放大图表 '+ch.label}
+      tabIndex={0}
+      layout="position"
+      layoutDependency={slot}
+      transition={{ layout: { duration: 0.2, ease: [0.23, 1, 0.32, 1] } }}
+      drag
+      dragControls={controls}
+      dragListener={false}
+      dragMomentum={false}
+      dragSnapToOrigin
+      dragElastic={!reduceMotion}
+      dragTransition={reduceMotion ? undefined : { bounceStiffness: 720, bounceDamping: 48 }}
+      onPointerDown={e => {
+        const target = e.target as Element;
+        if (!e.isPrimary || e.button !== 0 || target.closest('button')) return;
+        gesture.current = 'idle';
+        if (e.pointerType === 'touch' && !target.closest('[data-chart-grip]')) return;
+        controls.start(e, { distanceThreshold: 5 });
+      }}
+      onDragStart={() => {
+        gesture.current = 'dragging';
+        publishHoverReadout(null);
+      }}
+      onDrag={(_, { point }) => {
+        const grid = card.current?.parentElement;
+        if (!grid) return;
+        const to = chartSlot(grid, point);
+        if (!isDragged || to !== slot) onPreview({ groupId, key: ch.key, to });
+        const viewport = grid.closest<HTMLElement>('[data-chart-scroll]');
+        if (to < 0 || !viewport) return;
+        const { top, bottom } = viewport.getBoundingClientRect();
+        const bounds = grid.getBoundingClientRect();
+        if (point.y < top + 40 && bounds.top < top) viewport.scrollTop -= Math.min(10, (top + 40 - point.y) / 4);
+        if (point.y > bottom - 40 && bounds.bottom > bottom) viewport.scrollTop += Math.min(10, (point.y - bottom + 40) / 4);
+      }}
+      onDragEnd={(e, { point }) => {
+        const grid = card.current?.parentElement;
+        const cancelled = e.type === 'pointercancel' || gesture.current === 'cancelled';
+        onDrop({ groupId, key: ch.key, to: grid && !cancelled ? chartSlot(grid, point) : -1 });
+      }}
+      onClick={e => { if (gesture.current === 'idle' || !e.detail) onExpand(ch.key); }}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          onExpand(ch.key);
+        }
+      }}
+      className={cn(
+        'group relative min-w-0 cursor-pointer select-none rounded-lg border border-line bg-surface px-2 pt-3 pb-2 transition-[border-color,box-shadow] duration-150 hover:border-line-strong @[850px]/charts:px-3',
+        isDragged && 'z-10 cursor-grabbing border-accent/50 shadow-overlay [&>*]:pointer-events-none [&_.recharts-tooltip-wrapper]:hidden',
+      )}
+    >
+      <ChartPlot {...plot} />
+    </motion.div>
+  );
+}
+
+const ChartPlot = memo(function ChartPlot({
   ch,
-  groupId,
   series,
   visibleSeries,
   visibleIds,
@@ -364,16 +453,8 @@ const ChartCard = memo(function ChartCard({
   smoothing,
   logScale,
   flashedMap,
-  isDragged,
-  isDropTarget,
   onToggleSmooth,
-  onExpand,
-  onDragStart,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-  onDragEnd,
-}: ChartCardProps) {
+}: PlotProps) {
   const isEval = ch.group.toLowerCase().includes('eval');
   const chartSmooth = isMetricSmoothed(ch);
   const chartRaw = !chartSmooth;
@@ -427,99 +508,38 @@ const ChartCard = memo(function ChartCard({
   );
 
   const shownStats = stats.slice(0, 4);
-  const hasDeltaCol = shownStats.some((st) => st.delta != null);
+  const twoColumns = shownStats.length === 4;
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      draggable
-      onDragStart={(e) => onDragStart(groupId, ch.key, e.dataTransfer)}
-      onDragOver={(e) => onDragOver(groupId, ch.key, e)}
-      onDragLeave={() => onDragLeave(ch.key)}
-      onDrop={(e) => onDrop(groupId, ch.key, e)}
-      onDragEnd={onDragEnd}
-      onClick={() => onExpand(ch.key)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') onExpand(ch.key);
-      }}
-      className={cn(
-        'group relative rounded-[8px] border bg-white px-3 pt-2.5 pb-1.5 transition-colors duration-150 cursor-pointer',
-        isDropTarget
-          ? 'border-[#1C74DD] ring-1 ring-[#1C74DD]/30 bg-accent-tint/15'
-          : 'border-[#EBEEF2] hover:border-[#CBD5E1]',
-        isDragged && 'opacity-45 scale-[0.98]',
-      )}
-    >
-      {/* Editorial Card Header */}
-      <div className="mb-1 flex items-start justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px] leading-snug">
-          <GripVertical className="h-3 w-3 shrink-0 -ml-1 text-[#CBD5E1] opacity-0 group-hover:opacity-100 transition-opacity cursor-grab" />
-          <span className="truncate">{renderSplitTitle(ch)}</span>
+    <>
+      <div data-chart-grip className="mb-1 flex min-h-9 touch-none cursor-grab items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1">
+          <GripVertical size={12} className="absolute left-0 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 [@media(hover:none)]:opacity-100" />
+          <span className="line-clamp-2 break-words text-left text-[13px] font-medium leading-5 text-ink" title={ch.label}>
+            {metricLabel(ch.label)}
+          </span>
           {smoothing > 0.01 && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleSmooth(ch);
-              }}
-              title={chartRaw ? '当前原始值 · 点击启用平滑并写入配置' : '当前平滑 · 点击切为原始值并写入配置'}
-              className={cn(
-                'shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-mono transition-opacity cursor-pointer',
-                chartRaw
-                  ? 'bg-[#F3F4F6] text-[#374151] opacity-100'
-                  : 'text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#374151] opacity-0 group-hover:opacity-100',
-              )}
-            >
-              {chartRaw ? 'raw' : 'smooth'}
+            <button type="button" aria-label={ch.label+' 平滑'} aria-pressed={chartSmooth}
+              onClick={(e) => {e.stopPropagation(); onToggleSmooth(ch)}}
+              title={chartRaw ? '当前原始值，点击平滑' : '已平滑，点击还原'}
+              className={cn('grid size-5 shrink-0 place-items-center rounded text-ink-3 hover:bg-hover hover:text-ink',
+                chartRaw && '[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100')}>
+              <Spline size={13}/>
             </button>
           )}
         </div>
-
-        <div
-          className={cn(
-            'shrink-0 grid items-center gap-x-2 gap-y-0.5 text-right font-mono text-[11px] tabular-nums leading-tight',
-            hasDeltaCol ? 'grid-cols-[auto_auto]' : 'grid-cols-1',
-          )}
-        >
+        <div className={cn('grid shrink-0 gap-x-1.5 @[850px]/charts:gap-x-3 gap-y-0.5 text-right text-[12px] leading-4 tabular-nums',
+          twoColumns && 'grid-flow-col grid-rows-2')}>
           {shownStats.map((st) => {
             const flashTs = flashedMap.get(`${ch.key}::${st.id}`);
             const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
-            const deltaTitle = st.smoothed ? '平滑后较上一步变化' : '较上一步变化';
-            return (
-              <Fragment key={st.id}>
-                <span
-                  key={flashTs ? `f-${flashTs}` : 'static'}
-                  className={cn(
-                    'inline-flex items-center justify-end gap-1.5 rounded px-1 -mx-1',
-                    flashTs && 'animate-metric-flash',
-                  )}
-                >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full shrink-0"
-                    style={{ backgroundColor: st.color }}
-                  />
-                  <span className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</span>
-                </span>
-                {hasDeltaCol && (
-                  <span
-                    title={d ? deltaTitle : undefined}
-                    className="inline-flex items-center justify-end gap-0.5 text-[10px] text-[#8C939D]"
-                  >
-                    {d && d.dir !== 'flat' ? (
-                      <>
-                        <span className="text-[8.5px] leading-none">
-                          {d.dir === 'up' ? '▲' : '▼'}
-                        </span>
-                        <span>{d.text}</span>
-                      </>
-                    ) : (
-                      <span className="text-[#CBD5E1]">—</span>
-                    )}
-                  </span>
-                )}
-              </Fragment>
-            );
+            const delta = d && d.dir !== 'flat' ? (d.dir === 'up' ? '↑ ' : '↓ ') + d.text : '持平';
+            const detail = st.label + (d ? ' · 较上一步' + delta : '');
+            return <span key={st.id} title={detail}
+              className="flex items-center justify-end gap-1.5 font-medium text-ink">
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{backgroundColor: st.color}}/>
+              <span key={flashTs} className={cn('rounded',flashTs && 'animate-metric-flash')}>{fmtNum(st.last, ch.unit)}</span>
+            </span>;
           })}
         </div>
       </div>
@@ -560,7 +580,7 @@ const ChartCard = memo(function ChartCard({
                 }
                 publishHoverReadout({
                   step: Number(step),
-                  metricLabel: ch.label,
+                  metricLabel: metricLabel(ch.label),
                   unit: ch.unit,
                   values,
                 });
@@ -570,6 +590,8 @@ const ChartCard = memo(function ChartCard({
               <CartesianGrid vertical={false} stroke="#F2F4F7" />
               <XAxis
                 dataKey="step"
+                minTickGap={48}
+                interval="preserveStartEnd"
                 height={18}
                 tick={AXIS_TICK_STYLE}
                 tickLine={false}
@@ -735,14 +757,16 @@ const ChartCard = memo(function ChartCard({
           </ResponsiveContainer>
         )}
       </div>
-    </div>
+    </>
   );
 });
 
 export const SwanCharts = memo(function SwanCharts({
-  projectName = 'default',
+  view,
+  onViewChange,
   metrics,
   series,
+  activity,
   hiddenIds,
   hoveredId,
   colorMap,
@@ -754,22 +778,19 @@ export const SwanCharts = memo(function SwanCharts({
   expandedChartKey: controlledExpandedKey,
   onExpandedChartChange,
   onToggleMetricSmooth,
+  ...seriesControls
 }: SwanChartsProps) {
   const [chartSearch, setChartSearch] = useState('');
-  const [smoothing, setSmoothing] = useState<number>(() => {
-    const saved = loadProjectUiState(projectName).smoothing;
-    return typeof saved === 'number' ? saved : defaultSmoothing;
-  });
-  const [scaleMode, setScaleMode] = useState<'linear' | 'log'>(() => {
-    const saved = loadProjectUiState(projectName).scaleMode;
-    return saved === 'log' ? 'log' : 'linear';
-  });
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
-    const list = loadProjectUiState(projectName).collapsedGroups || [];
-    const map: Record<string, boolean> = {};
-    for (const g of list) map[g] = true;
-    return map;
-  });
+  const seriesToggle = useRef<HTMLButtonElement>(null);
+  const { seriesPanelOpen: seriesOpen = false, smoothing = defaultSmoothing,
+    scaleMode = 'linear', collapsedGroups = [], orders: customOrders = {} } = view;
+  function showSeries(open: boolean) {
+    onViewChange({ seriesPanelOpen: open });
+    if (!open) {
+      seriesControls.onHoverSeries(null);
+      seriesToggle.current?.focus({ preventScroll: true });
+    }
+  }
   const [internalExpandedKey, setInternalExpandedKey] = useState<string | null>(null);
   const expandedChartKey =
     controlledExpandedKey !== undefined ? controlledExpandedKey : internalExpandedKey;
@@ -780,11 +801,7 @@ export const SwanCharts = memo(function SwanCharts({
     },
     [onExpandedChartChange],
   );
-  const [customOrders, setCustomOrders] = useState<Record<string, string[]>>(() =>
-    loadChartOrders(projectName),
-  );
-  const [dragging, setDragging] = useState<{ groupId: string; key: string } | null>(null);
-  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const [dragging, setDragging] = useState<ChartMove | null>(null);
 
   // Track live metric updates to softly highlight changed values & ripple end-dots
   const prevLastValsRef = useRef<Map<string, number>>(new Map());
@@ -819,44 +836,10 @@ export const SwanCharts = memo(function SwanCharts({
     [expandedChartKey, metrics],
   );
 
-  // Reload per-project persisted chart controls on project switch
-  useEffect(() => {
-    setCustomOrders(loadChartOrders(projectName));
-    const saved = loadProjectUiState(projectName);
-    setSmoothing(typeof saved.smoothing === 'number' ? saved.smoothing : defaultSmoothing);
-    setScaleMode(saved.scaleMode === 'log' ? 'log' : 'linear');
-    const colMap: Record<string, boolean> = {};
-    for (const g of saved.collapsedGroups || []) colMap[g] = true;
-    setCollapsed(colMap);
-  }, [projectName, defaultSmoothing]);
-
-  const handleScaleChange = useCallback(
-    (m: 'linear' | 'log') => {
-      setScaleMode(m);
-      patchProjectUiState(projectName, { scaleMode: m });
-    },
-    [projectName],
-  );
-
-  const handleSmoothingChange = useCallback(
-    (val: number) => {
-      setSmoothing(val);
-      patchProjectUiState(projectName, { smoothing: val });
-    },
-    [projectName],
-  );
-
-  const toggleGroupCollapsed = useCallback(
-    (groupId: string) => {
-      setCollapsed((prev) => {
-        const next = { ...prev, [groupId]: !prev[groupId] };
-        const collapsedGroups = Object.keys(next).filter((k) => next[k]);
-        patchProjectUiState(projectName, { collapsedGroups });
-        return next;
-      });
-    },
-    [projectName],
-  );
+  const toggleGroupCollapsed = (id: string) => {
+    onViewChange({ collapsedGroups: collapsedGroups.includes(id)
+      ? collapsedGroups.filter(group => group !== id) : [...collapsedGroups, id] });
+  };
 
   const toggleChartSmooth = useCallback(
     (ch: MetricSpec) => {
@@ -892,146 +875,90 @@ export const SwanCharts = memo(function SwanCharts({
     [multiRegime, aliases],
   );
 
-  const filteredCharts = useMemo(() => {
-    const q = chartSearch.trim().toLowerCase();
-    if (!q) return metrics;
-    return metrics.filter((m) => `${m.label} ${m.key} ${m.group}`.toLowerCase().includes(q));
-  }, [metrics, chartSearch]);
-
   const groups = useMemo(() => {
+    const q = chartSearch.trim().toLowerCase();
+    // Auto-detected train metrics share the sole training section in training-only logs.
+    // Use all metrics so searching cannot change section identity or its saved order.
+    const namedGroups = new Set(metrics.map(m => m.group).filter(group => group !== 'train'));
+    const [group] = namedGroups;
+    const trainGroup = namedGroups.size === 1 && group?.startsWith('train ·') ? group : 'train';
     const map = new Map<string, MetricSpec[]>();
-    for (const c of filteredCharts) {
-      const g = c.group || 'metrics';
+    for (const c of metrics) {
+      const g = c.group === 'train' ? trainGroup : c.group || 'metrics';
       const list = map.get(g) ?? [];
       list.push(c);
       map.set(g, list);
     }
-    return Array.from(map.entries()).map(([id, charts]) => {
+    return Array.from(map, ([id, all]) => {
       const order = customOrders[id];
-      if (!order || order.length === 0) return { id, charts };
-      const idxMap = new Map(order.map((k, i) => [k, i]));
-      const sorted = [...charts].sort((a, b) => {
-        const ia = idxMap.has(a.key) ? idxMap.get(a.key)! : 9999;
-        const ib = idxMap.has(b.key) ? idxMap.get(b.key)! : 9999;
-        return ia - ib;
-      });
-      return { id, charts: sorted };
-    });
-  }, [filteredCharts, customOrders]);
-
-  const groupsRef = useRef(groups);
-  groupsRef.current = groups;
-  const draggingRef = useRef(dragging);
-  draggingRef.current = dragging;
-
-  const handleReorder = useCallback(
-    (groupId: string, currentKeys: string[], fromKey: string, toKey: string) => {
-      if (fromKey === toKey) return;
-      const list = [...currentKeys];
-      const fromIdx = list.indexOf(fromKey);
-      const toIdx = list.indexOf(toKey);
-      if (fromIdx < 0 || toIdx < 0) return;
-      const [moved] = list.splice(fromIdx, 1);
-      list.splice(toIdx, 0, moved);
-      setCustomOrders((prev) => {
-        const next = { ...prev, [groupId]: list };
-        saveChartOrders(projectName, next);
-        return next;
-      });
-    },
-    [projectName],
-  );
-
-  const handleDragStart = useCallback((groupId: string, key: string, dt: DataTransfer) => {
-    setDragging({ groupId, key });
-    dt.effectAllowed = 'move';
-    dt.setData('text/plain', key);
-  }, []);
-
-  const handleDragOver = useCallback((groupId: string, key: string, e: React.DragEvent) => {
-    if (draggingRef.current?.groupId !== groupId) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    setDragOverKey((prev) => (prev === key ? prev : key));
-  }, []);
-
-  const handleDragLeave = useCallback((key: string) => {
-    setDragOverKey((prev) => (prev === key ? null : prev));
-  }, []);
-
-  const handleDrop = useCallback(
-    (groupId: string, key: string, e: React.DragEvent) => {
-      e.preventDefault();
-      const drag = draggingRef.current;
-      if (drag && drag.groupId === groupId) {
-        const grp = groupsRef.current.find((g) => g.id === groupId);
-        if (grp) {
-          handleReorder(
-            groupId,
-            grp.charts.map((c) => c.key),
-            drag.key,
-            key,
-          );
-        }
+      if (order?.length) {
+        const rank = new Map(order.map((key, i) => [key, i]));
+        all.sort((a, b) => (rank.get(a.key) ?? order.length) - (rank.get(b.key) ?? order.length));
       }
-      setDragging(null);
-      setDragOverKey(null);
-    },
-    [handleReorder],
-  );
+      const charts = q ? all.filter(m => `${m.label} ${m.key} ${m.group}`.toLowerCase().includes(q)) : all;
+      return { id, all, charts };
+    }).filter(group => group.charts.length);
+  }, [chartSearch, customOrders, metrics]);
 
-  const handleDragEnd = useCallback(() => {
-    setDragging(null);
-    setDragOverKey(null);
+  const previewMove = useCallback((move: ChartMove) => {
+    setDragging(prev => prev?.key === move.key && prev.to === move.to ? prev : move);
   }, []);
+
+  const dropChart = useCallback(({ groupId, key, to }: ChartMove) => {
+    setDragging(null);
+    const group = groups.find(g => g.id === groupId);
+    if (!group) return;
+    const next = moveChart(group.charts, key, to);
+    if (next === group.charts) return;
+    // Searching should only reorder the visible slots.
+    const visible = new Set(group.charts);
+    let i = 0;
+    const order = group.all.map(ch => visible.has(ch) ? next[i++].key : ch.key);
+    onViewChange({ orders: { ...customOrders, [groupId]: order } });
+  }, [groups, customOrders, onViewChange]);
 
   const resetGroupOrder = (groupId: string) => {
-    setCustomOrders((prev) => {
-      const next = { ...prev };
-      delete next[groupId];
-      saveChartOrders(projectName, next);
-      return next;
-    });
+    const orders = { ...customOrders };
+    delete orders[groupId];
+    onViewChange({ orders });
   };
 
   const logScale = scaleMode === 'log';
 
   return (
-    <div className="flex flex-col bg-white">
-      {/* Crisp Editorial Control Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F0F2F5] px-4 py-2">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <div className="inline-flex rounded border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
+    <div className="@container/charts flex h-full flex-col bg-page">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-3 @[850px]/charts:px-5">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-lg bg-hover-2 p-[3px] text-[13px]">
             {(['linear', 'log'] as const).map((m) => (
               <button
                 key={m}
                 type="button"
-                onClick={() => handleScaleChange(m)}
+                onClick={() => onViewChange({ scaleMode: m })}
+                aria-pressed={scaleMode === m}
                 className={cn(
-                  'rounded px-2.5 py-0.5 font-mono transition cursor-pointer',
-                  scaleMode === m
-                    ? 'bg-[#111827] font-medium text-white'
-                    : 'text-[#6B7280] hover:text-[#111827]',
+                  'h-[26px] rounded-[5px] px-2.5 font-medium transition',
+                  scaleMode === m ? 'bg-surface text-ink shadow-sm' : 'text-ink-2 hover:text-ink',
                 )}
               >
-                {m}
+                {m==='linear'?'线性':'对数'}
               </button>
             ))}
           </div>
 
           <label className="inline-flex items-center gap-2 text-[12.5px] text-[#6B7280]">
-            <span>smoothing</span>
+            <span>平滑</span>
             <input
               type="range"
               min={0}
               max={0.9}
               step={0.1}
               value={smoothing}
-              onChange={(e) => handleSmoothingChange(parseFloat(e.target.value))}
-              className="h-1.5 w-24 accent-[#111827] cursor-pointer"
+              onChange={(e) => onViewChange({ smoothing: parseFloat(e.target.value) })}
+              aria-label="平滑系数" className="h-1 w-16 accent-ink cursor-pointer @lg/charts:w-24"
             />
             <span className="w-7 text-right font-mono tabular-nums text-[#8C939D]">
-              {smoothing <= 0.01 ? 'off' : smoothing.toFixed(1)}
+              {smoothing <= 0.01 ? '关' : smoothing.toFixed(1)}
             </span>
           </label>
         </div>
@@ -1040,39 +967,57 @@ export const SwanCharts = memo(function SwanCharts({
           <button
             type="button"
             onClick={onRestore}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#F0F7FF] px-2.5 py-1.5 text-[12.5px] text-[#1C74DD] hover:bg-[#E2EEFF] cursor-pointer"
+            aria-label={'聚焦 ' + visibleSeries.length + ' 条 · 恢复原选择'}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-accent-tint px-2.5 text-[12.5px] text-accent-ink hover:bg-hover-2 cursor-pointer"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            聚焦 {visibleSeries.length} 条 · 恢复原选择
+            <RotateCcw className="size-3.5" />
+            <span className="hidden @[850px]/charts:inline">聚焦 {visibleSeries.length} 条 · 恢复原选择</span>
+            <span className="@[850px]/charts:hidden">恢复选择</span>
           </button>
         )}
-        <div className="relative w-56">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
-          <input
-            type="text"
-            value={chartSearch}
-            onChange={(e) => setChartSearch(e.target.value)}
-            placeholder="搜索指标…"
-            className="h-8 w-full rounded-md border border-[#E5E8EB] bg-white pl-8 pr-2.5 text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:border-[#1C74DD] focus:outline-none"
-          />
+        <div className="ml-auto flex w-full min-w-0 items-center gap-2 @[600px]/charts:max-w-[310px] @[600px]/charts:flex-1">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
+            <input
+              type="text"
+              value={chartSearch}
+              onChange={(e) => setChartSearch(e.target.value)}
+              placeholder="搜索指标" aria-label="搜索指标"
+              className="h-8 w-full rounded-md border border-line bg-surface pl-8 pr-2.5 text-[13px] text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
+            />
+          </div>
+          <Button ref={seriesToggle} type="button" variant="outline" aria-label="实验筛选"
+            aria-expanded={seriesOpen} aria-controls={seriesOpen ? 'chart-series-panel' : undefined}
+            title="实验筛选" onClick={() => showSeries(!seriesOpen)}
+            onKeyDown={e => { if (e.key === 'Escape' && seriesOpen) showSeries(false); }}
+            className="shrink-0 border-line px-2.5 shadow-btn aria-expanded:bg-hover-2">
+            <ListFilter size={15}/> 实验
+            <span className="tabular-nums text-ink-2">{visibleSeries.length}/{series.length}</span>
+          </Button>
         </div>
       </div>
 
-      <div className="px-4 py-3 space-y-3.5">
+      <div className="relative min-h-0 flex-1">
+        {seriesOpen && <ChartSeriesPanel {...seriesControls} series={series} activity={activity} hiddenIds={hiddenIds}
+          hoveredId={hoveredId} colorMap={colorMap} aliases={aliases} onClose={() => showSeries(false)}/>}
+        <motion.div layoutScroll data-chart-scroll className="h-full space-y-5 overflow-x-hidden overflow-y-auto px-3 pt-1 pb-4 [overflow-anchor:none] @[850px]/charts:px-5">
         {loading ? (
           <div className="py-16 text-center text-[13.5px] text-[#9CA3AF]">正在载入图表…</div>
         ) : series.length === 0 || groups.length === 0 ? (
           <div className="py-16 text-center text-[13.5px] text-[#9CA3AF]">
-            当前版本尚未产出曲线数据
+            {chartSearch.trim() ? '无匹配指标' : '这个版本没有逐步曲线'}
           </div>
         ) : (
           groups.map((grp) => {
-            const isOpen = !collapsed[grp.id];
+            const isOpen = !collapsedGroups.includes(grp.id);
+            const charts = dragging?.groupId === grp.id
+              ? moveChart(grp.charts, dragging.key, dragging.to) : grp.charts;
             return (
               <section key={grp.id} className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex min-h-6 items-center justify-between">
                   <button
                     type="button"
+                    aria-expanded={isOpen}
                     onClick={() => toggleGroupCollapsed(grp.id)}
                     className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#374151] cursor-pointer"
                   >
@@ -1081,7 +1026,8 @@ export const SwanCharts = memo(function SwanCharts({
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5 text-[#8C939D]" />
                     )}
-                    <span>{grp.id}</span>
+                    <span title={grp.id}>{grp.id==='train' && groups.some(g=>g.id.startsWith('train ·')) ?
+                      '其他训练指标' : grp.id.replace(/^(eval|train)\s*·\s*/i,'')}</span>
                     <span className="rounded-full bg-[#F3F4F6] px-1.5 py-0.2 text-[11px] font-medium text-[#6B7280] tabular-nums">
                       {grp.charts.length}
                     </span>
@@ -1101,15 +1047,16 @@ export const SwanCharts = memo(function SwanCharts({
                 {isOpen && (
                   <div
                     className={cn(
-                      'grid grid-cols-1 gap-2.5 lg:grid-cols-2',
-                      chartColumns === 3 ? 'xl:grid-cols-3' : 'xl:grid-cols-2',
+                      'relative grid grid-cols-1 gap-2 @[850px]/charts:gap-2.5 @[490px]/charts:grid-cols-2',
+                      chartColumns === 3 && '@[680px]/charts:grid-cols-3',
                     )}
                   >
-                    {grp.charts.map((ch) => (
+                    {charts.map((ch, slot) => (
                       <ChartCard
                         key={ch.key}
                         ch={ch}
                         groupId={grp.id}
+                        slot={slot}
                         series={series}
                         visibleSeries={visibleSeries}
                         visibleIds={visibleIds}
@@ -1120,18 +1067,10 @@ export const SwanCharts = memo(function SwanCharts({
                         logScale={logScale}
                         flashedMap={flashedMap}
                         isDragged={dragging?.groupId === grp.id && dragging?.key === ch.key}
-                        isDropTarget={
-                          dragging?.groupId === grp.id &&
-                          dragging?.key !== ch.key &&
-                          dragOverKey === ch.key
-                        }
                         onToggleSmooth={toggleChartSmooth}
                         onExpand={setExpandedChartKey}
-                        onDragStart={handleDragStart}
-                        onDragOver={handleDragOver}
-                        onDragLeave={handleDragLeave}
-                        onDrop={handleDrop}
-                        onDragEnd={handleDragEnd}
+                        onPreview={previewMove}
+                        onDrop={dropChart}
                       />
                     ))}
                   </div>
@@ -1140,6 +1079,7 @@ export const SwanCharts = memo(function SwanCharts({
             );
           })
         )}
+        </motion.div>
       </div>
 
       {/* Click-to-Expand Full-Size Chart Lightbox Modal (MiMo editorial style) */}
@@ -1188,11 +1128,11 @@ export const SwanCharts = memo(function SwanCharts({
               exit={{ opacity: 0, scale: 0.97, y: 4 }}
               transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-[92vw] max-w-[1120px] rounded-[14px] bg-white px-7 py-6 shadow-overlay"
+              className="max-h-[94dvh] w-[94vw] max-w-[1120px] overflow-auto rounded-xl bg-surface p-4 shadow-overlay sm:p-6"
             >
               {/* Clean Editorial Modal Header (zero redundant subtitle noise) */}
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0 text-[16px] leading-snug truncate">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 text-sm leading-snug truncate">
                   {renderSplitTitle(ch)}
                 </div>
 
@@ -1201,8 +1141,8 @@ export const SwanCharts = memo(function SwanCharts({
                     <div className="inline-flex rounded-md border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
                       {(
                         [
-                          [false, 'smooth'],
-                          [true, 'raw'],
+                          [false, '平滑'],
+                          [true, '原始'],
                         ] as const
                       ).map(([isRawOpt, label]) => (
                         <button
@@ -1226,19 +1166,19 @@ export const SwanCharts = memo(function SwanCharts({
                       <button
                         key={m}
                         type="button"
-                        onClick={() => handleScaleChange(m)}
+                        onClick={() => onViewChange({ scaleMode: m })}
                         className={cn(
                           'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
                           scaleMode === m ? 'bg-[#111827] text-white' : 'text-[#6B7280] hover:text-[#111827]',
                         )}
                       >
-                        {m}
+                        {m==='linear'?'线性':'对数'}
                       </button>
                     ))}
                   </div>
                   <button
                     type="button"
-                    onClick={() => setExpandedChartKey(null)}
+                    onClick={() => setExpandedChartKey(null)} aria-label="关闭图表"
                     className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
@@ -1246,76 +1186,45 @@ export const SwanCharts = memo(function SwanCharts({
                 </div>
               </div>
 
-              {/* Clean Static Per-Series Stats Rows (aligned CSS grid) */}
               {stats.length > 0 && (
-                <div className="mt-4 mb-3.5 grid grid-cols-[minmax(180px,1fr)_auto_auto_auto_auto_auto_auto] items-center gap-x-5 gap-y-2 font-mono text-[12.5px] tabular-nums">
-                  {stats.map((st) => {
-                    const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
-                    return (
-                      <Fragment key={st.id}>
-                        <div className="flex items-center gap-2 min-w-0 pr-2">
-                          {baselineIdSet.has(st.id) ? (
-                            <span
-                              className="inline-block w-3 border-t-2 border-dashed shrink-0"
-                              style={{ borderColor: st.color }}
-                            />
-                          ) : (
-                            <span
-                              className="h-2 w-2 rounded-full shrink-0"
-                              style={{ backgroundColor: st.color }}
-                            />
-                          )}
-                          <span className="truncate text-[#374151]">{st.label}</span>
-                          {baselineIdSet.has(st.id) && (
-                            <span className="rounded bg-[#F3F4F6] px-1.5 py-0.5 text-[10.5px] text-[#6B7280] shrink-0">
-                              base @0
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                          <span className="text-[#9CA3AF]">last</span>
-                          <strong className="font-semibold text-[#111827]">{fmtNum(st.last, ch.unit)}</strong>
-                        </div>
-                        <div
-                          className="flex items-center justify-between gap-2 whitespace-nowrap"
-                          title={d ? (st.smoothed ? '平滑后较上一步变化' : '较上一步变化') : undefined}
-                        >
-                          <span className="text-[#9CA3AF]">Δ</span>
-                          {d && d.dir !== 'flat' ? (
-                            <span className="inline-flex items-center gap-0.5 text-[#374151]">
-                              <span className="text-[9.5px] leading-none">
-                                {d.dir === 'up' ? '▲' : '▼'}
-                              </span>
-                              <span>{d.text}</span>
-                            </span>
-                          ) : (
-                            <span className="text-[#CBD5E1]">—</span>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                          <span className="text-[#9CA3AF]">min</span>
-                          <span className="text-[#374151]">{fmtNum(st.min, ch.unit)}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                          <span className="text-[#9CA3AF]">max</span>
-                          <span className="text-[#374151]">{fmtNum(st.max, ch.unit)}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                          <span className="text-[#9CA3AF]">mean</span>
-                          <span className="text-[#374151]">{fmtNum(st.mean, ch.unit)}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                          <span className="text-[#9CA3AF]">points</span>
-                          <span className="text-[#374151]">{st.count}</span>
-                        </div>
-                      </Fragment>
-                    );
-                  })}
+                <div className="my-4 max-h-[32dvh] overflow-auto">
+                  <table aria-label="曲线统计" className="w-full whitespace-nowrap text-right text-[13px] tabular-nums text-ink-2">
+                    <thead className="sticky top-0 z-10 bg-surface text-xs text-ink-3">
+                      <tr>
+                        {['实验','最新值','变化','最小值','最大值','均值','点数'].map(label=>
+                          <th scope="col" key={label} className="border-b border-line py-1.5 pl-5 font-medium first:pl-0 first:text-left">{label}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stats.map(st=>{
+                        const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
+                        const baseline = baselineIdSet.has(st.id);
+                        return <tr key={st.id} className="hover:bg-hover">
+                          <th scope="row" title={st.label} className="py-1.5 text-left font-normal">
+                            <div className="flex min-w-36 max-w-[min(42vw,480px)] items-center gap-2">
+                              {baseline ? <span className="w-3 shrink-0 border-t-2 border-dashed" style={{borderColor:st.color}}/> :
+                                <span className="size-2 shrink-0 rounded-full" style={{backgroundColor:st.color}}/>}
+                              <span className="truncate">{st.label}</span>
+                              {baseline && <span className="text-xs text-ink-3">基线</span>}
+                            </div>
+                          </th>
+                          <td className="pl-5 font-medium text-ink">{fmtNum(st.last,ch.unit)}</td>
+                          <td className="pl-5" title={st.smoothed ? '平滑后较上一步变化' : '较上一步变化'}>
+                            {d && d.dir!=='flat' ? (d.dir==='up'?'↑ ':'↓ ')+d.text : '—'}
+                          </td>
+                          <td className="pl-5">{fmtNum(st.min,ch.unit)}</td>
+                          <td className="pl-5">{fmtNum(st.max,ch.unit)}</td>
+                          <td className="pl-5">{fmtNum(st.mean,ch.unit)}</td>
+                          <td className="pl-5">{st.count}</td>
+                        </tr>;
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               )}
 
               {/* Large Interactive Chart with Solid Gray Crosshair + Crisp Floating Tooltip */}
-              <div className="relative h-[440px] w-full pt-1">
+              <div className="relative h-[min(45dvh,440px)] w-full pt-1">
                 {data.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-[13.5px] text-[#9CA3AF]">
                     {logScale ? '无正值数据 (log)' : '暂无数据'}

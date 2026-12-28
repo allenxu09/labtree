@@ -1,7 +1,9 @@
-import { nodesForGoal } from './autonomy/lineage';
+import type { VersionSource } from './components/autonomy/VersionForm';
+import { ProjectOverview } from './components/autonomy/ProjectOverview';
+import { nodesForGoal, versionQueue } from './autonomy/lineage';
 import { demoGoal, demoUrl } from './autonomy/demoData';
 import { MotionConfig } from 'motion/react';
-import { useAppearance } from './lib/theme';
+import { useAppearance, useMedia } from './lib/theme';
 import { SectionTabs } from './components/ui/controls';
 import { ConversationView } from './components/autonomy/ConversationView';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -22,6 +24,7 @@ import {
   fetchPaper,
   fetchProjects,
   fetchState,
+  patchChartView,
   setMetricSmooth,
   switchProject,
   triggerRsync,
@@ -29,13 +32,15 @@ import {
 } from './api';
 import { previewControlBlastRadius, type ControlBlastRadius } from './autonomy/lineage';
 import type { ControlAction, ExplorationScope, TaskRow } from './autonomy/types';
+import { useConversations } from './autonomy/useConversations';
+import { ThreadLibrary } from './components/autonomy/ThreadLibrary';
 import { useAutonomy } from './autonomy/useAutonomy';
 import { CausalTreeView } from './components/autonomy/CausalTreeView';
 import { CommandPalette, type PaletteItem } from './components/autonomy/CommandPalette';
 import { CompareStudio } from './components/autonomy/CompareStudio';
 import { ConnectDialog } from './components/autonomy/ConnectionBar';
 import { ControlConfirmModal } from './components/autonomy/ControlConfirmModal';
-import { ExecutionBar } from './components/autonomy/ExecutionBar';
+import { ExecutionBar, LeadStatusBar } from './components/autonomy/ExecutionBar';
 import { AgentChatLink } from './components/autonomy/AgentChatLink';
 import { MissionForm } from './components/autonomy/MissionForm';
 import { PulseView } from './components/autonomy/PulseView';
@@ -45,31 +50,31 @@ import { NewNodeModal } from './components/NewNodeModal';
 import { NewProjectModal } from './components/NewProjectModal';
 import { SessionsPanel } from './components/SessionsPanel';
 import { ProjectSettings, type ProjectTab } from './components/SettingsModal';
-import { NodePicker, SidebarSeriesSection, type NavView, type SeriesMode } from './components/Sidebar';
+import { NodePicker, type NavView, type SeriesMode } from './components/Sidebar';
 import { StatusModal } from './components/StatusModal';
 import { StorylinePaperView } from './components/StorylinePaperView';
 import { SwanCharts } from './components/SwanCharts';
 import { SwanOverview } from './components/SwanOverview';
 import { CollaborationPanel } from './components/CollaborationPanel';
 import { Button } from './components/ui/button';
-import { pickDistinctColor } from './lib/colors';
+import { chartActivity, mergeChartView, visibleSeriesIds } from './lib/chartView';
+import { seriesColors } from './lib/colors';
 import { publishHoverReadout } from './lib/hoverStore';
 import { loadUserPrefs, saveUserPrefs, type UserPrefs } from './lib/prefs';
 import { buildRouteUrl, parseLocation, matchesProject, projectKey, toProjectSlug, type ComparisonLink } from './lib/router';
 import {
-  loadCustomSeriesColors,
+  legacyChartView,
   loadHiddenSeries,
   loadProjectUiState,
   loadSeriesColors,
   loadSidebarOpen,
   patchProjectUiState,
-  saveCustomSeriesColors,
-  saveHiddenSeries,
   saveSeriesColors,
   saveSidebarOpen,
 } from './lib/uiState';
 import { cn } from './lib/utils';
 import type {
+  ChartView,
   BriefAudience,
   BriefResponse,
   CurveResponse,
@@ -126,7 +131,14 @@ export default function App() {
   });
 
   // Autonomy workspace state (Scheme A default + Scheme B causal graph + Compare Studio)
-  const autonomy = useAutonomy(initialExample);
+  const [visible,setVisible] = useState(!document.hidden);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+  const autonomy = useAutonomy(initialExample, !opening && visible);
+  const chats = useConversations(autonomy, state?.project_id || state?.repo_root || '');
   const [demoNode, setDemoNode] = useState<string | null>(initialExample ? initialRouteRef.current.nodeId : null);
   const [showLauncher, setShowLauncher] = useState(false);
   const [onboarding, setOnboarding] = useState<ProjectsResponse['onboarding']>();
@@ -136,20 +148,50 @@ export default function App() {
   const [scope,setScope] = useState<ExplorationScope>();
   const demo = autonomy.mode === 'demo';
   const readOnly = !demo && state?.legacy?.mode === 'readonly';
-  const nav = readOnly && !snapshotPages.includes(selectedTab) ? 'overview' : selectedTab;
+  const imported = !demo && state?.legacy?.mode === 'import';
+  const projectNodes = demo || autonomy.client ? autonomy.index.nodes : state?.nodes ?? [];
+  const projectChat=autonomy.index.project_chat?.id;
+  const atProject=!!projectChat && autonomy.activeMissionId===projectChat;
+
+  const [leadPinned,setLeadPinned]=useState(false);
+  const wide = useMedia('(min-width: 1120px)');
+  const tablet = useMedia('(min-width: 736px) and (max-width: 959px)');
+  const [agyNames,setAgyNames]=useState<Record<string,string>>({});
+  useEffect(()=>{
+    if (!autonomy.client || chats.snapshot?.mission.spec.providers[0]!=='agy') return;
+    let live=true;
+    autonomy.client.modelOptions('agy').then(r=>{if(live)setAgyNames(r.names??{})});
+    return ()=>{live=false};
+  },[autonomy.client,chats.snapshot?.mission.spec.providers[0]]);
+  const [gpu, setGpu] = useState<GpuProbeResponse | null>(null);
+  const summaryNodes = useMemo(()=>{
+    if (demo || !state) return projectNodes;
+    const loaded = new Map(state.nodes.map(n=>[n.id,n]));
+    return projectNodes.map(node=>({...node,metrics:loaded.get(node.id)?.metrics ?? node.metrics,
+      curve_summary:loaded.get(node.id)?.curve_summary, queue:versionQueue(node.id,gpu)}));
+  },[projectNodes,state,demo,gpu]);
+  const goalNodes = useMemo(() => nodesForGoal(summaryNodes, autonomy.snapshot), [summaryNodes, autonomy.snapshot]);
+  const useHistory = imported && !runId && autonomy.snapshot?.mission.state==='discussion' &&
+    !autonomy.snapshot.tasks.some(t=>t.kind==='run') && (atProject || goalNodes.some(n=>n.metrics_source || n.metrics?.length));
+  const nav = (readOnly && !snapshotPages.includes(selectedTab)) || (selectedTab==='runs' && useHistory)
+    ? 'overview' : selectedTab;
   const stateKey = state ? projectKey(state) : '';
   useLayoutEffect(()=>bindProject(state?.project_id),[state?.project_id]);
   const projectTitle = autonomy.index.project?.name ?? state?.config.name ?? '';
   const [startError, setStartError] = useState('');
   const pickNode = demo ? setDemoNode : setSelectedId;
-  const projectNodes = demo || autonomy.client ? autonomy.index.nodes : state?.nodes ?? [];
-  const goalNodes = useMemo(() => nodesForGoal(projectNodes, autonomy.snapshot), [projectNodes, autonomy.snapshot]);
-  const workspaceNodes = demo ? goalNodes : projectNodes;
+  const [versionDraft, setVersionDraft] = useState<VersionSource | null>(null);
+  const canAddVersion = !!autonomy.snapshot && !autonomy.preview && !readOnly &&
+    !autonomy.snapshot.mission.spec.ideas_only && autonomy.snapshot.mission.state!=='draft';
   const requestedNodeId=demo?demoNode:selectedId;
   const activeNodeId=goalNodes.find(n=>n.id===requestedNodeId)?.id ?? goalNodes[0]?.id ?? null;
-  const routeNodeId=autonomy.snapshot && !['overview','charts','storyline','notes'].includes(nav)?activeNodeId:selectedId;
+  const routeNodeId=autonomy.snapshot && !['overview','charts','storyline','notes','explore','compare'].includes(nav)?activeNodeId:selectedId;
   const [highlightedFeedbackId, setHighlightedFeedbackId] = useState<string | null>(null);
+  const [ideaGoal,showIdeas]=useState(initialRouteRef.current.ideas?initialRouteRef.current.goalId:null);
+  const viewingIdeas=!!ideaGoal&&ideaGoal===(autonomy.activeMissionId??initialRouteRef.current.goalId);
   const [compareInit, setCompareInit] = useState(initialRouteRef.current.comparison);
+  const leftVersion = compareInit.left ?? (imported ? selectedId : null) ?? activeNodeId;
+  const rightVersion = compareInit.right ?? (imported ? projectNodes.find(n=>n.id===leftVersion)?.parent : null) ?? null;
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('mission');
   const returnTab = useRef<NavView>('pulse');
   const [filterHost, setFilterHost] = useState<HTMLDivElement|null>(null);
@@ -158,7 +200,6 @@ export default function App() {
   const [attachOpen,setAttachOpen] = useState(false);
   const [leadInput,setLeadInput]=useState<{ids:string[];prompt:string}|null>(null);
   const [leadOpen, setLeadOpen] = useState(false);
-  const [leadPinned, setLeadPinned] = useState(false);
   const [messageTask, setMessageTask] = useState<TaskRow|null>(null);
   const [initialTask, setInitialTask] = useState<string|null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -166,6 +207,7 @@ export default function App() {
     action: ControlAction;
     scope?: { node?: string | null; task?: string | null };
     preview: ControlBlastRadius;
+    chat?:string;
   } | null>(null);
   const [controlBusy, setControlBusy] = useState(false);
   const [controlError, setControlError] = useState<string | null>(null);
@@ -195,23 +237,37 @@ export default function App() {
   const [newNodeParentId, setNewNodeParentId] = useState<string | null>(null);
   const [curves, setCurves] = useState<CurveResponse | null>(null);
   const [curvesLoading, setCurvesLoading] = useState(false);
-  const [seriesMode, setSeriesMode] = useState<SeriesMode>(() => loadUserPrefs().defaultSeriesMode);
+  const legacyView = useMemo(() => legacyChartView(stateKey), [stateKey]);
+  const chartView = useMemo(() => ({ ...legacyView, ...state?.chart_view }), [legacyView, state?.chart_view]);
+  const seriesMode = chartView.seriesMode ?? prefs.defaultSeriesMode;
+  const viewWrite = useRef<Promise<void> | null>(null);
+  const viewEdit = useRef(0);
+  const changeChartView = useCallback((patch: ChartView) => {
+    const id = state?.project_id;
+    setState(prev => prev && prev.project_id === id
+      ? { ...prev, chart_view: mergeChartView(prev.chart_view ?? {}, patch) } : prev);
+    if (!id || demo || readOnly) return;
+    // Serialize rapid toggles and keep each request pinned to its original project.
+    viewEdit.current++;
+    const save = () => patchChartView(id, patch);
+    const write = (viewWrite.current ? viewWrite.current.then(save) : save())
+      .catch(e => setStartError('曲线偏好未保存 · ' + (e as Error).message));
+    viewWrite.current = write;
+    void write.then(() => { if (viewWrite.current === write) viewWrite.current = null; });
+  }, [state?.project_id, demo, readOnly]);
 
   const handleChangePrefs = (next: UserPrefs) => {
     setPrefs(next);
     saveUserPrefs(next);
     if (next.defaultSeriesMode !== prefs.defaultSeriesMode) {
-      setSeriesMode(next.defaultSeriesMode);
+      changeChartView({seriesMode:next.defaultSeriesMode});
     }
   };
-  const [focusedIds, setFocusedIds] = useState<Set<string> | null>(null);
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const [gpu, setGpu] = useState<GpuProbeResponse | null>(null);
   const [gpuLoading, setGpuLoading] = useState(false);
   const [rsyncBusy, setRsyncBusy] = useState(false);
-  const [rsyncMsg, setRsyncMsg] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
@@ -238,6 +294,8 @@ export default function App() {
         runId?: string | null;
         metric?:string;
         goalId?: string | null;
+        threadId?: string | null;
+        ideas?:boolean;
         comparison?: ComparisonLink;
       },
       mode: 'push' | 'replace' = 'replace',
@@ -250,6 +308,8 @@ export default function App() {
         runId: opts.runId,
         metric: opts.metric,
         goalId: opts.goalId,
+        threadId: opts.threadId,
+        ideas:opts.ideas,
         comparison:opts.comparison,
         nosse: initialRouteRef.current.nosse,
       });
@@ -296,23 +356,27 @@ export default function App() {
   const loadState = useCallback(
     async (silent = false, expectedPath?:string) => {
       try {
+        const edit = viewEdit.current;
+        const saving = !!viewWrite.current;
         const data = await fetchState(expectedPath);
         const sig = JSON.stringify(data);
         if (sig !== stateSigRef.current) {
           stateSigRef.current = sig;
-          setState(data);
+          setState(prev => prev && prev.project_id === data.project_id &&
+            (saving || viewWrite.current || viewEdit.current !== edit)
+            ? { ...data, chart_view: prev.chart_view } : data);
         }
         loadPaper(silent);
         const savedUi = loadProjectUiState(projectKey(data));
         if (!routeHydratedRef.current) {
           routeHydratedRef.current = true;
           if (!initialRouteRef.current.tab) {
-            if (data.benchmark_preview) setNav('pulse');
+            if (data.local_connect && data.nodes.length) {
+              const start = loadUserPrefs().defaultTab;
+              setNav(start==='pulse' ? 'versions' : start);
+            } else if (data.benchmark_preview || data.local_connect) setNav('pulse');
             else if (savedUi.lastTab) setNav(savedUi.lastTab);
             else if (data.nodes.length && loadUserPrefs().defaultTab === 'pulse') setNav('overview');
-          }
-          if (savedUi.seriesMode) {
-            setSeriesMode(savedUi.seriesMode);
           }
         }
         setSelectedId((prev) => {
@@ -346,7 +410,8 @@ export default function App() {
         setGpu(next);
       }
     } catch {
-      // ignore
+      gpuSigRef.current = '';
+      setGpu(prev=>prev?.configured ? {...prev,ok:false,error:'刷新失败，请检查监控连接。'} : prev);
     } finally {
       if (!silent) setGpuLoading(false);
     }
@@ -379,7 +444,8 @@ export default function App() {
           setCurves(next);
         }
       } catch {
-        if (request === curveRequest.current && !silent) {
+        if (request === curveRequest.current && (!silent || isNodeSwitch)) {
+          lastCurvesNodeRef.current = nodeId;
           curvesSigRef.current = '';
           setCurves(null);
         }
@@ -490,11 +556,13 @@ export default function App() {
         chartKey: nav === 'charts' ? expandedChartKey : null,
         runId, metric,
         goalId: autonomy.activeMissionId ?? parseLocation().goalId,
+        threadId: chats.current?.id ?? parseLocation().threadId,
+        ideas:viewingIdeas,
         comparison:compareInit,
       },
       'replace',
     );
-  }, [stateKey, nav, routeNodeId, expandedChartKey, runId, metric, compareInit, autonomy.activeMissionId, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
+  }, [stateKey, nav, routeNodeId, expandedChartKey, runId, metric, compareInit, autonomy.activeMissionId, chats.current?.id, viewingIdeas, pushOrReplaceUrl, demo, showLauncher, autonomy.hasToken, state?.nodes.length]);
 
   // Persist tab & node selection per project
   useEffect(() => {
@@ -511,10 +579,14 @@ export default function App() {
       const parsed = currentRoute();
       setRunId(parsed.runId);
       setMetric(parsed.metric);
+      if(parsed.tab==='explore')showIdeas(parsed.ideas?parsed.goalId:null);
       setCompareInit(parsed.comparison);
-      if (parsed.goalId && parsed.goalId !== autonomy.activeMissionId && !demo &&
-          parsed.projectSlug === toProjectSlug(stateKey) && autonomy.index.missions.some(m=>m.id===parsed.goalId)) {
-        void autonomy.selectMission(parsed.goalId);
+      const dest=parsed.threadId || (parsed.tab==='goal'?parsed.goalId:null);
+      if (dest && parsed.projectSlug===toProjectSlug(stateKey) && chats.threads.some(c=>c.id===dest&&!c.archived)) chats.select(dest);
+      const threadId = parsed.tab==='versions' ? projectChat : parsed.goalId;
+      if (threadId && threadId !== autonomy.activeMissionId && !demo &&
+          parsed.projectSlug === toProjectSlug(stateKey) && (threadId===projectChat||autonomy.index.missions.some(m=>m.id===threadId))) {
+        void autonomy.selectMission(threadId);
       }
       if (parsed.projectSlug === 'example') {
         const id = demoGoal(location.search);
@@ -553,7 +625,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [stateKey, state, projects, loadState, loadGpu, demo, autonomy.restoreTab, autonomy.enterDemo, autonomy.resetOnProjectSwitch, autonomy.activeMissionId, autonomy.selectMission, autonomy.index.missions]);
+  }, [stateKey, state, projects, loadState, loadGpu, demo, autonomy.restoreTab, autonomy.enterDemo, autonomy.resetOnProjectSwitch, autonomy.activeMissionId, autonomy.selectMission, autonomy.index.missions, chats.threads]);
 
   useEffect(() => {
     if (demo || !state?.config.gpu_probe) return;
@@ -561,27 +633,31 @@ export default function App() {
     return () => window.clearInterval(t);
   }, [loadGpu, gpuIntervalMs, demo, state?.config.gpu_probe]);
 
-  // Real-time SSE live reload: silent in-place diffing (zero loading flash, smooth curve morph)
-  useEffect(() => {
-    if (demo || !prefs.sseEnabled || window.location.search.includes('nosse=1')) return;
+  // HTTP/1.1 has a small connection pool. Live tabs carry file notifications on the chat stream.
+  const watchFiles=!demo && prefs.sseEnabled && !initialRouteRef.current.nosse && !opening && visible;
+  const refreshFiles=(kind:string)=>{
+    if(kind==='state' && autonomy.client) void autonomy.refreshLive();
+    void loadState(true);
+    void loadCurves(selectedId, true);
+    if(kind==='curves') void loadGpu(false, true);
+  };
+  useEffect(()=>{
+    if (watchFiles && autonomy.fileEvent) refreshFiles(autonomy.fileEvent.kind);
+  },[autonomy.fileEvent]);
+  useEffect(()=>{
+    if (!watchFiles || (autonomy.client && !autonomy.preview)) return;
     const es = new EventSource('/api/events');
-    es.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data) as { kind?: string };
-        if (msg.kind === 'state') {
-          loadState(true);
-          loadCurves(selectedId, true);
-        } else if (msg.kind === 'curves') {
-          loadState(true);
-          loadCurves(selectedId, true);
-          loadGpu(false, true);
-        }
-      } catch {
-        // ignore
-      }
+    es.onmessage = event => {
+      const {kind} = JSON.parse(event.data);
+      if (kind==='state' || kind==='curves') refreshFiles(kind);
     };
     return () => es.close();
-  }, [loadState, loadCurves, loadGpu, selectedId, prefs.sseEnabled, demo]);
+  }, [watchFiles,selectedId,autonomy.client,autonomy.preview]);
+  useEffect(()=>{
+    const resume=()=>{ if(!document.hidden && !opening && !demo) refreshFiles('state'); };
+    document.addEventListener('visibilitychange',resume);
+    return ()=>document.removeEventListener('visibilitychange',resume);
+  },[opening,demo,selectedId,autonomy.client]);
 
   useEffect(() => {
     setHoveredId(null);
@@ -589,122 +665,54 @@ export default function App() {
     if (!demo) loadCurves(selectedId, false);
   }, [selectedId, loadCurves, state?.repo_root, demo]);
 
-  useEffect(() => {
-    setFocusedIds(null);
-  }, [state?.repo_root, selectedId, seriesMode]);
-
-  useEffect(() => {
-    if (nav !== 'charts') setFocusedIds(null);
-  }, [nav]);
-
   const activeSeries = useMemo(() => {
-    if (!curves) return [];
+    if (!curves || lastCurvesNodeRef.current !== selectedId) return [];
     if (seriesMode === 'seeds' && curves.run_series && curves.run_series.length > 0) {
       return curves.run_series;
     }
     return curves.series || [];
-  }, [curves, seriesMode]);
+  }, [curves, seriesMode, selectedId]);
 
-  // A temporary solo view never writes to the user's saved visibility settings.
-  const displayedHidden = useMemo(() => {
-    if (!focusedIds) return hiddenIds;
-    return new Set(activeSeries.filter((s) => !focusedIds.has(s.id)).map((s) => s.id));
-  }, [activeSeries, focusedIds, hiddenIds]);
-
-  const activeSeriesKey = useMemo(
-    () => activeSeries.map((s) => s.id).join('|'),
-    [activeSeries],
-  );
-
-  // Restore user's persisted per-(project, node, seriesMode) curve visibility
+  const savedSelection = selectedId ? chartView.selections?.[selectedId]?.[seriesMode] : undefined;
+  const legacyHidden = useMemo(() => selectedId && !savedSelection
+    ? loadHiddenSeries(stateKey, selectedId, seriesMode) : null, [stateKey, selectedId, seriesMode, savedSelection]);
+  const selection = useMemo(() => visibleSeriesIds(activeSeries.map(s => s.id), savedSelection, legacyHidden),
+    [activeSeries, savedSelection, legacyHidden]);
+  const hiddenIds = useMemo(() => {
+    const shown = new Set(selection.solo ?? selection.visible);
+    return new Set(activeSeries.filter(s => !shown.has(s.id)).map(s => s.id));
+  }, [activeSeries, selection]);
+  const chooseSeries = useCallback((visible: string[], solo?: string[]) => {
+    if (!selectedId) return;
+    changeChartView({seriesMode, selections: { [selectedId]: { [seriesMode]: { visible, solo } } }});
+  }, [selectedId, seriesMode, changeChartView]);
   useEffect(() => {
-    const projName = stateKey;
-    if (!projName || !selectedId || activeSeries.length === 0) return;
-    const saved = loadHiddenSeries(projName, selectedId, seriesMode);
-    if (saved !== null) {
-      const validIds = new Set(activeSeries.map((s) => s.id));
-      const pruned = new Set<string>();
-      saved.forEach((id) => {
-        if (validIds.has(id)) pruned.add(id);
-      });
-      setHiddenIds(pruned);
-    } else if (activeSeries.length > 8) {
-      const keep = new Set(activeSeries.slice(0, 6).map((s) => s.id));
-      setHiddenIds(new Set(activeSeries.filter((s) => !keep.has(s.id)).map((s) => s.id)));
-    } else {
-      setHiddenIds(new Set());
-    }
-  }, [stateKey, selectedId, seriesMode, curves?.source, activeSeriesKey]);
+    if (legacyHidden && activeSeries.length && !demo && !readOnly) chooseSeries(selection.visible);
+  }, [legacyHidden, activeSeries, demo, readOnly, chooseSeries, selection]);
 
-  const [customColors, setCustomColors] = useState<Record<string, string>>({});
+  const customColors = chartView.customColors;
+  const handleChangeSeriesColor = useCallback((seriesId: string, color: string | null) => {
+    const next = { ...customColors };
+    if (color) next[seriesId] = color;
+    else delete next[seriesId];
+    changeChartView({ customColors: next });
+  }, [customColors, changeChartView]);
+
+  const colorMap = useMemo(() => seriesColors(
+    activeSeries.map(s => s.id), selection.solo ?? selection.visible,
+    loadSeriesColors(stateKey), customColors,
+  ), [stateKey, activeSeries, selection, customColors]);
 
   useEffect(() => {
-    if (!state?.config?.name) return;
-    setCustomColors(loadCustomSeriesColors(stateKey));
-  }, [stateKey]);
-
-  const handleChangeSeriesColor = useCallback(
-    (seriesId: string, color: string | null) => {
-      const projName = stateKey;
-      setCustomColors((prev) => {
-        const next = { ...prev };
-        if (color) next[seriesId] = color;
-        else delete next[seriesId];
-        if (projName) saveCustomSeriesColors(projName, next);
-        return next;
-      });
-    },
-    [stateKey],
-  );
-
-  // Sticky + perceptually separated color assignment:
-  // 1) User-picked colors win; 2) Existing auto-assigned runs keep their color;
-  // 3) Newly seen runs pick the color with max perceptual distance from adjacent & visible runs.
-  const colorMap = useMemo(() => {
-    const projName = stateKey || '';
-    const saved = projName ? loadSeriesColors(projName) : {};
-    const m = new Map<string, string>();
-    const used = new Set<string>();
-    const missingIdx: number[] = [];
-
-    activeSeries.forEach((s, idx) => {
-      const chosen = customColors[s.id] || saved[s.id];
-      if (chosen) {
-        m.set(s.id, chosen);
-        used.add(chosen);
-      } else {
-        missingIdx.push(idx);
-      }
-    });
-
-    if (missingIdx.length > 0) {
-      const nextSaved = { ...saved };
-      for (const idx of missingIdx) {
-        const s = activeSeries[idx];
-        const neighbors: string[] = [];
-        for (const offset of [-1, 1, -2, 2]) {
-          const nb = activeSeries[idx + offset];
-          if (nb) {
-            const c = m.get(nb.id);
-            if (c) neighbors.push(c);
-          }
-        }
-        const visibleColors: string[] = [];
-        for (const other of activeSeries) {
-          if (!hiddenIds.has(other.id)) {
-            const c = m.get(other.id);
-            if (c) visibleColors.push(c);
-          }
-        }
-        const pick = pickDistinctColor(used, neighbors, visibleColors);
-        m.set(s.id, pick);
-        used.add(pick);
-        nextSaved[s.id] = pick;
-      }
-      if (projName) saveSeriesColors(projName, nextSaved);
+    const saved = loadSeriesColors(stateKey);
+    let changed = false;
+    for (const [id, color] of colorMap) {
+      if (customColors?.[id] || saved[id] === color) continue;
+      saved[id] = color;
+      changed = true;
     }
-    return m;
-  }, [stateKey, activeSeries, customColors, hiddenIds]);
+    if (changed) saveSeriesColors(stateKey, saved);
+  }, [stateKey, colorMap, customColors]);
 
   const copyText = useCallback(async (key: string, text: string) => {
     try {
@@ -748,6 +756,8 @@ export default function App() {
 
   const handleSelectTab = useCallback(
     (nextTab: NavView, nextRun:string|null=null) => {
+      const projectPage=nextTab==='versions';
+      if(projectPage && projectChat && !atProject)void autonomy.selectMission(projectChat);
       setRunId(nextRun);
       setShowLauncher(false);
       if (formPages.includes(nextTab) && !formPages.includes(nav)) returnTab.current = nav;
@@ -763,7 +773,8 @@ export default function App() {
           {
             projectName: stateKey,
             tab: nextTab,
-            goalId: autonomy.activeMissionId,
+            goalId: projectPage ? projectChat : autonomy.activeMissionId,
+            threadId:chats.current?.id,
             runId: nextRun,
             nodeId: selectedId,
             chartKey: nextTab === 'charts' ? expandedChartKey : null,
@@ -772,7 +783,7 @@ export default function App() {
         );
       }
     },
-    [stateKey, selectedId, expandedChartKey, pushOrReplaceUrl,demo,demoNode,autonomy.activeMissionId,nav],
+    [stateKey, selectedId, expandedChartKey, pushOrReplaceUrl,demo,demoNode,autonomy.activeMissionId,nav,projectChat,atProject,autonomy.selectMission,chats.current?.id],
   );
 
   const handleSelectNode = useCallback(
@@ -783,6 +794,7 @@ export default function App() {
           {
             projectName: stateKey,
             tab: nav,
+            goalId: autonomy.activeMissionId,
             nodeId: nextNodeId,
             chartKey: nav === 'charts' ? expandedChartKey : null,
           },
@@ -790,7 +802,7 @@ export default function App() {
         );
       }
     },
-    [stateKey, nav, expandedChartKey, pushOrReplaceUrl],
+    [stateKey, nav, expandedChartKey, pushOrReplaceUrl, autonomy.activeMissionId],
   );
 
   const handleExpandedChartChange = useCallback(
@@ -811,40 +823,20 @@ export default function App() {
     [stateKey, nav, selectedId, pushOrReplaceUrl],
   );
 
-  const handleSeriesModeChange = useCallback(
-    (nextMode: SeriesMode) => {
-      setSeriesMode(nextMode);
-      if (state?.config?.name) {
-        patchProjectUiState(stateKey, { seriesMode: nextMode });
-      }
-    },
-    [stateKey],
-  );
+  const handleSeriesModeChange = useCallback((mode: SeriesMode) => {
+    changeChartView({ seriesMode: mode });
+  }, [changeChartView]);
 
-  const handleToggleSeries = useCallback(
-    (id: string) => {
-      if (focusedIds) {
-        const next = new Set(focusedIds);
-        if (!next.delete(id)) next.add(id);
-        setFocusedIds(next.size ? next : null);
-        return;
-      }
-      setHiddenIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        if (state?.config?.name && selectedId) {
-          saveHiddenSeries(stateKey, selectedId, seriesMode, next);
-        }
-        return next;
-      });
-    },
-    [stateKey, selectedId, seriesMode, focusedIds],
-  );
+  const handleToggleSeries = useCallback((id: string) => {
+    const next = new Set(selection.solo ?? selection.visible);
+    if (!next.delete(id)) next.add(id);
+    if (selection.solo) chooseSeries(selection.visible, next.size ? [...next] : undefined);
+    else chooseSeries([...next]);
+  }, [selection, chooseSeries]);
 
   const focusCurves = (ids: string[]) => {
     if (!ids.length) return;
-    setFocusedIds(new Set(ids));
+    chooseSeries(selection.visible, ids);
     setHoveredId(null);
     if (nav !== 'charts') handleSelectTab('charts');
   };
@@ -853,7 +845,7 @@ export default function App() {
     async (path: string, mode?: 'readonly'|'import') => {
       if (!mode && !demo && path === state?.repo_root && autonomy.client) {
         setShowLauncher(false);
-        setNav('pulse');
+        handleSelectTab(state.nodes.length?'versions':'pulse');
         return;
       }
       const res = await switchProject(path,mode);
@@ -865,14 +857,16 @@ export default function App() {
       curvesSigRef.current = '';
       paperSigRef.current = '';
       gpuSigRef.current = '';
+      setGpu(null);
       lastCurvesNodeRef.current = null;
       setSelectedId(null);
       setCurves(null);
       setExpandedChartKey(null);
       const nextState = await loadState(false,res.current);
       if (nextState?.benchmark_preview || nextState?.local_connect) {
-        setNav('pulse');
-        window.history.pushState(null,'',buildRouteUrl({projectName:projectKey(nextState),tab:'pulse'}));
+        const entry = nextState.local_connect && nextState.nodes.length ? 'versions' : 'pulse';
+        setNav(entry);
+        window.history.pushState(null,'',buildRouteUrl({projectName:projectKey(nextState),tab:entry}));
         await autonomy.restoreTab(nextState);
         return;
       }
@@ -886,7 +880,6 @@ export default function App() {
         setNav(nextTab);
         if (!nextState.nodes.length && nextTab === 'pulse') setConnectOpen(true);
         setSelectedId(nextNode);
-        if (savedUi.seriesMode) setSeriesMode(savedUi.seriesMode);
         pushOrReplaceUrl(
           { projectName: projectKey(nextState), tab: nextTab, nodeId: nextNode, chartKey: null },
           'push',
@@ -894,7 +887,7 @@ export default function App() {
       }
       await loadGpu(true);
     },
-    [loadState, loadGpu, autonomy.resetOnProjectSwitch, autonomy.restoreTab, pushOrReplaceUrl, state?.repo_root, demo, autonomy.client],
+    [loadState, loadGpu, autonomy.resetOnProjectSwitch, autonomy.restoreTab, pushOrReplaceUrl, state, demo, autonomy.client, handleSelectTab],
   );
 
   const handleOpenNewProject = useCallback(() => setNewProjectOpen(true), []);
@@ -939,16 +932,19 @@ export default function App() {
     setNav('overview');
   };
 
+  useEffect(()=>setSyncError(null),[stateKey]);
   const handleRsync = async () => {
     setRsyncBusy(true);
-    setRsyncMsg(null);
+    setSyncError(null);
     try {
       const res = await triggerRsync();
-      setRsyncMsg(res.ok ? '已同步最新曲线与指标' : res.error || '同步失败');
-      if (res.ok) {
-        await loadState();
-        await loadCurves(selectedId);
+      if (!res.ok) {
+        setSyncError(res.error || '同步失败，请检查远端连接和数据源。');
+        return;
       }
+      await Promise.all([loadState(), loadCurves(selectedId), loadGpu(false,true)]);
+    } catch {
+      setSyncError('同步请求失败，请检查服务连接。');
     } finally {
       setRsyncBusy(false);
     }
@@ -972,6 +968,10 @@ export default function App() {
     () => (node?.effective_metrics || state?.config.metrics || curves?.available_metrics || []).filter((m) => m.in_table),
     [node?.effective_metrics, state?.config.metrics, curves?.available_metrics],
   );
+  const activity = useMemo(
+    () => node && nav === 'charts' ? chartActivity(node.id, gpu, activeSeries, curves?.runs, state?.config.aliases) : undefined,
+    [node, nav, gpu, activeSeries, curves?.runs, state?.config.aliases],
+  );
   const chartMetrics = useMemo(() => {
     const base = curves?.available_metrics || node?.effective_metrics || state?.config.metrics || [];
     if (Object.keys(smoothOverrides).length === 0) return base;
@@ -983,7 +983,7 @@ export default function App() {
   }, [curves?.available_metrics, node?.effective_metrics, state?.config.metrics, smoothOverrides]);
 
   const formPage = formPages.includes(nav);
-  const isAutonomyView = formPage || goalPages.includes(nav) || nav === 'conversation' || nav === 'pulse' || nav === 'explore' || nav === 'compare' || nav === 'logs' || nav === 'tasks';
+  const isAutonomyView = formPage || nav==='versions' || nav==='briefing' || nav === 'goal' || goalPages.includes(nav) || nav === 'conversation' || nav === 'pulse' || nav === 'explore' || nav === 'compare' || nav === 'logs' || nav === 'tasks';
 
   const handleRequestControl = (
     action: ControlAction,
@@ -1001,7 +1001,8 @@ export default function App() {
     setControlBusy(true);
     setControlError(null);
     try {
-      const res = await autonomy.executeAction({
+      if (pendingControl.chat && pendingControl.chat!==chats.snapshot?.mission.id) throw new Error('对话已切换，请重新确认。');
+      const res = await (pendingControl.chat?chats.send:autonomy.executeAction)({
         op: 'control',
         action: pendingControl.action,
         node: pendingControl.scope?.node ?? null,
@@ -1039,7 +1040,7 @@ export default function App() {
     if (item.page) {
       handleSelectTab(item.page);
     } else if (item.kind === 'decision') {
-      handleSelectTab('pulse');
+      handleSelectTab('briefing');
     } else if (item.kind === 'node') {
       if(autonomy.client || demo) handleJumpToAutonomyNode(item.id); else {setSelectedId(item.id);handleSelectTab('overview');}
     } else if (item.kind === 'feedback') {
@@ -1054,16 +1055,23 @@ export default function App() {
   };
 
   function switchGoal(id: string) {
-    if (id === autonomy.activeMissionId) return;
+    if(id===projectChat){handleSelectTab('versions');return}
+    if (id === autonomy.activeMissionId) {
+      if (nav !== 'briefing') handleSelectTab('briefing');
+      return;
+    }
     setRunId(null);
-    if (!demo) setSelectedId(null);
+    if (!demo) {
+      const target = autonomy.index.missions.find(m=>m.id===id);
+      setSelectedId(target?.spec.scope?.nodes.at(-1) ?? target?.version_ids?.at(-1) ?? state?.active_node_id ?? null);
+    }
     if (demo) {
       setDemoNode(null);
-      window.history.pushState(null,'',demoUrl('/example/pulse',id));
+      window.history.pushState(null,'',demoUrl('/example/briefing',id));
     }
-    if (!demo && stateKey) pushOrReplaceUrl({projectName:stateKey,tab:'pulse',goalId:id},'push');
+    if (!demo && stateKey) pushOrReplaceUrl({projectName:stateKey,tab:'briefing',goalId:id},'push');
     void autonomy.selectMission(id);
-    setNav('pulse');
+    setNav('briefing');
   }
   function enterExample(id:string) {
     autonomy.enterDemo(id);
@@ -1074,6 +1082,7 @@ export default function App() {
     window.history.pushState(null,'',demoUrl('/example/pulse',id));
   }
   function home() {
+    setVersionDraft(null);
     if(demo) autonomy.resetOnProjectSwitch();
     setShowLauncher(true);
     setNav('pulse');
@@ -1116,10 +1125,29 @@ export default function App() {
   const currentSection = !autonomy.snapshot && settingsTab==='mission' ? 'project' : settingsTab;
   const workerRunning = !!autonomy.index.worker?.running;
   const inResearch = !!state && !isAutonomyView && !welcome;
+  const snapshotRail = inResearch && readOnly;
+  const narrowRail = tablet && inResearch && !readOnly && (nav==='charts' || nav==='overview');
+  const railCompact = narrowRail || (snapshotRail ? !sidebarOpen : compact);
   const landing = welcome && (showLauncher || !state?.nodes.length);
-  const chatLink = autonomy.snapshot?.agent_chat && !autonomy.preview && !demo ?
-    <AgentChatLink key={autonomy.snapshot.mission.id} chat={autonomy.snapshot.agent_chat} onChange={autonomy.configureChat} onFallback={()=>setAttachOpen(true)}/> : null;
-  const hasDock = !autonomy.preview && !welcome && !!autonomy.snapshot && autonomy.snapshot.mission.state !== 'draft';
+  function createVersion(source?: VersionSource) {
+    if (!canAddVersion) return;
+    const selected = (inResearch ? projectNodes : goalNodes).find(n=>n.id===requestedNodeId);
+    setVersionDraft(source ?? {parent: selected?.id ?? (goalNodes.length===1 ? goalNodes[0].id : undefined)});
+    if (nav !== 'briefing') handleSelectTab('briefing');
+  }
+  const talk = messageTask ? autonomy.snapshot : chats.snapshot;
+  const chatLink = talk?.agent_chat && !autonomy.preview && !demo ?
+    <AgentChatLink key={talk.mission.id} chat={talk.agent_chat} onChange={chats.link} onFallback={()=>setAttachOpen(true)}/> : null;
+  const hasDock = !autonomy.preview && !welcome && !formPage && (chats.enabled || (!!talk && talk.mission.state!=='draft'));
+  const chatOnly=hasDock && (nav==='goal'||nav==='pulse');
+  const panel = hasDock && !chatOnly;
+  const contextNode = ['charts','overview','explore','compare'].includes(nav)?requestedNodeId??undefined:undefined;
+  const agentModel=chats.snapshot?.mission.spec.providers[0]==='agy'?chats.snapshot.mission.spec.models.agy:undefined;
+  function openWorkspace(page:NavView,version?:string){
+    if(version)pickNode(version);
+    if(page==='compare'&&version)setCompareInit({left:version,right:projectNodes.find(n=>n.id===version)?.parent??null});
+    handleSelectTab(page);
+  }
   useEffect(() => {
     if (!hasDock || formPage) return;
     const toggle = (e: KeyboardEvent) => {
@@ -1127,17 +1155,19 @@ export default function App() {
       if (document.querySelector('dialog[open],[role="dialog"]:not(.lt-sheet)')) return;
       e.preventDefault();
       setMessageTask(null);
-      setLeadOpen(value => !value);
+      if (chatOnly) document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Lead"]')?.focus();
+      else setLeadOpen(value => !value);
     };
     window.addEventListener('keydown', toggle);
     return () => window.removeEventListener('keydown', toggle);
-  }, [hasDock,formPage]);
+  }, [hasDock,formPage,chatOnly]);
   useEffect(() => {
-    if (!leadPinned || formPage) setLeadOpen(false);
+    if (!leadPinned || formPage || chatOnly) setLeadOpen(false);
     setMessageTask(null);
     if (nav !== 'tasks' && nav !== 'conversation') setInitialTask(null);
     if (nav !== 'logs') previousPage.current = nav;
     if (nav !== 'compare') setCompareInit(prev=>prev.left||prev.right||prev.blind?{left:null,right:null}:prev);
+    if (nav !== 'briefing') setVersionDraft(null);
     if (nav !== 'dispatch') setOrchestrate(null);
     if (nav !== 'new-mission') setScope(undefined);
     if (nav !== 'evaluations') setMetric('');
@@ -1149,83 +1179,65 @@ export default function App() {
   },[demo,nav,demoNode,runId,metric,compareInit,autonomy.activeMissionId]);
   useEffect(()=>{
     setHighlightedFeedbackId(null);
+    setVersionDraft(null);
     setPendingControl(null);
     setOrchestrate(null);
     setMessageTask(null);
     setAttachOpen(false);
     setInitialTask(null);
-    setLeadOpen(false);
-    setLeadPinned(false);
-    setLeadInput(null);
     setStartError('');
   },[autonomy.activeMissionId,state?.repo_root]);
+  useEffect(()=>{setLeadOpen(false);setLeadInput(null)},[state?.repo_root]);
   useEffect(()=>{document.title=(!landing&&projectTitle?projectTitle+' · ':'')+'LabTree'},[projectTitle,landing]);
+  const monitor = state && !demo && state.config.gpu_probe ? {
+    gpu, aliases:state.config.aliases, loading:gpuLoading, windowMin:prefs.sparklineWindowMin, timezone:prefs.timezone,
+    onRefresh:()=>loadGpu(true), onRsync:handleRsync, rsyncBusy, syncError,
+  } : null;
   if (!demo && (opening || (!legacyChecked && !state))) return <div className="grid h-dvh place-items-center text-ink-3">正在打开项目…</div>;
   return (
     <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
-    <div data-compact={inResearch ? !sidebarOpen : compact} data-research={inResearch} className={cn('relative flex h-dvh min-w-0 flex-col overflow-hidden bg-page', !landing&&'lt-shell', !prefs.animationsEnabled && 'no-motion')}>
+    <div data-compact={railCompact} data-research={snapshotRail} className={cn('relative flex h-dvh min-w-0 flex-col overflow-hidden bg-page', !landing&&'lt-shell', narrowRail&&'pl-14', !prefs.animationsEnabled && 'no-motion')}>
       <WorkspaceHeader
         current={landing?'':projectTitle} path={state?.repo_root} projects={projects} view={nav}
-        welcome={landing} readOnly={readOnly} autonomy={autonomy}
+        welcome={landing} readOnly={readOnly} autonomy={autonomy} legacy={demo ? null : state?.legacy}
         onGoal={switchGoal} filterRef={setFilterHost} onBack={()=>handleSelectTab(previousPage.current)}
-        compact={inResearch ? !sidebarOpen : compact} onCollapse={inResearch ? handleToggleSidebar : ()=>handleChangePrefs({...prefs,compactNavigation:!compact})}
-        researchPanel={inResearch&&<SidebarSeriesSection
-          seriesMode={seriesMode}
-          onSeriesModeChange={handleSeriesModeChange}
-          series={activeSeries}
-          hiddenIds={displayedHidden}
-          onToggleSeries={handleToggleSeries}
-          onSolo={(id) => focusCurves([id])}
-          hoveredId={hoveredId}
-          onHoverSeries={setHoveredId}
-          colorMap={colorMap}
-          customColors={customColors}
-          onChangeSeriesColor={handleChangeSeriesColor}
-          aliases={state.config.aliases}
-        />}
+        compact={railCompact} narrowRail={narrowRail} onCollapse={snapshotRail ? handleToggleSidebar : ()=>handleChangePrefs({...prefs,compactNavigation:!compact})}
         version={inResearch&&<NodePicker nodes={state.nodes} selectedNodeId={selectedId}
-          onSelectNode={handleSelectNode} onOpenNewNode={readOnly?undefined:handleOpenNewNode}/>}
+          onSelectNode={handleSelectNode} onOpenNewNode={readOnly || autonomy.snapshot ? undefined : handleOpenNewNode}/>}
         nodeActions={inResearch&&node&&<>
-          {!readOnly&&<button className="lt-menu-item" onClick={()=>createExploration({nodes:[node.id],ideas:[]})}><Plus size={15}/>以此新建目标</button>}
+          {canAddVersion&&<button className="lt-menu-item" onClick={()=>createVersion({parent:node.id})}><Copy size={15}/>基于此版本新建</button>}
+          {!readOnly&&<button className="lt-menu-item" onClick={()=>createExploration({nodes:[node.id],ideas:[]})}><Plus size={15}/>以此为起点新建目标</button>}
           <button className="lt-menu-item" onClick={()=>handleBrief('work',true)}>
             {copiedKey==='brief'?<Check size={15}/>:<Copy size={15}/>}{copiedKey==='brief'?'已复制':'复制交接'}
           </button>
           <button className="lt-menu-item" onClick={()=>handleBrief('work')}><Eye size={15}/>预览交接</button>
           {!readOnly&&<button className="lt-menu-item" onClick={()=>setStatusModalOpen(true)}><SlidersHorizontal size={15}/>更新信号与状态</button>}
         </>}
-        onExplore={()=>createExploration()} onOrchestrate={openDispatch}
-        onAttach={!autonomy.preview&&!welcome&&autonomy.snapshot?()=>setAttachOpen(true):undefined}
-        leadOpen={leadOpen} onLead={hasDock && !formPage ? ()=>{setMessageTask(null);setLeadOpen(v=>!v)} : undefined}
+        onExplore={()=>createExploration()}
+        onAttach={!autonomy.preview&&!welcome&&talk?()=>setAttachOpen(true):undefined}
+        leadOpen={leadOpen} onLead={panel ? ()=>{setMessageTask(null);setLeadOpen(v=>!v)} : undefined}
         onNew={handleOpenNewProject} onOpen={()=>setOpenProject(true)} onConnect={()=>setConnectOpen(true)}
         onProject={handleSwitchProject} onHome={home} onTab={handleSelectTab}
-        onSearch={()=>setPaletteOpen(true)} onSettings={()=>openSettings()}
+        onSearch={()=>setPaletteOpen(true)} onSettings={()=>openSettings(atProject && !demo ? 'project':'mission')}
         hasResearch={!!state}
-        tools={state&&!demo&&state.config.gpu_probe?
-              <GpuPopover
-                gpu={gpu}
-                aliases={state.config.aliases}
-                loading={gpuLoading}
-                windowMin={prefs.sparklineWindowMin}
-                timezone={prefs.timezone}
-                onRefresh={() => loadGpu(true)}
-                onRsync={handleRsync}
-                rsyncBusy={rsyncBusy}
-                rsyncMsg={rsyncMsg}
-              />
-          :undefined}
+        tools={monitor && nav!=='compute' && <GpuPopover {...monitor} onViewCompute={autonomy.snapshot ? ()=>handleSelectTab('compute') : undefined}/>}
       />
-      {!demo && !welcome && state?.legacy && <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2 text-copy-13">
-        <span className="font-medium">{state.legacy.mode==='readonly'?'只读快照':'独立副本'}</span>
+      {!demo && !welcome && state?.legacy?.mode==='readonly' && <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2 text-copy-13">
+        <span className="font-medium">只读快照</span>
         <span className="min-w-0 flex-1 truncate text-ink-2" title={state.legacy.source}>{state.legacy.source}</span>
         <code title={state.legacy.revision}>{state.legacy.revision.slice(0,8)}</code>
-        {state.legacy.mode==='readonly'&&<Button variant="outline" size="sm" onClick={()=>{
+        <Button variant="outline" size="sm" onClick={()=>{
           void handleSwitchProject(state.repo_root,'import').catch(error=>setStartError(String(error)));
-        }}>独立导入</Button>}
+        }}>独立导入</Button>
+      </div>}
+      {!demo && state?.source_warning && <div role="status" className="border-b border-line px-4 py-2 text-copy-13 text-orange">
+        {state.source_warning}
       </div>}
       {startError&&<button className="bg-red-tint px-4 py-2 text-red" onClick={()=>setStartError('')}>{startError} ×</button>}
       <div className="relative flex min-h-0 flex-1">
-        <div className={cn('flex min-w-0 flex-1 flex-col', (nav==='overview'||nav==='notes')&&'@container/overview')}>
-        <main id="workspace" tabIndex={-1} key={nav} className={cn('flex-1 min-h-0 outline-none', (nav === 'explore' || nav === 'pulse' || nav === 'logs')&&!welcome ? 'overflow-hidden' : 'overflow-y-auto')}>
+        <div className={cn('min-w-0 flex-1 flex-col',chatOnly?'hidden':'flex',
+          (nav==='overview'||nav==='notes')&&'@container/overview')}>
+        <main id="workspace" tabIndex={-1} key={nav} className={cn('flex-1 min-h-0 outline-none', (nav === 'explore' || nav === 'briefing' || nav === 'logs')&&!welcome ? 'overflow-hidden' : 'overflow-y-auto')}>
           {welcome&&<Welcome projects={projects} onSelect={handleSwitchProject} onNew={handleOpenNewProject} onOpen={()=>setOpenProject(true)} onExample={enterExample}
             canManage={!!state} project={showLauncher?undefined:state?.nodes.length?projectTitle:undefined}
             onConnect={()=>setConnectOpen(true)} onResearch={state?.nodes.length?()=>handleSelectTab('overview'):undefined}/>}
@@ -1235,16 +1247,16 @@ export default function App() {
                 <SectionTabs label="设置分类" className="mb-5 pt-2"
                   options={(Object.keys(sections) as SettingsTab[])
                     .filter(tab=>tab==='mission' ? autonomy.snapshot : !demo && state)
-                    .map(value=>({value,label:sections[value]}))}
+                    .map(value=>({value,label:atProject && value==='mission'?'对话模型':sections[value]}))}
                   value={currentSection} onChange={setSettingsTab}/>
               )}
               {nav !== 'settings' && <div className="h-6" />}
               {(nav === 'new-mission' || (nav === 'settings' && currentSection === 'mission' && autonomy.snapshot)) && (
                 <MissionForm client={autonomy.client} onNew={()=>createExploration()} key={autonomy.activeMissionId ?? 'new'} mission={nav === 'settings' ? autonomy.snapshot?.mission : undefined}
-                  scope={scope} index={autonomy.index} ideas={autonomy.snapshot?.ideas}
+                  scope={scope} index={autonomy.index} onboarding={onboarding} ideas={autonomy.snapshot?.ideas}
                   availableProviders={autonomy.index.providers} isDemo={demo} onUpdate={autonomy.executeAction}
                   onCreate={async (payload,background,discussion) => { await autonomy.createMission(payload,background,discussion); }}
-                  onClose={() => handleSelectTab('pulse')}/>
+                  onClose={created => handleSelectTab(created ? 'goal' : returnTab.current)}/>
               )}
               {nav === 'settings' && currentSection !== 'mission' && !demo && state &&
                 <ProjectSettings key={state.repo_root} tab={currentSection} prefs={prefs} onChangePrefs={handleChangePrefs}
@@ -1253,7 +1265,7 @@ export default function App() {
               {nav === 'dispatch' && (autonomy.snapshot ?
                 <OrchestratePanel client={autonomy.client} key={autonomy.activeMissionId} index={autonomy.index} snapshot={autonomy.snapshot}
                   preset={orchestrate} onClose={()=>handleSelectTab(returnTab.current)} isDemo={demo}
-                  onSettings={openSettings} onExecuteAction={autonomy.executeAction}/>
+                  onSettings={openSettings} receiver={chats.receiver?.title} onExecuteAction={chats.dispatch}/>
                 : <Button onClick={()=>createExploration()}>新建目标</Button>)}
             </div>
           )}
@@ -1263,18 +1275,18 @@ export default function App() {
               onJumpToNode={handleJumpToAutonomyNode} onBack={()=>handleSelectTab('pulse')}/>
           )}
           {nav === 'conversation' && !welcome && (autonomy.snapshot ?
-            <ConversationView key={autonomy.snapshot.mission.id} chatLink={chatLink} snapshot={autonomy.snapshot} initialTask={initialTask}
+            <ConversationView key={autonomy.snapshot.mission.id} chatLink={talk===autonomy.snapshot?chatLink:null} snapshot={autonomy.snapshot} initialTask={initialTask}
               timezone={prefs.timezone} onNode={handleJumpToAutonomyNode}
               onTask={id=>{setInitialTask(id);handleSelectTab('tasks')}}/>
-            : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择探索</Button></div>)}
+            : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回总览选择目标</Button></div>)}
           {nav === 'tasks' && !welcome && (autonomy.snapshot ? (
-            <TaskView key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot}
+            <TaskView key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot} manager={chats.enabled?chats:undefined}
               isDemo={demo} leases={autonomy.index.leases} workerRunning={workerRunning}
               initialTask={initialTask} onConversation={openConversation} onOpenLogs={()=>handleSelectTab('logs')}
               onJumpToNode={handleJumpToAutonomyNode} onInspectContext={autonomy.inspectTaskContext}
               onRequestControl={handleRequestControl} onOrchestrate={openDispatch}
               onMessage={task=>{setLeadOpen(false);setMessageTask(task)}}/>
-          ) : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择探索</Button></div>)}
+          ) : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回总览选择目标</Button></div>)}
           {goalPages.includes(nav) && !welcome && (autonomy.snapshot ?
             <Suspense fallback={<p className="p-5 text-ink-2">正在加载…</p>}>
               {nav==='runs'&&<RunsView key={autonomy.snapshot.mission.id}
@@ -1295,17 +1307,27 @@ export default function App() {
                 initialRun={runId} onSelectRun={id=>handleSelectTab('artifacts',id)}
                 onTask={showTask} onRun={id=>handleSelectTab('runs',id)} onNode={handleJumpToAutonomyNode} onCompare={handleJumpToCompare}
                 onReference={id=>reference([id],'')}/>}
-              {nav==='compute'&&<ComputeView key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot}
+              {nav==='compute'&&<ComputeView monitor={monitor && <GpuPopover {...monitor} inline/>} key={autonomy.snapshot.mission.id} snapshot={autonomy.snapshot}
                 index={autonomy.index} isDemo={demo} preview={autonomy.preview} onControl={handleRequestControl} onTask={showTask}
                 onDispatch={()=>openDispatch({kind:'run'})} onStart={()=>autonomy.startMission(autonomy.snapshot!.mission.id)}/>}
             </Suspense>
-            : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回简报选择目标</Button></div>)}
-          {nav === 'pulse' && !welcome && (
+            : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回总览选择目标</Button></div>)}
+          {(nav==='versions'||(nav==='pulse'&&!chatOnly)) && !welcome && (
+            <ProjectOverview key={demo ? projectTitle : stateKey} index={autonomy.index} versions={summaryNodes}
+              onCreateVersion={state && !demo && !autonomy.preview && !readOnly ? async cmd=>{
+                const created=await createNode({id:cmd.node,title:cmd.title,parent:cmd.parent,bet:cmd.bet});
+                await Promise.all([loadState(),loadProjects(),autonomy.refreshLive()]);
+                return created;
+              } : undefined}
+              onGoal={switchGoal} onNew={!autonomy.preview && !readOnly ? ()=>createExploration() : undefined}
+              onTree={handleJumpToAutonomyNode} onCompare={handleJumpToCompare}
+              onRecords={state && !demo ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}/>
+          )}
+          {(nav==='briefing'||(nav==='goal'&&!chatOnly)) && !welcome && (
             <PulseView
               key={autonomy.activeMissionId}
-              missions={autonomy.index.missions}
               activeMissionId={autonomy.activeMissionId}
-              onSelectMission={switchGoal}
+              onOverview={()=>handleSelectTab('versions')}
               project={autonomy.index.project}
               workerRunning={workerRunning}
               onStart={start}
@@ -1317,6 +1339,10 @@ export default function App() {
               snapshot={autonomy.snapshot}
               insights={autonomy.insights}
               nodes={goalNodes}
+              versionDraft={versionDraft} versionChoices={projectNodes}
+              onCreateVersion={canAddVersion ? ()=>createVersion() : undefined}
+              onCloseVersion={()=>setVersionDraft(null)}
+              onViewExperiments={imported ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}
               onSettings={openSettings}
               client={autonomy.client}
               isDemo={autonomy.mode === 'demo'}
@@ -1334,7 +1360,9 @@ export default function App() {
             <p className="p-5 text-ink-2" role="status">{autonomy.connectionError||'正在读取目标…'}</p>}
           {nav === 'explore' && !welcome && (!autonomy.activeMissionId||autonomy.snapshot) && (
             <CausalTreeView key={autonomy.activeMissionId}
-              nodes={workspaceNodes}
+              ideas={viewingIdeas} showIdeas={value=>showIdeas(value?autonomy.activeMissionId:null)}
+              nodes={projectNodes} imported={imported} onCreateVersion={createVersion}
+              onResearch={state && !demo ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}
               snapshot={autonomy.snapshot}
               client={autonomy.client}
               isDemo={autonomy.mode === 'demo'}
@@ -1357,12 +1385,12 @@ export default function App() {
               onPair={setCompareInit}
               onChooseNode={pickNode}
               onOpenTree={()=>handleSelectTab('explore')}
-              nodes={goalNodes}
+              nodes={projectNodes}
               snapshot={autonomy.snapshot}
               client={autonomy.client}
               isDemo={autonomy.mode === 'demo'}
-              initialLeftId={compareInit.left ?? activeNodeId}
-              initialRightId={compareInit.right}
+              initialLeftId={leftVersion}
+              initialRightId={rightVersion}
               initialBlind={compareInit.blind}
               onExecuteAction={autonomy.executeAction}
               onHighlightFeedbackInTree={handleHighlightFeedbackInTree}
@@ -1379,17 +1407,21 @@ export default function App() {
                 {error || '若你启动的是独立自主探索服务（./examples/preview autonomy serve），请使用顶栏「简报 / 图谱与想法 / 对照台」；如需科研视图共存，请运行 ./examples/preview ui --port 8876 --no-open。'}
               </p>
               <Button size="sm" onClick={() => handleSelectTab('pulse')}>
-                返回自主探索简报
+                返回项目总览
               </Button>
             </div>
           )}
 
-          {!isAutonomyView && state && node && (
-            <div key={JSON.stringify([state.repo_root, node.id])} hidden={nav !== 'overview'} className="h-full overflow-y-auto bg-white">
+          {nav==='overview' && !welcome && state && node && (
+            <div key={JSON.stringify([state.repo_root, node.id])} className="h-full overflow-y-auto bg-white">
               <SwanOverview
                 node={node}
                 tableMetrics={tableMetrics}
+                onOpenCharts={()=>handleSelectTab('charts')}
+                onRefresh={async()=>{await Promise.all([loadState(true),loadCurves(node.id)])}}
+                imported={imported}
                 curves={lastCurvesNodeRef.current === node.id ? curves : null}
+                loading={curvesLoading || lastCurvesNodeRef.current !== node.id}
                 activeSeries={activeSeries}
                 onFocusCurves={focusCurves}
                 gpu={gpu}
@@ -1450,15 +1482,24 @@ export default function App() {
             </div>
           ) : nav === 'charts' ? (
             <SwanCharts
-              projectName={stateKey}
+              view={chartView}
+              activity={activity}
+              onViewChange={changeChartView}
               metrics={chartMetrics}
               series={activeSeries}
-              hiddenIds={displayedHidden}
+              seriesMode={seriesMode}
+              onSeriesModeChange={handleSeriesModeChange}
+              hiddenIds={hiddenIds}
+              onToggleSeries={handleToggleSeries}
+              onSolo={(id) => focusCurves([id])}
               hoveredId={hoveredId}
+              onHoverSeries={setHoveredId}
               colorMap={colorMap}
+              customColors={customColors}
+              onChangeSeriesColor={handleChangeSeriesColor}
               aliases={state.config.aliases}
               loading={curvesLoading}
-              onRestore={focusedIds ? () => setFocusedIds(null) : undefined}
+              onRestore={selection.solo ? () => chooseSeries(selection.visible) : undefined}
               defaultSmoothing={prefs.defaultSmoothing}
               chartColumns={prefs.chartColumns}
               expandedChartKey={expandedChartKey}
@@ -1506,23 +1547,39 @@ export default function App() {
             </div>
           ))}
         </main>
-
+        {panel && !leadOpen && !messageTask && (talk ?
+          <LeadStatusBar snapshot={talk} label={chats.current?.title} onOpen={()=>setLeadOpen(true)}/> :
+          <Button variant="ghost" onClick={()=>handleSelectTab('pulse')}>{chats.error||'打开对话'}</Button>)}
         </div>
-        {hasDock && autonomy.snapshot && (
-          <ExecutionBar chatLink={chatLink}
-            key={autonomy.snapshot.mission.id}
-            nodes={workspaceNodes}
+        {hasDock && !talk && (chatOnly||leadOpen) &&
+          <section className="flex min-w-0 flex-1 flex-col" aria-label="对话">
+            {chats.current && !chats.error ? <p className="m-auto text-sm text-ink-2" role="status">读取对话…</p> :
+              <>{chats.error&&<p className="p-3 text-sm text-red" role="alert">{chats.error}</p>}
+                <ThreadLibrary key={chats.mode} manager={chats} focus={contextNode} goal={!atProject?autonomy.activeMissionId??undefined:undefined}/></>}
+          </section>}
+        {hasDock && talk && (
+          <ExecutionBar chatLink={chatLink} manager={chats.enabled&&!messageTask?chats:undefined}
+            workspaceGoal={!atProject?autonomy.activeMissionId??undefined:undefined}
+            key={talk.mission.id}
+            nodes={summaryNodes}
             onStart={start}
             workerRunning={workerRunning}
-            onExecuteAction={autonomy.executeAction}
-            onOrchestrate={openDispatch} onConversation={()=>openConversation()} onSettings={()=>openSettings()}
-            snapshot={autonomy.snapshot}
+            onExecuteAction={chats.send}
+            onOrchestrate={openDispatch} onSettings={()=>openSettings()}
+            snapshot={talk}
             leadOpen={leadOpen} setLeadOpen={setLeadOpen}
             incoming={leadInput} onReceived={()=>setLeadInput(null)}
             message={messageTask} setMessage={setMessageTask}
-            pinned={leadPinned} setPinned={setLeadPinned}
+            embedded={chatOnly} wide={wide} pinned={leadPinned} setPinned={setLeadPinned}
+            project={talk.thread?!talk.thread.goals.length:atProject} projectName={projectTitle} personal={!!autonomy.index.native_agent}
+            hasRecords={!!state&&!demo} onPage={openWorkspace} onTask={showTask} focus={contextNode}
+            onNewGoal={()=>createExploration()} modelName={agentModel ? agyNames[agentModel] : undefined}
             isDemo={autonomy.mode === 'demo'}
-            onRequestControl={handleRequestControl}
+            onRequestControl={(action,scope)=>{
+              if(!chats.enabled||messageTask)return handleRequestControl(action,scope);
+              setControlError(null);setControlReceipt(null);
+              setPendingControl({action,scope,chat:talk.mission.id,preview:previewControlBlastRadius(action,talk,scope)});
+            }}
             onSendMessage={async (targets, text) => {
               await autonomy.executeAction({ op: 'message', targets, text });
             }}
@@ -1530,7 +1587,7 @@ export default function App() {
         )}
       </div>
 
-      {attachOpen&&autonomy.snapshot&&<AgentLink key={autonomy.snapshot.mission.id} onChat={autonomy.configureChat} snapshot={autonomy.snapshot} demo={demo}
+      {attachOpen&&talk&&<AgentLink key={talk.mission.id} onChat={chats.link} snapshot={talk} demo={demo}
         path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>setAttachOpen(false)}/>}
       {connectOpen&&<ConnectDialog onClose={()=>{setConnectOpen(false);setScope(undefined)}} path={state?.repo_root||''} onboarding={onboarding}
         onConnect={async token=>{
@@ -1555,7 +1612,7 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         readOnly={readOnly} research={!!state&&!demo}
-        nodes={workspaceNodes}
+        nodes={projectNodes}
         snapshot={autonomy.snapshot}
         onSelect={handlePaletteSelect}
         onClose={() => setPaletteOpen(false)}

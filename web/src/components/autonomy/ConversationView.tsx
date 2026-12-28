@@ -48,7 +48,6 @@ export function ConversationView({ snapshot, initialTask, onTask, onNode, timezo
     let title = '';
     switch (e.kind) {
       case 'lead': case 'message': case 'feedback': case 'reply': case 'decision': title = b.text; break;
-      case 'discussion': case 'start': title = b.goal; break;
       case 'round': title = '开始新一轮 · Agent 任务上限 ' + (b.limits.turns ?? '不限') + ' · 实验运行上限 ' + (b.limits.runs ?? '不限'); break;
       case 'change': title = [b.mode ? '切换到' + modes[b.mode] : '调整探索设置', b.reason].filter(Boolean).join(' · '); break;
       case 'protocol': if (!b.request) title = '登记评测条件 · ' + b.name; break;
@@ -83,7 +82,7 @@ export function ConversationView({ snapshot, initialTask, onTask, onNode, timezo
         {chatLink}
       </div>
     </div>
-    {!visible.length && <p className="py-12 text-center text-sm text-ink-2">没有匹配的记录</p>}
+    {!visible.length && <p className="py-12 text-center text-sm text-ink-2">{entries.length ? '没有匹配的记录' : '当前目标还没有会话记录。'}</p>}
     {visible.map(({id,task,at,role,title}) => {
       const turn = activity.get(id);
       const Icon = task?.kind==='run' ? Box : task ? Bot : role.startsWith('你') ? User : ['Codex','Claude Code','agy'].includes(role) ? Bot : MessageSquare;

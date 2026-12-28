@@ -1,4 +1,4 @@
-"""Keep CLI session indexes in the operator's LabTree home, outside task workspaces."""
+"""Select CLI profiles from operator settings, never from task workspaces."""
 
 from __future__ import annotations
 
@@ -44,9 +44,29 @@ def _codex_config(source, destination):
         atomic(destination, "\n".join(lines) + "\n")
 
 
-def environment(provider):
+def local_agy():
+    return (home() / "runtimes" / "agy.local").is_file()
+
+
+def set_local_agy(enabled):
+    marker = home() / "runtimes" / "agy.local"
+    if enabled:
+        atomic(marker, "local\n")
+    else:
+        marker.unlink(missing_ok=True)
+
+
+def environment(provider, *, agy_local=None):
     env = os.environ.copy()
-    for key in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CLAUDE_CODE_SESSION_ID"):
+    for key in (
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+        "CODEX_TOOL_CALL_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "LABTREE_TASK",
+        "LABTREE_GOAL",
+        "LABTREE_REPO",
+    ):
         env.pop(key, None)
     root = directory(provider)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -62,5 +82,8 @@ def environment(provider):
         _link_login(source / ".credentials.json", root / ".credentials.json")
         env["CLAUDE_CONFIG_DIR"] = str(root)
     elif provider == "agy":
-        env.update(HOME=str(root), AGY_CLI_DISABLE_AUTO_UPDATE="true")
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+        use_local = local_agy() if agy_local is None else agy_local
+        if not use_local:
+            env["HOME"] = str(root)
     return env

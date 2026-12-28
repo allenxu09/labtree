@@ -53,7 +53,8 @@ function saveLastVisited(missionKey: string, sec: number): void {
   }
 }
 
-export function useAutonomy(initialDemo: string | null = null) {
+export function useAutonomy(initialDemo: string | null = null, ready = true) {
+  const [fileEvent, setFileEvent] = useState<{kind:'state'|'curves'} | null>(null);
   // Token is ONLY kept in React memory — never in URL, localStorage, sessionStorage, or build env.
   const [token, setToken] = useState<string>('');
   const [mode, setMode] = useState<'live' | 'demo'>(initialDemo?'demo':'live');
@@ -135,20 +136,20 @@ export function useAutonomy(initialDemo: string | null = null) {
         const targetMid =
           overrideMid !== undefined
             ? overrideMid
-            : currentMid.current && idx.missions.some((m) => m.id === currentMid.current)
+            : currentMid.current && (idx.project_chat?.id===currentMid.current || idx.missions.some(m=>m.id===currentMid.current))
               ? currentMid.current
-              : idx.missions[0]?.id ?? null;
+              : idx.project_chat?.id ?? idx.missions[0]?.id ?? null;
         currentMid.current = targetMid;
         try {
           if (targetMid) sessionStorage.setItem(MISSION_KEY, targetMid);
         } catch { /* Storage disabled */ }
-        setActiveMissionId(targetMid);
         if (targetMid) {
           const [snap, ins] = await Promise.all([
             c.getMission(targetMid),
             c.getInsights(targetMid).catch(() => null),
           ]);
           if (ticket !== request.current) return;
+          setActiveMissionId(targetMid);
           setLiveSnapshot(snap);
           setLiveInsights(ins);
           const maxSeq = snap.events.reduce((acc, e) => Math.max(acc, e.seq), 0);
@@ -157,6 +158,7 @@ export function useAutonomy(initialDemo: string | null = null) {
             setSseSeq(maxSeq);
           }
         } else {
+          setActiveMissionId(null);
           setLiveSnapshot(null);
           setLiveInsights(null);
         }
@@ -196,9 +198,12 @@ export function useAutonomy(initialDemo: string | null = null) {
       setMode('live');
       setLiveIndex(idx);
       setConnectionError(null);
-      let last = new URLSearchParams(location.search).get('goal');
-      try { if (restoring && !last) last = sessionStorage.getItem(MISSION_KEY); } catch { /* Storage disabled */ }
-      currentMid.current = idx.missions.find(m => m.id === last)?.id ?? idx.missions[0]?.id ?? null;
+      const entry = location.pathname==='/' || location.pathname.endsWith('/pulse') || location.pathname.endsWith('/versions');
+      let last = entry ? null : new URLSearchParams(location.search).get('goal');
+      try { if (!entry && restoring && !last) last = sessionStorage.getItem(MISSION_KEY); } catch { /* Storage disabled */ }
+      const projectId = idx.project_chat?.id ?? (idx.providers.length && !idx.preview_plan ? (await testClient.projectChat()).id : null);
+      if (version !== generation.current) return;
+      currentMid.current = idx.missions.find(m => m.id === last)?.id ?? projectId ?? idx.missions[0]?.id ?? null;
       await refreshLive(testClient, currentMid.current);
     }, [refreshLive],
   );
@@ -260,7 +265,7 @@ export function useAutonomy(initialDemo: string | null = null) {
 
   // Subscribe to authenticated SSE stream in live mode
   useEffect(() => {
-    if (mode !== 'live' || !client || client.preview) {
+    if (!ready || mode !== 'live' || !client || client.preview) {
       setSseStatus('idle');
       return;
     }
@@ -268,6 +273,7 @@ export function useAutonomy(initialDemo: string | null = null) {
     const version = generation.current;
     client.subscribeEvents({
       initialAfter: sseCursorRef.current,
+      onFiles: kind => { if (!controller.signal.aborted) setFileEvent({kind}); },
       signal: controller.signal,
       onStatus: (st, detail) => {
         if (version !== generation.current || controller.signal.aborted) return;
@@ -293,7 +299,7 @@ export function useAutonomy(initialDemo: string | null = null) {
       controller.abort();
       if (refreshTimerRef.current) window.clearTimeout(refreshTimerRef.current);
     };
-  }, [mode, client, refreshLive]);
+  }, [mode, client, refreshLive, ready]);
 
   const selectMission = useCallback(
     async (mid: string) => {
@@ -423,6 +429,7 @@ export function useAutonomy(initialDemo: string | null = null) {
     localConnect: token.startsWith('Local '),
     sseStatus,
     sseSeq,
+    fileEvent,
     connectionError,
     index,
     snapshot,
@@ -434,7 +441,7 @@ export function useAutonomy(initialDemo: string | null = null) {
     restoreTab,
     resetOnProjectSwitch,
     enterDemo,
-    refreshLive: () => void refreshLive().catch(() => {}),
+    refreshLive: () => refreshLive().catch(() => {}),
     startMission,
     selectMission,
     createMission,

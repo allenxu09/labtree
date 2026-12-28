@@ -89,9 +89,92 @@ def snapshot(root, tmp, *, created=False):
     return commit
 
 
+def edit_basis(store, db, task):
+    """Compare the same branch tip at checkout and publication, including a local dirty base."""
+    from .batches import source_tag
+
+    req = json.loads(task["request"])
+    current = branch_source(db, task["node"], req["idea"])
+    return current["final_revision"] if current else source_tag(store)
+
+
+def combine(store, db, mid, cmd):
+    """Combine two explicitly chosen managed edits into a detached snapshot. Never touch HEAD."""
+    if not git_root(store.root):
+        raise ValueError("自动合并需要 Git 快照。普通目录可以记录方案来源。")
+    parents = []
+    nodes = []
+    for ident in cmd.combine:
+        job = find(db, "tasks", ident)
+        req = json.loads(job["request"])
+        if (
+            job["mission"] != mid
+            or not job["node"]
+            or job["state"] != "done"
+            or not req["edit"]
+            or not job["final_revision"]
+            or job["final_revision"].startswith("files-")
+        ):
+            raise ValueError("请选择当前目标内两个已完成的编辑快照。")
+        current = branch_source(db, job["node"])
+        if (
+            not current
+            or current["id"] != ident
+            or db.execute(
+                "SELECT 1 FROM tasks WHERE node=? AND state IN ('starting','running','stopping','killing','unknown') "
+                "AND json_extract(request,'$.edit')",
+                (job["node"],),
+            ).fetchone()
+        ):
+            raise ValueError("来源版本已经变化或仍在编辑，请复核最新快照。")
+        parents.append(job["final_revision"])
+        nodes.append(job["node"])
+    if (
+        cmd.revision
+        or len(set(nodes)) != 2
+        or len(nodes) != 2
+        or nodes[0] != cmd.parent
+        or set(cmd.contributions) != {nodes[1]}
+    ):
+        raise ValueError("合并需要按主版本和贡献版本顺序指定两个不同的编辑任务。")
+    try:
+        tree = git(store.root, "merge-tree", "--write-tree", *parents)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            raise ValueError("两个快照存在合并冲突，已保留双方版本，请先处理冲突。") from exc
+        raise ValueError("无法合并这两个快照，请检查共同来源和本机 Git。") from exc
+    env = dict(
+        os.environ,
+        GIT_AUTHOR_NAME="LabTree",
+        GIT_COMMITTER_NAME="LabTree",
+        GIT_AUTHOR_EMAIL="local@labtree.invalid",
+        GIT_COMMITTER_EMAIL="local@labtree.invalid",
+    )
+    commit = git(
+        store.root,
+        "commit-tree",
+        tree,
+        "-p",
+        parents[0],
+        "-p",
+        parents[1],
+        "-m",
+        "LabTree isolated combination",
+        env=env,
+    )
+    git(store.root, "update-ref", "refs/labtree/snapshots/" + commit, commit)
+    return commit
+
+
 def predecessor(db, task):
     req = json.loads(task["request"])
-    if task["kind"] != "run" and req["edit"] and (task["origin"] or "").startswith("agent-"):
+    if (
+        task["kind"] != "run"
+        and req["edit"]
+        and db.execute(
+            "SELECT 1 FROM journal WHERE kind='handoff' AND json_extract(body,'$.task')=?", (task["id"],)
+        ).fetchone()
+    ):
         return find(db, "tasks", task["origin"])
     if req["resume"]:
         return find(db, "tasks", req["resume"])
@@ -116,6 +199,8 @@ def branch_source(db, name, idea=None):
         if not parent:
             return None
         fork = json.loads(parent[0])
+        if fork.get("combined_revision"):
+            return {"id": fork["node"], "final_revision": fork["combined_revision"], "node": fork["node"]}
         if fork["revision"]:
             return find(db, "tasks", fork["revision"])
         name = fork["parent"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import tempfile
@@ -12,7 +13,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel
 
-from labtree.autonomy.storage import home, operator
+from labtree.autonomy.storage import atomic, home, operator
 from labtree.models import MetricRow, ProjectConfig, ResearchNode, TreeEvent
 from labtree.store import LabTreeStore, now_bj_iso
 
@@ -94,6 +95,90 @@ def _safe_event(line: str) -> str:
             for row in payload["metrics"]
         ]
     return event.model_dump_json() + "\n"
+
+
+def follow_source(store, source_root: Path, source_count: int | None = None):
+    """Operator opt-in only. The import itself cannot activate a live filesystem link."""
+    ensure_writable(store)
+    info = metadata(store)
+    if not info or info.mode != "import" or source_root.resolve() != Path(info.source):
+        raise ValueError("请选择这个副本的原项目目录。")
+    source = LabTreeStore(source_root)
+    check_paths(source)
+    raw = source.tree_path.read_bytes()
+    if source_count is None:
+        baseline = hashlib.sha256(source.config_path.read_bytes() + b"\0" + raw).hexdigest()
+        if baseline != info.revision:
+            raise ValueError("源项目已更新，请先核对导入时的记录行数。")
+        source_count = len(raw.splitlines())
+    lines = raw.splitlines(keepends=True)
+    if not 0 <= source_count <= len(lines):
+        raise ValueError("源项目起点无效。")
+    prefix = b"".join(lines[:source_count])
+    binding = {
+        "source": str(source.root), "offset": len(prefix), "digest": hashlib.sha256(prefix).hexdigest(),
+        "local": len(store.tree_path.read_text().splitlines()),
+    }
+    path = operator(store) / "follow.json"
+    if path.exists():
+        raise ValueError("已在跟踪原项目。")
+    atomic(path, json.dumps(binding))
+
+
+def followed_source(store):
+    path = operator(store) / "follow.json"
+    if not path.is_file() or path.is_symlink():
+        return None
+    return json.loads(path.read_text())
+
+
+def observed_events(store, local):
+    """Read through an append-only source. Local changes always win over imported changes."""
+    binding = followed_source(store)
+    if not binding:
+        return local
+    source = LabTreeStore(Path(binding["source"]))
+    try:
+        check_paths(source)
+        if source.root.resolve() != source.root or source.tree_path.stat().st_nlink != 1:
+            raise ValueError("源项目路径已变化")
+        raw = source.tree_path.read_bytes()
+        offset = binding["offset"]
+        if hashlib.sha256(raw[:offset]).hexdigest() != binding["digest"]:
+            raise ValueError("源项目历史已改写，待核对")
+        updates = []
+        existing = {ev.node_id for ev in local if ev.op == "add_node"}
+        for line in raw[offset:].splitlines():
+            if not line.strip():
+                continue
+            event = TreeEvent.model_validate_json(_safe_event(line.decode()))
+            if event.op == "add_node":
+                if event.node_id in existing:
+                    raise ValueError("有同名版本，待核对")
+                existing.add(event.node_id)
+            updates.append(event)
+        # Keep the original version records inert. Only expose approved project-local metric files.
+        paths = {}
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if "metrics_source" in ev["payload"]:
+                paths[ev["node_id"]] = ev["payload"]["metrics_source"]
+        baseline = local[:binding["local"]]
+        paths_seen = {ev.node_id for ev in baseline if ev.payload.get("metrics_source")}
+        for ev in [*baseline, *updates]:
+            rel = paths.get(ev.node_id)
+            if ev.op != "add_node" or ev.node_id in paths_seen or not rel:
+                continue
+            path = (source.root / rel).resolve()
+            if path.is_relative_to(source.root) and path != source.root and path.relative_to(source.root).parts[0].startswith("runs"):
+                ev.payload["metrics_source"] = str(path)
+        store.follow_error = None
+        return [*baseline, *updates, *local[binding["local"]:]]
+    except (ValueError, TypeError, KeyError, OSError):
+        store.follow_error = "原项目不可用或记录冲突，当前显示副本。"
+        return local
 
 
 def _snapshot(source: LabTreeStore, mode: Mode) -> LabTreeStore:

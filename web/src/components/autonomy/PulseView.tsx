@@ -1,4 +1,5 @@
-import { VersionForm } from './VersionForm';
+import { VersionLinks } from './VersionLinks';
+import { VersionForm, type VersionSource } from './VersionForm';
 import { SectionTabs, SelectField } from '../ui/controls';
 import { NextRound } from './NextRound';
 import { scoreCoverage, runLabel, metricValue, firstMetric, taskResult } from '../../autonomy/activity';
@@ -7,13 +8,12 @@ import {
   ArrowUpRight,
   BookOpen,
   ChartNoAxesColumn,
-  Check,
-  ChevronDown,
   ChevronRight,
   GitBranch,
   GitCompare,
   Layers,
   ListChecks,
+  Link2,
   Play,
   Plus,
   RotateCcw,
@@ -34,6 +34,7 @@ import {
   LIVE_TASK_STATES,
   MISSION_STATE_META,
   TASK_STATE_META,
+  versionCaption,
   type NodeSummary,
   type ReplySummary,
 } from '../../autonomy/lineage';
@@ -49,7 +50,6 @@ import type {
   MemoryBody,
   MemoryKind,
   MissionInsightsResponse,
-  MissionRow,
   MissionSnapshot,
 } from '../../autonomy/types';
 import { cn } from '../../lib/utils';
@@ -85,13 +85,17 @@ interface PulseViewProps {
   onResume?: () => void;
   onOpenLogs?: () => void;
 
-  missions: MissionRow[];
   activeMissionId: string | null;
-  onSelectMission: (mid: string) => void;
   onOpenNewMission: () => void;
   snapshot: MissionSnapshot | null;
   insights: MissionInsightsResponse | null;
   nodes: AutonomyNode[];
+  onOverview: () => void;
+  versionDraft: VersionSource | null;
+  versionChoices: AutonomyNode[];
+  onCreateVersion?: () => void;
+  onCloseVersion: () => void;
+  onViewExperiments?: (id:string, tab:'overview'|'charts') => void;
   onSettings: (tab: 'mission') => void;
   client: AutonomyClient | null;
   isDemo: boolean;
@@ -121,13 +125,12 @@ export function PulseView({
   onResume,
   onOpenLogs,
   onStart,
-  missions,
   activeMissionId,
-  onSelectMission,
   onOpenNewMission,
   snapshot,
   insights,
-  nodes: missionNodes,
+  nodes: missionNodes, onOverview, versionDraft, versionChoices,
+  onCreateVersion, onCloseVersion, onViewExperiments,
   onSettings,
   client,
   isDemo,
@@ -139,17 +142,24 @@ export function PulseView({
   onJumpToCompare,
   onHighlightFeedbackInTree,
 }: PulseViewProps) {
-  const [newVersion,setNewVersion] = useState(false);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [roundOpen,setRoundOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [editingLinks, setEditingLinks] = useState(false);
   const [overviewSubTab, setOverviewSubTab] = useState<'results' | 'receipts' | 'scores' | 'insights' | 'memory'>(
     'results',
   );
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (versionDraft) {
+      setEditingLinks(false);
+      setRoundOpen(false);
+      setOverviewSubTab('results');
+    }
+  }, [versionDraft]);
 
   // Report modal
   const [reportOpen, setReportOpen] = useState(false);
@@ -174,7 +184,7 @@ export function PulseView({
     setMemTrack('all');
     setMemNode('');
     setOverviewSubTab('results');
-    setHistoryOpen(false);
+    setEditingLinks(false);
     setReportOpen(false);
     setActionError(null);
     setCorrectingMem(null);
@@ -371,7 +381,7 @@ export function PulseView({
   const recentLogs = useMemo(
     () =>
       snapshot && snapshot.mission.state !== 'draft' && overviewSubTab === 'results'
-        ? logRows(snapshot).slice(0, 4)
+        ? logRows(snapshot).filter(row=>row.kind!=='tool').slice(0, 4)
         : [],
     [snapshot, overviewSubTab],
   );
@@ -387,7 +397,7 @@ export function PulseView({
       <div className="flex h-full items-center justify-center bg-surface p-8">
         <div className="flex max-w-md flex-col items-start gap-3">
           <h1 className="text-base font-medium text-ink">建立第一个长期目标</h1>
-          <p className="text-copy-13 text-ink-2">同一个项目可以有多个目标，每个目标单独保留对话和运行记录。</p>
+          <p className="text-copy-13 text-ink-2">目标用来整理版本和运行记录。对话可以关联一个或多个目标。</p>
           <Button onClick={onOpenNewMission}>
             <Plus className="size-3.5" />
             新建目标
@@ -466,27 +476,42 @@ export function PulseView({
   const mayResume = mission.state === 'paused' && !!onResume;
   const activate = canStart && !!onStart;
   const canRun = !client?.preview && !isDemo && mission.spec.mode !== 'manual' && ['completed','discussion','stopped'].includes(mission.state);
+  const goalName = mission.spec.goal;
+  const showProgress = mission.state !== 'discussion' || routes.some(r=>r.node.curve_summary) || snapshot.tasks.length > 0 || snapshot.events.some(e=>!['discussion','fork','change'].includes(e.kind));
   const sections = [
-    { value: 'results', label: '方案版本', icon: Layers, count: routes.length },
-    { value: 'scores', label: '评测', icon: ChartNoAxesColumn },
-    { value: 'receipts', label: '回执', icon: ListChecks },
+    { value: 'results', label: '关联版本', icon: Layers, count: routes.length },
+    { value: 'scores', label: '评分', icon: ChartNoAxesColumn },
+    { value: 'receipts', label: '反馈', icon: ListChecks },
     { value: 'insights', label: '策略与偏好', icon: Settings2 },
     { value: 'memory', label: '记忆', icon: BookOpen },
   ] as const;
   const routeOptions = missionNodes.map(n=>({value:n.id, label:n.title}));
-  const allRoutes = [{value:'', label:'全部路线'}, ...routeOptions];
+  const allRoutes = [{value:'', label:'全部版本'}, ...routeOptions];
   const hasMatrix = snapshot.events.some(e=>e.kind==='batch' && e.body.protocols?.length);
-  const visibleGoals = missions.slice(0, 3);
-  if (!visibleGoals.some(goal=>goal.id===mission.id)) visibleGoals.splice(2, 1, mission);
-  const scopeSize = (mission.spec.scope?.nodes.length ?? 0) + (mission.spec.scope?.ideas.length ?? 0);
   return (
     <div className="h-full min-h-0 overflow-y-auto bg-page text-ink">
       <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-4 p-4 md:p-6">
         <header className="grid min-w-0 gap-3">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <h1 className="min-w-0 break-words text-heading-18">
-              {project?.name || '项目简报'}
-            </h1>
+            <div className="grid min-w-0 flex-1 basis-80 gap-2">
+            <h1 className={cn("break-words text-heading-16",goalName.length<=22 && 'lg:sr-only')}>{goalName}</h1>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-3">
+              <StatusPill tone={tone} className="text-copy-13">
+                {currentStatus}
+              </StatusPill>
+              {mission.state !== 'draft' && mission.spec.mode !== 'manual' && (
+                <span>{modeName[mission.spec.mode]}</span>
+              )}
+              {mission.spec.providers[0] && <span>Lead · {providerName[mission.spec.providers[0]]}</span>}
+              {!!mission.round && <span>第 {mission.round} 轮</span>}
+              {!!mission.round && mission.spec.mode !== 'manual' && snapshot.usage.round_tasks && <>
+                {(mission.spec.providers.length>0||!!snapshot.usage.round_tasks.turns)&&<span title="本轮已分配的 Lead 和子 Agent 任务">Agent 任务 {snapshot.usage.round_tasks.turns} / {mission.spec.limits.turns ?? '不限'}</span>}
+                {!mission.spec.ideas_only && <span title="本轮已分配的实验命令">实验额度 {snapshot.usage.round_tasks.runs} / {mission.spec.limits.runs ?? '不限'}</span>}
+              </>}
+              {otherDecisions.length>0 && <button type="button" onClick={onOverview}
+                className="text-orange hover:underline">其他目标有 {otherDecisions.length} 项待决定</button>}
+            </div>
+            </div>
             <div className="flex items-center gap-2">
               {!client?.preview&&<Button
                 type="button"
@@ -497,8 +522,8 @@ export function PulseView({
                 <Settings2 className="size-4" />
                 目标设置
               </Button>}
-              {canRun && <Button size="sm" aria-expanded={roundOpen} onClick={()=>setRoundOpen(!roundOpen)}>
-                <Play size={14}/>{mission.state==='discussion'?'启动运行':'继续运行'}
+              {canRun && !versionDraft && !editingLinks && <Button size="sm" aria-expanded={roundOpen} onClick={()=>setRoundOpen(!roundOpen)}>
+                <Play size={14}/>{mission.state==='discussion'?'开始探索':'新一轮探索'}
               </Button>}
               {(activate || mayResume) && (
                 <Button size="sm" onClick={() => (mayResume ? onResume?.() : onStart?.(mission.id))}>
@@ -508,45 +533,14 @@ export function PulseView({
               )}
             </div>
           </div>
-          <div className="flex min-w-0 items-center gap-2 text-copy-13">
-            <button type="button" aria-label="全部目标" aria-haspopup="dialog" onClick={()=>setHistoryOpen(true)}
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md text-ink-2 hover:text-ink">
-              {missions.length} 个目标<ChevronDown size={14}/>
-            </button>
-            <span aria-hidden className="h-4 w-px shrink-0 bg-line-strong"/>
-            <nav aria-label="项目目标" className="flex min-w-0 items-center gap-1">
-              {visibleGoals.map(goal=><button key={goal.id} type="button"
-                onClick={()=>goal.id===mission.id ? setHistoryOpen(true) : onSelectMission(goal.id)}
-                title={goal.spec.goal} aria-current={goal.id===mission.id?'true':undefined}
-                className={cn('min-h-8 min-w-0 rounded-md px-2.5 py-1 text-left text-ink-2 transition-colors hover:bg-hover',
-                  goal.id===mission.id?'line-clamp-2 break-words bg-hover-2 font-medium text-ink':'max-w-60 truncate max-sm:hidden')}>
-                {goal.spec.goal}
-              </button>)}
-            </nav>
-            {!client?.preview&&<Button variant="ghost" size="icon" title="新建目标" aria-label="新建目标" onClick={onOpenNewMission}>
-              <Plus size={15}/>
-            </Button>}
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-3">
-            <StatusPill tone={tone} className="text-copy-13">
-              {currentStatus}
-            </StatusPill>
-            {mission.state !== 'draft' && mission.spec.mode !== 'manual' && (
-              <span>{modeName[mission.spec.mode]}</span>
-            )}
-            {!!mission.round && <span>第 {mission.round} 轮</span>}
-            {!!mission.round && mission.spec.mode !== 'manual' && snapshot.usage.round_tasks && <>
-              {(mission.spec.providers.length>0||!!snapshot.usage.round_tasks.turns)&&<span title="本轮已分配的 Lead 和子 Agent 任务">Agent 任务 {snapshot.usage.round_tasks.turns} / {mission.spec.limits.turns ?? '不限'}</span>}
-              {!mission.spec.ideas_only && <span title="本轮已分配的实验命令">实验额度 {snapshot.usage.round_tasks.runs} / {mission.spec.limits.runs ?? '不限'}</span>}
-            </>}
-            {scopeSize > 0 && <span>指定 {scopeSize} 个起点</span>}
-            {mission.changed > 0 && <span className="hidden md:inline">{formatUnixTime(mission.changed)} 更新</span>}
-            {otherDecisions.length>0 && <button type="button" onClick={()=>setHistoryOpen(true)}
-              className="text-orange hover:underline">其他目标有 {otherDecisions.length} 项待决定</button>}
-          </div>
         </header>
 
-        {canRun && roundOpen && <NextRound key={mission.id} client={client} snapshot={snapshot} submit={onExecuteAction} cancel={()=>setRoundOpen(false)} />}
+        {editingLinks && !versionDraft && <VersionLinks snapshot={snapshot} versions={versionChoices}
+          onClose={()=>setEditingLinks(false)} onChange={onExecuteAction}/>}
+        {versionDraft && <VersionForm nodes={versionChoices} tasks={snapshot.tasks} goal={goalName} source={versionDraft}
+          onExecute={onExecuteAction} onClose={onCloseVersion}
+          onCreated={id=>{onCloseVersion();onSelectNode?.(id);setOverviewSubTab('results')}}/>}
+        {canRun && !versionDraft && roundOpen && <NextRound key={mission.id} client={client} snapshot={snapshot} submit={onExecuteAction} cancel={()=>setRoundOpen(false)} />}
         {actionError && (
           <p role="alert" className="text-copy-14 text-red">
             {actionError}
@@ -572,10 +566,11 @@ export function PulseView({
           </section>
         ) : (
           <>
-            <PulseHighlights
+            {showProgress && <PulseHighlights
               key={mission.id}
               snapshot={snapshot}
               routes={routes}
+              onRecords={onViewExperiments}
               report={handleOpenReport}
               inspect={inspect}
               decisions={decisions}
@@ -584,10 +579,10 @@ export function PulseView({
               busy={busyId !== null}
               error={actionError}
               clearError={() => setActionError(null)}
-            />
+            />}
 
             <section className="flex min-w-0 flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-b border-line">
                 <div className="mb-1.5 min-w-0 sm:hidden">
                   <SelectField label="探索详情" value={overviewSubTab} onChange={setOverviewSubTab}
                     className="lt-section-select" options={sections}/>
@@ -595,13 +590,17 @@ export function PulseView({
                 <SectionTabs className="hidden max-w-full sm:block" label="探索详情" panel="pulse-panel"
                   value={overviewSubTab} onChange={setOverviewSubTab} options={sections}/>
                 <div className="mb-1 flex min-w-0 flex-wrap items-center gap-2 empty:hidden max-sm:mb-1.5 max-sm:[&>button]:h-8">
-                {!client?.preview&&overviewSubTab==='results'&&!mission.spec.ideas_only&&<Button size="sm" variant="outline" onClick={()=>setNewVersion(true)}>
-                  <Plus size={14}/>新建方案版本
+                {!client?.preview && !editingLinks && !versionDraft && versionChoices.length>0 && overviewSubTab==='results' &&
+                  <Button size="sm" variant="outline" title="管理关联" onClick={()=>{setRoundOpen(false);setEditingLinks(true)}}>
+                    <Link2 size={14}/><span className="max-[480px]:sr-only">管理关联</span>
+                  </Button>}
+                {onCreateVersion && !editingLinks && !versionDraft && overviewSubTab==='results' && <Button size="sm" variant="outline" title="新建版本" onClick={onCreateVersion}>
+                  <Plus size={14}/><span className="max-[480px]:sr-only">新建版本</span>
                 </Button>}
                 {hasMatrix ? <Button size="sm" variant="outline" onClick={onEvaluations}>评测矩阵 <ArrowUpRight size={14}/></Button> : quickComparePair && (
-                  <Button size="sm" variant="outline" onClick={compare}>
+                  <Button size="sm" variant="outline" aria-label="对照版本" title="对照版本" onClick={compare}>
                     <GitCompare className="size-4" />
-                    对照版本
+                    <span className="max-[500px]:sr-only">对照版本</span>
                   </Button>
                 )}
                 </div>
@@ -691,22 +690,28 @@ export function PulseView({
                     {nonVisual.length > 0 && (
                       <div className="divide-y divide-line overflow-hidden rounded-md border border-line bg-surface">
                         {nonVisual.map((route) => (
-                          <button
-                            key={route.node.id}
-                            type="button"
-                            onClick={() => inspect(route.node.id)}
-                            className="flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left hover:bg-inset"
-                          >
-                            <GitBranch className="size-4 shrink-0 text-ink-3" />
-                            <div className="min-w-0 flex-1">
-                              <h2 className="truncate text-sm font-medium leading-5">{route.node.title}</h2>
-                              {route.node.verdict && (
-                                <p className="mt-0.5 truncate text-copy-13 text-ink-2">{route.node.verdict}</p>
-                              )}
-                            </div>
-                            <span className="max-w-[9rem] shrink-0 truncate text-right text-copy-13 tabular-nums text-ink-2 sm:w-36">
+                          <div key={route.node.id} className="relative flex min-h-11 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-surface px-3 py-2 hover:bg-inset">
+                            <button
+                              type="button" title={route.node.title}
+                              onClick={() => onViewExperiments && !route.tasks.length && !route.scores.length && !route.artifacts.length ? onJumpToNode(route.node.id) : inspect(route.node.id)}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left after:absolute after:inset-0"
+                            >
+                              <GitBranch className="size-4 shrink-0 text-ink-3" />
+                              <span className="min-w-0 flex-1">
+                                <span className="line-clamp-3 break-words text-sm font-medium leading-5 sm:line-clamp-1">{onViewExperiments ? [versionCaption(route.node.title).tag,versionCaption(route.node.title).name].filter(Boolean).join(' · ') : route.node.title}</span>
+                                {!onViewExperiments && route.node.verdict && (
+                                  <span className="mt-0.5 block truncate text-copy-13 text-ink-2">{route.node.verdict}</span>
+                                )}
+                              </span>
+                            </button>
+                            {onViewExperiments && (route.node.metrics_source || !!route.node.metrics?.length) &&
+                              <div className="relative flex items-center gap-1 max-sm:order-last max-sm:w-full max-sm:pl-6">
+                                <Button size="sm" variant="ghost" onClick={()=>onViewExperiments(route.node.id,'overview')}>实验记录</Button>
+                                <Button size="sm" variant="ghost" onClick={()=>onViewExperiments(route.node.id,'charts')}>曲线</Button>
+                              </div>}
+                            {!!route.scores.length && <span className="hidden max-w-[9rem] shrink-0 truncate text-right text-copy-13 tabular-nums text-ink-2 sm:block">
                               {scoreCoverage(route.scores)}
-                            </span>
+                            </span>}
                             <StatusPill className="w-[5.25rem] shrink-0" tone={route.unknownCount ? 'orange' : route.runningCount || route.queuedCount ? 'accent' : route.status.tone}>
                               {route.unknownCount
                                 ? '状态待核实'
@@ -719,7 +724,7 @@ export function PulseView({
                                       : route.status.label}
                             </StatusPill>
                             <ChevronRight className="size-4 shrink-0 text-ink-3" />
-                          </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -727,10 +732,10 @@ export function PulseView({
                       <p className="py-2.5 text-sm text-ink-2">
                         {snapshot.ideas.length
                           ? '已收集 ' + snapshot.ideas.length + ' 个想法。进入演化树可选择验证方向。'
-                          : '这个目标还没有方案版本。'}
+                          : versionChoices.length ? '还没有关联版本。可从项目中选择已有版本，或创建新方案。' : '还没有关联版本。'}
                       </p>
                     )}
-                    <section className="mt-1 min-w-0 rounded-md border border-line bg-surface px-4 py-3">
+                    {showProgress && <section className="mt-1 min-w-0 rounded-md border border-line bg-surface px-4 py-3">
                       <header className="mb-1.5 flex items-center justify-between">
                         <h2 className="text-sm font-medium leading-5">最近日志</h2>
                         {onOpenLogs && (
@@ -769,7 +774,7 @@ export function PulseView({
                           </span>
                         </div>
                       ))}
-                    </section>
+                    </section>}
                   </>
                 )}
 
@@ -846,7 +851,7 @@ export function PulseView({
                             <table className="w-full border-collapse text-left text-copy-13 tabular-nums">
                               <thead>
                                 <tr className="border-b border-line bg-inset text-ink-3">
-                                  <th className="px-3 py-1.5 font-medium">方案节点</th>
+                                  <th className="px-3 py-1.5 font-medium">方案版本</th>
                                   <th className="px-3 py-1.5 font-medium">来源</th>
                                   {Object.entries(c.protocol.directions).map(([k, dir]) => (
                                     <th key={k} className="px-3 py-1.5 font-mono font-medium">
@@ -923,8 +928,9 @@ export function PulseView({
                                 <th className="px-3 py-1.5 font-medium">来源 / 策略</th>
                                 <th className="px-3 py-1.5 font-medium">想法</th>
                                 <th className="px-3 py-1.5 font-medium">机制</th>
-                                <th className="px-3 py-1.5 font-medium">节点</th>
+                                <th className="px-3 py-1.5 font-medium">版本</th>
                                 <th className="px-3 py-1.5 font-medium">运行/已评</th>
+                                <th className="px-3 py-1.5 font-medium">支持 / 证伪 / 待复核</th>
                                 <th className="px-3 py-1.5 font-medium">保留/淘汰</th>
                                 <th className="px-3 py-1.5 font-medium">前沿</th>
                               </tr>
@@ -933,7 +939,7 @@ export function PulseView({
                               {insights.strategies.map((st, idx) => (
                                 <tr key={idx} className="hover:bg-inset">
                                   <td className="px-3 py-2 text-ink">
-                                    <span className="font-mono">{st.provider}</span> · {st.strategy}
+                                    <span className="font-mono">{st.provider} {st.model}</span> · {st.strategy}
                                     {st.perspective ? ` (${st.perspective})` : ''}
                                   </td>
                                   <td className="px-3 py-2 font-mono">{st.counts.ideas}</td>
@@ -941,6 +947,9 @@ export function PulseView({
                                   <td className="px-3 py-2 font-mono">{st.counts.nodes}</td>
                                   <td className="px-3 py-2 font-mono">
                                     {st.counts.runs}/{st.counts.scored}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono">
+                                    {st.counts.verified??0} / {st.counts.refuted??0} / {st.counts.recheck??0}
                                   </td>
                                   <td className="px-3 py-2 font-mono">
                                     <span className="text-green">{st.counts.kept}</span>/
@@ -956,7 +965,7 @@ export function PulseView({
                         </div>
                         {insights.unexplored.length > 0 && (
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-ink">待探索想法：</span>
+                            <span className="font-medium text-ink">待验证想法</span>
                             {insights.unexplored.map((uid) => (
                               <span
                                 key={uid}
@@ -1061,77 +1070,8 @@ export function PulseView({
         )}
       </div>
 
-      {historyOpen && (
-        <BriefDialog title={project?.name || '全部目标'} close={() => setHistoryOpen(false)}>
-          {project && (
-            <p className="mb-4 text-copy-13 text-ink-3">
-              {missions.length} 个目标 · {project.ideas.length} 个想法 · {project.artifacts.length} 件产物 ·{' '}
-              {project.scores.length} 次评分
-            </p>
-          )}
-          {otherDecisions.length > 0 && (
-            <div className="mb-5">
-              <h3 className="mb-2 text-heading-14">其他目标待你决定</h3>
-              {otherDecisions.map((d) => (
-                <button
-                  key={d.id}
-                  type="button"
-                  className="flex w-full cursor-pointer items-center justify-between gap-3 border-b border-line py-3 text-left hover:bg-inset"
-                  onClick={() => {
-                    setHistoryOpen(false);
-                    onSelectMission(d.mission);
-                  }}
-                >
-                  {d.body.text} <ChevronRight className="size-4 shrink-0" />
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="divide-y divide-line">
-            {missions.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className="flex w-full cursor-pointer items-center justify-between gap-4 py-3 text-left hover:bg-inset"
-                onClick={() => {
-                  setHistoryOpen(false);
-                  onSelectMission(m.id);
-                }}
-              >
-                <span className="flex min-w-0 flex-col gap-1">
-                  <span className="line-clamp-2">{m.spec.goal}</span>
-                  <span className="text-copy-13 text-ink-3">
-                    {formatUnixTime(m.changed)} · {modeName[m.spec.mode]}
-                  </span>
-                </span>
-                {activeMissionId === m.id ? (
-                  <Check className="size-4 shrink-0" aria-label="当前目标" />
-                ) : (
-                  <span className="shrink-0 text-copy-13 text-ink-3">
-                    {m.state === 'active' ? '已启用' : MISSION_STATE_META[m.state]?.label || m.state}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-          <Button
-            variant="outline"
-            className="mt-4 w-full"
-            onClick={() => {
-              setHistoryOpen(false);
-              onOpenNewMission();
-            }}
-          >
-            <Plus className="size-4" />
-            新建目标
-          </Button>
-        </BriefDialog>
-      )}
-
-      {newVersion&&<VersionForm nodes={missionNodes} goal={mission.spec.goal} onExecute={onExecuteAction}
-        onClose={()=>setNewVersion(false)} onCreated={id=>{setNewVersion(false);onSelectNode?.(id);setOverviewSubTab('results')}}/>}
       {selectedSummary && (
-        <BriefDialog wide title={mission.spec.goal} close={() => setSelectedRouteId(null)}>
+        <BriefDialog wide title={goalName} close={() => setSelectedRouteId(null)}>
           <div className="mb-4 flex flex-wrap items-center gap-2">
             <SelectField label="切换方案版本" className="min-w-0 max-w-full font-medium"
               value={selectedSummary.node.id} onChange={inspect} options={routeOptions}/>

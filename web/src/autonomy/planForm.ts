@@ -60,7 +60,7 @@ export function previewCommand(form: PlanForm): BatchCommand {
   }
   if (new Set(seeds.map(Number)).size !== seeds.length) throw new Error('随机种子不能重复。');
   if (!form.name.trim()) throw new Error('请填写实验组名称。');
-  if (!form[form.source].length) throw new Error(form.source === 'nodes' ? '请勾选方案。' : '请勾选输入版本。');
+  if (!form[form.source].length) throw new Error(form.source === 'nodes' ? '请勾选方案。' : '请勾选评测输入。');
   if (!form[form.operation].length) throw new Error(form.operation === 'command' ? '请选择运行命令。' : '请选择要运行的基准。');
   if (!form.target) throw new Error('请选择执行机器。');
   if (!/^\d+$/.test(form.gpus)) throw new Error('GPU 数量应为非负整数。');

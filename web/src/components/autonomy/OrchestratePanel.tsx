@@ -17,9 +17,10 @@ const modes = {
   handoff: '交接任务',
 };
 type Mode = keyof typeof modes;
-export type OrchestratePreset = { kind?: Mode; node?: string; idea?: string; task?: string };
+export type OrchestratePreset = { evidence?:string; role?:'rebut'; kind?: Mode; node?: string; idea?: string; task?: string };
 
 interface OrchestratePanelProps {
+  receiver?:string;
   client: AutonomyClient | null;
   snapshot: MissionSnapshot;
   index: AutonomyIndexResponse;
@@ -58,15 +59,17 @@ function params(raw: string): Record<string, string | number | boolean> {
   return result;
 }
 
-export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onClose, onSettings, onExecuteAction }: OrchestratePanelProps) {
+export function OrchestratePanel({ client, receiver, snapshot, index, isDemo, preset, onClose, onSettings, onExecuteAction }: OrchestratePanelProps) {
   const { spec, state } = snapshot.mission;
   const providers = spec.providers.filter((name) => index.providers.includes(name));
   const [kind, setKind] = useState<Mode>(preset?.kind ?? (providers.length ? 'sample' : 'run'));
-  const [context, setContext] = useState<ContextMode>(kind === 'sample' ? 'fresh' : 'informed');
-  const preferred = spec.subagent?.provider;
-  const [selected, setSelected] = useState<Provider[]>(preferred ? [preferred] : providers);
+  const [context, setContext] = useState<ContextMode>(kind === 'sample' ? 'fresh' : preset?.role==='rebut'?'review':'informed');
+  const [preview,setPreview]=useState<{provider:Provider;perspective:string;prompt:string}[]>([]);
+  const [reading,loadPreview]=useState(false);
+  const preferred = spec.subagent?.rules?.[preset?.role||'explore']?.provider||spec.subagent?.provider||index.routing?.[preset?.role||'explore']?.provider||index.routing?.any?.provider;
+  const [selected, setSelected] = useState<Provider[]>(preferred ? [preferred] : []);
   const providerOptions = providers.map(p=>({value:p,label:providerName[p]}));
-  const [tool, setTool] = useState(preferred || providers[0]);
+  const [tool, setTool] = useState<Provider|undefined>(preferred||undefined);
   const [node, setNode] = useState(preset?.node ?? '');
   const [idea, setIdea] = useState(preset?.idea ?? '');
   const [edit, setEdit] = useState(false);
@@ -91,10 +94,10 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
   const dependencies = snapshot.tasks
     .filter((task) => !['failed', 'cancelled'].includes(task.state))
     .map((task) => ({ id: task.id, title: task.id + ' · ' + (task.summary || taskInstruction(task) || task.kind) }));
-  const evidence = snapshot.events.filter((e) => ['artifact', 'score', 'memory', 'idea', 'verdict', 'message', 'feedback'].includes(e.kind))
+  const evidence = snapshot.events.filter((e) => ['argument','verification','artifact', 'score', 'memory', 'idea', 'verdict', 'message', 'feedback'].includes(e.kind))
     .map((e) => ({ id: e.id, title: String(e.body.text || e.body.reason || e.body.label || e.body.name || JSON.stringify(e.body.values) || e.id) }));
   const issue =
-    dispatch && state !== 'active' ? '当前探索无法派发，请先启动或恢复。' :
+    dispatch && state !== 'active' && !(state==='discussion'&&agent&&!edit) ? '当前探索无法派发，请先启动或恢复。' :
     dispatch && spec.mode === 'manual' ? '手动记录模式不能派发任务。' :
     kind === 'handoff' && !['active','paused'].includes(state) ? '请在探索活动中或已暂停时交接。' :
     kind === 'handoff' && !handoffs.length ? '当前没有已退出且可交接的任务。' :
@@ -102,7 +105,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
     kind === 'run' && spec.ideas_only ? '当前探索仅收集想法。' :
     kind === 'run' && !machine ? '请先在本地登记实验命令。' : '';
   const disabled = !!issue || busy ||
-    (kind === 'sample' && !selected.length) ||
+    (kind === 'sample' && !selected.length) || (kind==='agent'&&!tool) ||
     ((kind === 'run' || (kind === 'agent' && edit)) && !node && !idea);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -123,10 +126,12 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
         const perspectives = value('perspectives').split('\n').map((line) => line.trim()).filter(Boolean);
         const count = Number(value('count'));
         if (perspectives.length > count) throw new Error('采样数量不能少于探索视角的数量。');
-        cmd = { op: 'sample', instruction, count, providers: selected, model, effort, perspectives, context, node: node || null, inputs: all('inputs') };
+        cmd = { op: 'sample', instruction, count, providers: selected, model, effort, perspectives,context,
+          constraints:value('constraints').split('\n').map(x=>x.trim()).filter(Boolean),method:value('method'),
+          node: node || null, inputs: all('inputs') };
       } else if (kind === 'agent') {
-        cmd = { op: 'dispatch', kind, instruction, node: node || null, context, edit,
-          idea: inherited ? idea || null : null, inputs: all('inputs'), provider, model, effort, after: all('after') };
+        cmd = { op: 'dispatch', kind, instruction, node: node || null, context, edit,role:inherited?preset?.role:undefined,
+          idea: inherited ? idea || null : null, inputs: inherited&&preset?.evidence?[...new Set([preset.evidence,...all('inputs')])]:all('inputs'), provider, model, effort, after: all('after') };
       } else if (kind === 'run') {
         cmd = { op: 'dispatch', kind, instruction, node: node || null, idea: idea || null, target,
           command: value('command'), protocol: value('protocol') || null, params: params(value('params')),
@@ -143,10 +148,24 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
     }
   };
 
+  async function readPreview(form:HTMLFormElement){
+    if(!client)return;
+    setError(null);loadPreview(true);setPreview([]);
+    const data=new FormData(form);
+    const lines=(name:string)=>String(data.get(name)||'').split('\n').map(x=>x.trim()).filter(Boolean);
+    try{
+      const instruction=String(data.get('instruction')||'').trim();
+      if(!instruction)throw new Error('先填写独立采样要解决的问题。');
+      setPreview(await client.previewDraw({op:'sample',instruction,count:Number(data.get('count')),
+        providers:selected,context:'fresh',perspectives:lines('perspectives'),constraints:lines('constraints')}));
+    }catch(e){setError((e as Error).message)}finally{loadPreview(false)}
+  }
+
   const changeKind = (next: Mode) => {
+    setPreview([]);
     setKind(next);
     setContext(next === 'sample' ? 'fresh' : 'informed');
-    setSelected(preferred ? [preferred] : providers);
+    setSelected(preferred ? [preferred] : []);
     setEdit(false);
     setError(null);
   };
@@ -155,6 +174,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
     <ActionForm
       demo={isDemo} busy={busy} error={error} onSubmit={handleSubmit}
       actions={<>
+        {dispatch&&!isDemo&&<span className="me-auto min-w-0 max-w-full truncate text-copy-13 text-ink-2">{receiver?'回执 · '+receiver:'回执保存在任务页'}</span>}
         <Button type="button" variant="outline" onClick={onClose} disabled={busy} className="max-sm:h-11">取消</Button>
         <Button type="submit" data-submit disabled={disabled} className="max-sm:h-11">
           {busy ? '提交中…' : modes[kind]}
@@ -162,7 +182,6 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
       </>}
     >
       <div className="grid gap-2">
-        <div className="truncate text-copy-13 text-ink-2" title={spec.goal}>{spec.goal}</div>
         <div className="flex flex-wrap gap-x-5 border-b border-line" aria-label="编排操作">
           {(Object.keys(modes) as Mode[]).map(key => (
             <button type="button" key={key} aria-pressed={key === kind} className="lt-section-tab" onClick={() => changeKind(key)}>
@@ -175,34 +194,52 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
         {issue}
         <Button type="button" size="sm" variant="outline" onClick={() => onSettings('mission')}>探索设置</Button>
       </div> :
-        <div className="grid min-w-0 gap-5" key={kind}>
+        <div className="grid min-w-0 gap-5" key={kind} onInput={()=>setPreview([])}>
             {kind === 'handoff' && <Field label="交接来源">
               <SelectField variant="field" label="交接来源" name="task" defaultValue={preset?.task} required
                 options={handoffs.map(t=>({value:t.id,label:t.id+' · '+(t.summary||taskInstruction(t))}))}/>
             </Field>}
             <Field label={kind === 'sample' ? '探索问题' : kind === 'handoff' ? '交接要求' : '任务'}>
               <textarea className={control} name="instruction" rows={2} required
-                defaultValue={preset?.idea ? String(ideas.find((i) => i.id === preset.idea)?.body.text || '') : ''}
+                defaultValue={preset?.role==='rebut'?'独立检查引用的论点。指出最有力的反例、可区分的预测和成本最低的验证方式。用 argument 记录质疑并引用 '+preset.evidence+'。':preset?.idea ? String(ideas.find((i) => i.id === preset.idea)?.body.text || '') : ''}
                 placeholder={kind === 'sample' ? '希望分别探索哪些可能性？' : '描述目标和必要的条件…'} />
             </Field>
             {agent && <div className="grid grid-cols-2 gap-4">
               {kind === 'sample' ? <Field label="采样数量">
                 <input className={control} type="number" name="count" defaultValue={3} min={1} max={64} required />
               </Field> : <Field label="模型工具">
-                <SelectField variant="field" label="模型工具" name="provider" value={tool} onChange={setTool} required
-                  options={providerOptions}/>
+                <SelectField<Provider|''> variant="field" label="模型工具" name="provider" value={tool||''} onChange={p=>setTool(p||undefined)} required
+                  options={[{value:'',label:'选择工具'},...providerOptions]}/>
               </Field>}
               <Field label="上下文">
-                <SelectField variant="field" label="上下文" value={context} onChange={v=>{setContext(v);setEdit(false)}}
+                <SelectField variant="field" label="上下文" value={context} onChange={v=>{setContext(v);setEdit(false);setPreview([])}}
                   options={(Object.keys(contexts) as ContextMode[]).map(value=>({value,label:contexts[value]}))}/>
               </Field>
             </div>}
             {kind === 'sample' && <>
-              <Providers options={providers} selected={selected} onChange={setSelected} ordered />
+              <Providers options={providers} selected={selected} onChange={v=>{setSelected(v);setPreview([])}} ordered />
+              <Field label="必要约束（可选）">
+                <textarea className={control} name="constraints" rows={2} placeholder="只写每个参与者都需要知道的条件，每行一条"/>
+              </Field>
               <Field label="探索视角（可选）">
                 <textarea className={control} name="perspectives" rows={2} placeholder="每行一种视角，例如只用 CPU" />
               </Field>
+              <Field label="采样方法（可选）">
+                <input className={control} name="method" maxLength={120} placeholder="例如，补充反例或寻找不同的受力结构"/>
+              </Field>
+              {context==='fresh'&&client&&!isDemo&&<div className="grid min-w-0 gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-copy-13 text-ink-2">独立采样只发送问题、约束和分配的视角。</span>
+                  <Button type="button" variant="outline" size="sm" disabled={reading||!selected.length}
+                    onClick={e=>e.currentTarget.form&&readPreview(e.currentTarget.form)}>预览每份提示词</Button>
+                </div>
+                {preview.map((job,i)=><details key={i} className="min-w-0 text-copy-13">
+                  <summary className="cursor-pointer truncate">{i+1} · {providerName[job.provider]} {job.perspective&&' · '+job.perspective}</summary>
+                  <pre className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-inset p-2 text-xs">{job.prompt}</pre>
+                </details>)}
+              </div>}
             </>}
+            {kind==='agent'&&inherited&&preset?.evidence&&<p className="text-copy-13 text-ink-2">引用的论点 · {snapshot.events.find(e=>e.id===preset.evidence)?.body.text}</p>}
             {kind === 'handoff' && <Field label="交给">
               <SelectField variant="field" label="交给" name="provider" value={handoffTool} onChange={setHandoffTool}
                 required options={providerOptions}/>
@@ -227,9 +264,9 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
               </div>
             </>}
             {dispatch && <div className={columns}>
-              <Field label="节点">
-                <SelectField variant="field" label="节点" value={node} onChange={setNode}
-                  options={[{value:'',label:'项目级'},...index.nodes.map(n=>({value:n.id,label:n.title}))]}/>
+              <Field label="版本">
+                <SelectField variant="field" label="版本" value={node} onChange={setNode}
+                  options={[{value:'',label:'不指定版本'},...index.nodes.map(n=>({value:n.id,label:n.title}))]}/>
               </Field>
               {kind !== 'sample' && (kind === 'run' || inherited) && <Field label="想法">
                 <SelectField variant="field" label="想法" value={idea} onChange={setIdea}
@@ -242,7 +279,7 @@ export function OrchestratePanel({ client, snapshot, index, isDemo, preset, onCl
                 允许修改实验副本
               </label>
             )}
-            {(kind === 'run' || edit) && !node && !idea && <p role="status" className="text-copy-13 text-ink-2">请指定节点或想法。</p>}
+            {(kind === 'run' || edit) && !node && !idea && <p role="status" className="text-copy-13 text-ink-2">请指定版本或想法。</p>}
             {kind !== 'run' && (kind !== 'sample' || selected.length === 1) && <div className="grid grid-cols-2 gap-x-3 gap-y-1.5" key={modelTool}>
               <span className="text-label-13">模型</span><span className="text-label-13">Effort</span>
               <ModelControls client={client} role="本次任务" provider={modelTool} placeholder="使用探索默认值"/>

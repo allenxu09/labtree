@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { comparison, followUp, parallel, rejectionReason, runBatches, taskActivity, runLabel, scoreCoverage, taskResult } from '../src/autonomy/activity.ts';
+import { changedChatLogin, comparison, followUp, parallel, rejectionReason, runBatches, taskActivity, runLabel, scoreCoverage, taskResult } from '../src/autonomy/activity.ts';
 
 test('a dispatched batch is not necessarily parallel', () => {
   const tasks = [
@@ -91,4 +91,43 @@ test('a measured job summary exposes the seed, metrics and output count instead 
   assert.equal(taskResult(job),'边界 · seed 0 · 准确率 92.50% · 召回率 0.00% · 2 份成果');
   assert.equal(taskResult({...job,kind:'agent'}),job.summary);
   assert.equal(taskResult(job,'Measured {bad}, 2 outputs'),'Measured {bad}, 2 outputs');
+});
+
+test('a new chat binding supersedes only an earlier authentication failure for that conversation', () => {
+  const task={id:'t',origin:'question',state:'failed',kind:'lead',provider:'agy'};
+  const snapshot={agent_chat:{provider:'agy',enabled:true},events:[
+    {seq:1,id:'question',kind:'lead',body:{intent:'discuss'}},
+    {seq:2,kind:'provider_blocked',body:{reason:'authentication',task:'t',provider:'agy'}},
+    {seq:3,kind:'chat_link',body:{provider:'agy',enabled:true}},
+  ]};
+  assert.equal(changedChatLogin(snapshot,task),true);
+  assert.equal(changedChatLogin(snapshot,{...task,kind:'agent'}),false);
+  snapshot.events[0].body.intent='execute';
+  assert.equal(changedChatLogin(snapshot,task),false);
+  snapshot.events[0].body.intent='suggest';
+  snapshot.events[1].seq=4;
+  assert.equal(changedChatLogin(snapshot,task),false);
+});
+
+test('chat meter uses reported context for the selected Lead, never cumulative input', async () => {
+  const { contextMeter } = await import('../src/autonomy/usage.ts');
+  const snapshot = {
+    mission:{spec:{providers:['agy'],models:{agy:'carbon'}}},
+    agent_chat:{provider:'agy',enabled:true},
+    events:[{kind:'provider', body:{task:'first',model:'carbon',lane:'agy_chat'}},
+            {kind:'provider', body:{task:'evaluation',model:'carbon',lane:'evaluation'}}],
+    tasks:[
+      {id:'first', kind:'lead',provider:'agy',state:'done',usage:{input_tokens:45000,context_tokens:10,model_context_window:1000}},
+      {id:'second',kind:'agent',provider:'agy',state:'done',usage:{context_tokens:100}},
+      {id:'evaluation',kind:'lead',provider:'agy',state:'done',usage:{context_tokens:80}},
+    ],
+  };
+  assert.deepEqual(contextMeter(snapshot),{used:10,total:1000,percent:1});
+  delete snapshot.tasks[0].usage.model_context_window;
+  assert.deepEqual(contextMeter(snapshot),{used:10,total:null,percent:null});
+  snapshot.mission.spec.models.agy='new';
+  assert.equal(contextMeter(snapshot),null);
+  snapshot.mission.spec.models.agy='carbon';
+  delete snapshot.tasks[0].usage.context_tokens;
+  assert.equal(contextMeter(snapshot),null);
 });

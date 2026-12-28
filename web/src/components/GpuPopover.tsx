@@ -1,12 +1,15 @@
 import { useId, useState } from 'react';
-import { AlertCircle, ChevronDown, Download, RefreshCw } from 'lucide-react';
-import { workerLabel } from '../lib/aliases';
+import { Popover } from '@base-ui/react/popover';
+import { AlertCircle, ArrowUpRight, ChevronDown, Cpu, Download, RefreshCw } from 'lucide-react';
+import { armLabel, workerLabel } from '../lib/aliases';
 import { Button } from './ui/button';
 import type { DisplayTimezone } from '../lib/prefs';
 import type { AliasGlossary, GpuDevice, GpuHistoryPoint, GpuProbeResponse } from '../types';
 
 interface GpuPopoverProps {
   gpu: GpuProbeResponse | null;
+  inline?: boolean;
+  onViewCompute?: () => void;
   aliases?: AliasGlossary;
   loading: boolean;
   windowMin?: number;
@@ -14,12 +17,12 @@ interface GpuPopoverProps {
   onRefresh: () => void;
   onRsync: () => Promise<void>;
   rsyncBusy: boolean;
-  rsyncMsg: string | null;
+  syncError: string | null;
 }
 
 interface TimePoint {
-  ts: string;
   epoch: number;
+  memoryGb?: number | null;
   pct: number;
 }
 
@@ -30,22 +33,24 @@ interface SparklineCardProps {
   points: TimePoint[];
   windowMin: number;
   timezone: DisplayTimezone;
+  cursor: number | null;
+  onCursor: (time:number | null) => void;
 }
 
-function fmtClock(epochSec: number, timezone: DisplayTimezone): string {
+function fmtClock(epochSec: number, timezone: DisplayTimezone, seconds = false): string {
   const opts: Intl.DateTimeFormatOptions = {
     hour: '2-digit',
     minute: '2-digit',
+    second: seconds ? '2-digit' : undefined,
     hour12: false,
     ...(timezone === 'local' ? {} : { timeZone: timezone }),
   };
   return new Intl.DateTimeFormat('zh-CN', opts).format(new Date(epochSec * 1000));
 }
 
-function SparklineCard({ label, valueText, color, points, windowMin, timezone }: SparklineCardProps) {
+function SparklineCard({ label, valueText, color, points, windowMin, timezone, cursor, onCursor }: SparklineCardProps) {
   const gradId = useId();
   const clipId = useId();
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const w = 180;
   const h = 44;
   const padY = 4;
@@ -88,43 +93,34 @@ function SparklineCard({ label, valueText, color, points, windowMin, timezone }:
       : coords.length > 1
         ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${h} L ${coords[0].x.toFixed(1)} ${h} Z`
         : '';
-  const activeCoord =
-    hoverIdx != null && coords[hoverIdx]
-      ? coords[hoverIdx]
-      : coords.length > 0
-        ? coords[coords.length - 1]
-        : null;
+  const active = cursor == null ? null : coords.find(c => c.pt.epoch === cursor && c.x >= 0);
 
   return (
-    <div className="rounded-md border border-[#E5E8EB] bg-[#FAFAFB]/70 px-3 py-2.5">
-      <div className="flex items-baseline justify-between gap-2 tabular-nums">
-        <span className="text-[12.5px] text-[#6B7280]">{label}</span>
-        <span className="text-[13.5px] font-semibold text-[#111827]">
-          {hoverIdx != null && activePoints[hoverIdx]
-            ? `${Math.round(activePoints[hoverIdx].pct)}%`
-            : valueText}
-        </span>
+    <div className="min-w-0 rounded-md border border-line bg-page px-3 py-2.5">
+      <div className="flex items-baseline justify-between gap-2 text-copy-13 tabular-nums">
+        <span className="text-ink-2">{label}</span>
+        <span className="whitespace-nowrap font-medium">{valueText}</span>
       </div>
       <div className="mt-1.5 relative">
         <svg
           viewBox={`0 0 ${w} ${h}`}
           className="h-[44px] w-full overflow-visible"
           preserveAspectRatio="none"
-          onMouseLeave={() => setHoverIdx(null)}
+          onMouseLeave={() => onCursor(null)}
           onMouseMove={(e) => {
             if (coords.length === 0) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const targetX = Math.min(w, Math.max(0, ((e.clientX - rect.left) / rect.width) * w));
-            let bestIdx = 0;
+            let bestIdx = coords[0].x < 0 ? 1 : 0;
             let bestDist = Infinity;
-            for (let i = 0; i < coords.length; i++) {
+            for (let i = bestIdx; i < coords.length; i++) {
               const d = Math.abs(coords[i].x - targetX);
               if (d < bestDist) {
                 bestDist = d;
                 bestIdx = i;
               }
             }
-            setHoverIdx(bestIdx);
+            onCursor(coords[bestIdx]?.pt.epoch ?? null);
           }}
         >
           <defs>
@@ -141,7 +137,8 @@ function SparklineCard({ label, valueText, color, points, windowMin, timezone }:
             y1={h / 2}
             x2={w}
             y2={h / 2}
-            stroke="#E5E8EB"
+            stroke="var(--line-strong)"
+            vectorEffect="non-scaling-stroke"
             strokeWidth="1"
             strokeDasharray="2 3"
           />
@@ -159,25 +156,20 @@ function SparklineCard({ label, valueText, color, points, windowMin, timezone }:
               />
             )}
           </g>
-          {activeCoord && activeCoord.x >= 0 && (
-            <circle
-              cx={activeCoord.x}
-              cy={activeCoord.y}
-              r="3"
-              fill={color}
-              stroke="#ffffff"
-              strokeWidth="1.5"
-              vectorEffect="non-scaling-stroke"
-            />
-          )}
         </svg>
-        <div className="mt-1 flex items-center justify-between text-[10.5px] text-[#9CA3AF] tabular-nums">
-          <span>{fmtClock(windowStart, timezone)}</span>
-          <span>
-            {hoverIdx != null && activePoints[hoverIdx]
-              ? activePoints[hoverIdx].ts
-              : `${fmtClock(windowEnd, timezone)} · ${windowMin}m`}
-          </span>
+        {active && <span aria-hidden className="pointer-events-none absolute top-0 h-11 w-px bg-ink/15"
+          style={{left:(active.x/w)*100+'%'}}>
+          <span className="absolute left-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-surface"
+            style={{top:(active.y/h)*100+'%',backgroundColor:color}}/>
+        </span>}
+        <div className="mt-1 flex justify-between gap-2 text-xs tabular-nums text-ink-3">
+          {active ? <>
+            <span>{fmtClock(active.pt.epoch, timezone, true)}</span>
+            <span className="text-ink-2">{active.pt.memoryGb != null ? active.pt.memoryGb+' GB' : Math.round(active.pt.pct)+'%'}</span>
+          </> : <>
+            <span>{fmtClock(windowStart, timezone)}</span>
+            <span>{fmtClock(windowEnd, timezone)}</span>
+          </>}
         </div>
       </div>
     </div>
@@ -204,7 +196,7 @@ function shortGpuName(rawName?: string | null, fallback?: string | null): string
 }
 
 export function GpuPopover({
-  gpu,
+  gpu, inline, onViewCompute,
   aliases,
   loading,
   windowMin = 10,
@@ -212,18 +204,17 @@ export function GpuPopover({
   onRefresh,
   onRsync,
   rsyncBusy,
-  rsyncMsg,
+  syncError,
 }: GpuPopoverProps) {
-  const [open, setOpen] = useState(false);
-
-  if (!gpu?.configured) return null;
+  const [cursor, setCursor] = useState<number|null>(null);
+  if (!gpu?.configured) return loading ? <span role="status" className="text-copy-13 text-ink-3">连接 GPU…</span> : null;
   const d = gpu.data;
   const gpus: GpuDevice[] = Array.isArray(d?.gpus) && d.gpus.length > 0 ? d.gpus : [];
   const isMultiGpu = gpus.length > 1;
 
-  const memUsedGb = d?.mem_used_mib != null ? Math.round(d.mem_used_mib / 1024) : null;
+  const memUsedGb = d?.mem_used_mib != null ? Math.round(d.mem_used_mib / 1024 * 10) / 10 : null;
   const memTotalGb = d?.mem_total_mib != null ? Math.round(d.mem_total_mib / 1024) : null;
-  const memGb = memUsedGb != null && memTotalGb != null ? `${memUsedGb}/${memTotalGb}G` : null;
+  const memGb = memUsedGb != null && memTotalGb != null ? memUsedGb+'/'+memTotalGb+' GB' : null;
   const memPct =
     d?.mem_used_mib != null && d?.mem_total_mib
       ? Math.min(100, Math.round((d.mem_used_mib / d.mem_total_mib) * 100))
@@ -235,23 +226,22 @@ export function GpuPopover({
   const utilPoints: TimePoint[] = history
     .filter((pt) => pt.util != null)
     .map((pt, idx) => ({
-      ts: pt.ts,
       epoch: pt.epoch ?? nowSec - (history.length - idx) * 30,
       pct: Number(pt.util),
     }));
   if (utilPoints.length === 0 && utilPct != null) {
-    utilPoints.push({ ts: formatShortCheckedAt(gpu.checked_at), epoch: nowSec, pct: utilPct });
+    utilPoints.push({ epoch: nowSec, pct: utilPct });
   }
 
   const memPoints: TimePoint[] = history
     .filter((pt) => pt.mem_pct != null)
     .map((pt, idx) => ({
-      ts: pt.ts,
       epoch: pt.epoch ?? nowSec - (history.length - idx) * 30,
       pct: Number(pt.mem_pct),
+      memoryGb: pt.mem_used_gb,
     }));
   if (memPoints.length === 0 && memPct != null) {
-    memPoints.push({ ts: formatShortCheckedAt(gpu.checked_at), epoch: nowSec, pct: memPct });
+    memPoints.push({ epoch: nowSec, pct: memPct, memoryGb: memUsedGb });
   }
 
   const liveShort = shortGpuName(gpus[0]?.name || d?.gpu_name, gpu.label);
@@ -265,186 +255,174 @@ export function GpuPopover({
     ? `${gpus.length}× ${gpus[0]?.name || d?.gpu_name || gpu.label}`
     : d?.gpu_name || gpu.label;
 
-  return (
-    <div className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-8 items-center gap-2 rounded-md border border-[#E5E8EB] bg-white px-2.5 text-[13px] font-medium text-[#1F2937] hover:bg-[#F9FAFB] cursor-pointer tabular-nums whitespace-nowrap"
-      >
-        {gpu.ok ? (
-          <span className="h-2 w-2 rounded-full bg-[#4e9553]" />
-        ) : (
-          <AlertCircle className="h-3.5 w-3.5 text-amber-500" />
-        )}
-        <span>
-          {pillLabel}
-          {memGb ? ` · ${memGb}` : ''}
-        </span>
-        <ChevronDown className="h-3.5 w-3.5 text-[#9CA3AF]" />
-      </button>
-
-      {open && (
-        <div className="absolute right-0 z-40 mt-1.5 w-[460px] max-w-[94vw] rounded-xl border border-[#E5E8EB] bg-white p-4 shadow-lg space-y-3.5 @max-[980px]/overview:left-0 @max-[980px]/overview:right-auto @max-[980px]/overview:max-w-[calc(100cqw-24px)]">
-          {/* Header */}
-          <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#F0F2F5]">
-            <div className="min-w-0">
-              <div className="text-[14.5px] font-semibold text-[#111827] whitespace-nowrap truncate">
-                {headerName}
-              </div>
-              <div className="mt-0.5 text-[12.5px] text-[#6B7280] tabular-nums whitespace-nowrap">
-                {formatShortCheckedAt(gpu.checked_at)}
-                {d?.temp_c != null ? ` · ${isMultiGpu ? 'max ' : ''}${d.temp_c}°C` : ''}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {gpu.has_rsync && (
-                <Button variant="outline" size="sm" disabled={rsyncBusy} onClick={onRsync}>
-                  <Download className="h-3.5 w-3.5" />
-                  {rsyncBusy ? 'Syncing…' : 'Sync'}
-                </Button>
-              )}
-              <Button variant="default" size="sm" disabled={loading} onClick={onRefresh}>
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-                Refresh
-              </Button>
-            </div>
+  const workers = d?.workers ?? [];
+  const processes = d?.processes?.filter(proc => !workers.some(w => String(w.pid)===String(proc.pid))) ?? [];
+  const waves = d?.waves ?? [];
+  const syncing = rsyncBusy || gpu.sync_running;
+  const version = d?.node_id?.match(/^v\d+(?=[._-]|$)/i)?.[0];
+  const panel = (
+    <div className={inline ? 'rounded-lg border border-line bg-surface p-4 space-y-4' : 'space-y-3'}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-heading-14">
+            <span className="truncate" title={headerName}>{headerName}</span>
+            <span className={gpu.ok ? 'shrink-0 text-xs font-normal text-green' : 'shrink-0 text-xs font-normal text-orange'}>
+              {gpu.ok?'在线':'无法连接'}
+            </span>
           </div>
-
-          {rsyncMsg && (
-            <div className="rounded-md bg-[#f1f8f2] px-3 py-1.5 text-[12.5px] text-[#2b6130]">
-              {rsyncMsg}
-            </div>
+          <div className="mt-0.5 text-xs text-ink-2 tabular-nums">
+            {formatShortCheckedAt(gpu.checked_at)}
+            {d?.temp_c != null && ' · '+(isMultiGpu?'最高 ':'')+d.temp_c+'°C'}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {gpu.has_rsync && (
+            <Button variant="outline" size="sm" disabled={!!syncing} onClick={onRsync}
+              title="将远程实验数据同步到本地">
+              <Download size={14}/>{syncing ? '同步中…' : '同步'}
+            </Button>
           )}
+          <Button size="sm" disabled={loading} onClick={onRefresh} title="重新读取 GPU 状态">
+            <RefreshCw size={14} className={loading?'animate-spin':''}/>刷新
+          </Button>
+        </div>
+      </div>
+      {!gpu.ok && <p role="alert" className="break-words text-copy-13 text-orange">{gpu.error || '暂时无法读取 GPU 状态'}</p>}
+      {syncError && <p role="alert" className="break-words text-copy-13 text-red">{syncError}</p>}
+      {!syncError && (syncing || gpu.auto_sync) && <div role="status" className="flex justify-between gap-2 border-t border-line pt-2 text-xs text-ink-2 tabular-nums">
+        <span className={!syncing && !gpu.auto_sync?.ok ? 'text-orange' : undefined}>
+          {syncing ? '正在同步实验数据…' : !gpu.auto_sync?.ok ? '同步失败' :
+            gpu.auto_sync.auto ? '自动同步 · '+gpu.auto_sync.reason : '已同步实验数据'}
+        </span>
+        {!syncing && gpu.auto_sync?.at && <span>{formatShortCheckedAt(gpu.auto_sync.at).replace(/\s*UTC\+8$/,'')}</span>}
+      </div>}
 
-          {!rsyncMsg && (gpu.sync_running || gpu.auto_sync) && (
-            <div className="flex items-center justify-between text-[12px] text-[#6B7280] tabular-nums">
-              <span>
-                {gpu.sync_running
-                  ? '检测到新进度，正在后台自动同步…'
-                  : gpu.auto_sync?.ok
-                    ? `${gpu.auto_sync.auto ? '自动同步' : '已同步'} · ${gpu.auto_sync.reason}`
-                    : `同步失败 · ${gpu.auto_sync?.reason || ''}`}
-              </span>
-              {!gpu.sync_running && gpu.auto_sync?.at && (
-                <span className="text-[#9CA3AF]">
-                  {formatShortCheckedAt(gpu.auto_sync.at).replace(/\s*UTC\+8$/, '')}
-                </span>
-              )}
-            </div>
+      {(utilPoints.length > 0 || memPoints.length > 0) && (
+        <div className="grid grid-cols-1 gap-3 min-[430px]:grid-cols-2">
+          {utilPoints.length > 0 && (
+            <SparklineCard
+              label={isMultiGpu ? '平均利用率' : '利用率'}
+              valueText={`${utilPct ?? Math.round(utilPoints[utilPoints.length - 1].pct)}%`}
+              color="#4e9553"
+              points={utilPoints}
+              windowMin={windowMin}
+              timezone={timezone} cursor={cursor} onCursor={setCursor}
+            />
           )}
-
-          {/* True Time-Linear Sparklines */}
-          {(utilPoints.length > 0 || memPoints.length > 0) && (
-            <div className="grid grid-cols-2 gap-3">
-              {utilPoints.length > 0 && (
-                <SparklineCard
-                  label={isMultiGpu ? '平均利用率' : '利用率'}
-                  valueText={`${utilPct ?? Math.round(utilPoints[utilPoints.length - 1].pct)}%`}
-                  color="#4e9553"
-                  points={utilPoints}
-                  windowMin={windowMin}
-                  timezone={timezone}
-                />
-              )}
-              {memPoints.length > 0 && (
-                <SparklineCard
-                  label={isMultiGpu ? '总显存' : '显存'}
-                  valueText={memGb || `${Math.round(memPoints[memPoints.length - 1].pct)}%`}
-                  color="#1C74DD"
-                  points={memPoints}
-                  windowMin={windowMin}
-                  timezone={timezone}
-                />
-              )}
-            </div>
+          {memPoints.length > 0 && (
+            <SparklineCard
+              label={isMultiGpu ? '总显存' : '显存'}
+              valueText={memGb || `${Math.round(memPoints[memPoints.length - 1].pct)}%`}
+              color="#1C74DD"
+              points={memPoints}
+              windowMin={windowMin}
+              timezone={timezone} cursor={cursor} onCursor={setCursor}
+            />
           )}
+        </div>
+      )}
 
-          {/* Multi-GPU Compact Per-Card Breakdown (shown automatically when >= 2 GPUs) */}
-          {isMultiGpu && (
-            <div className="space-y-1.5">
-              <div className="text-[12px] font-medium text-[#6B7280]">各卡状态</div>
-              <div className="max-h-40 overflow-y-auto rounded-md border border-[#E5E8EB] divide-y divide-[#F0F2F5] bg-[#FAFAFB]/60">
-                {gpus.map((g) => {
-                  const u = g.util != null ? Math.min(100, Math.max(0, Math.round(g.util))) : 0;
-                  const mu = g.mem_used_mib != null ? Math.round(g.mem_used_mib / 1024) : null;
-                  const mt = g.mem_total_mib != null ? Math.round(g.mem_total_mib / 1024) : null;
-                  return (
-                    <div
-                      key={g.index}
-                      className="flex items-center justify-between gap-3 px-3 py-1.5 text-[12.5px] tabular-nums"
-                    >
-                      <span className="w-12 shrink-0 font-mono text-[#6B7280]">GPU {g.index}</span>
-                      <div className="flex-1 h-1.5 overflow-hidden rounded-full bg-[#E5E8EB]">
-                        <div className="h-full rounded-full bg-[#4e9553]" style={{ width: `${u}%` }} />
-                      </div>
-                      <span className="w-10 text-right font-medium text-[#111827]">{u}%</span>
-                      <span className="w-16 text-right text-[#555555]">
-                        {mu != null && mt != null ? `${mu}/${mt}G` : '—'}
-                      </span>
-                      <span className="w-10 text-right text-[#8C939D]">
-                        {g.temp_c != null ? `${g.temp_c}°C` : '—'}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Active Running Processes */}
-          <div className="space-y-2">
-            <div className="text-[12.5px] font-medium text-[#6B7280]">
-              当前运行进程{d?.workers?.length ? ` (${d.workers.length})` : ''}
-            </div>
-            {d?.workers && d.workers.length > 0 ? (
-              d.workers.map((w) => {
-                const pct =
-                  w.step != null && w.total_steps > 0
-                    ? Math.min(100, Math.round((w.step / w.total_steps) * 100))
-                    : 0;
-                const wl = workerLabel(w.name, aliases);
-                return (
-                  <div
-                    key={w.pid}
-                    className="rounded-md border border-[#E5E8EB] bg-[#FAFAFB] px-3 py-2.5"
-                    title={w.name}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[13.5px]">
-                      <div className="min-w-0 flex items-center gap-2">
-                        <span className="truncate font-medium text-[#111827]">{wl.title}</span>
-                        {w.gpu_ids && w.gpu_ids.length > 0 && (
-                          <span className="shrink-0 rounded bg-[#EFEFF1] px-1.5 py-0.5 font-mono text-[11px] text-[#555555]">
-                            GPU {w.gpu_ids.join(',')}
-                          </span>
-                        )}
-                      </div>
-                      <span className="shrink-0 tabular-nums text-[#374151]">
-                        {w.step ?? '?'}/{w.total_steps}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E5E8EB]">
-                      <div
-                        className="h-full rounded-full bg-[#111827] transition-all"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    {w.eval_clean != null && (
-                      <div className="mt-1.5 text-[12.5px] text-[#6B7280] tabular-nums">
-                        eval@{w.eval_step}: {w.eval_clean}% / {w.eval_hack ?? 0}%
-                      </div>
-                    )}
+      {/* Multi-GPU Compact Per-Card Breakdown (shown automatically when >= 2 GPUs) */}
+      {isMultiGpu && (
+        <div className="space-y-1.5">
+          <div className="text-[12px] font-medium text-[#6B7280]">各卡状态</div>
+          <div className="max-h-40 overflow-y-auto rounded-md border border-[#E5E8EB] divide-y divide-[#F0F2F5] bg-[#FAFAFB]/60">
+            {gpus.map((g) => {
+              const u = g.util != null ? Math.min(100, Math.max(0, Math.round(g.util))) : 0;
+              const mu = g.mem_used_mib != null ? Math.round(g.mem_used_mib / 1024) : null;
+              const mt = g.mem_total_mib != null ? Math.round(g.mem_total_mib / 1024) : null;
+              return (
+                <div
+                  key={g.index}
+                  className="flex items-center justify-between gap-3 px-3 py-1.5 text-[12.5px] tabular-nums"
+                >
+                  <span className="w-12 shrink-0 font-mono text-[#6B7280]">GPU {g.index}</span>
+                  <div className="flex-1 h-1.5 overflow-hidden rounded-full bg-[#E5E8EB]">
+                    <div className="h-full rounded-full bg-[#4e9553]" style={{ width: `${u}%` }} />
                   </div>
-                );
-              })
-            ) : (
-              <div className="rounded-md border border-dashed border-[#E5E8EB] px-3 py-4 text-center text-[13px] text-[#9CA3AF]">
-                当前无运行进程
-              </div>
-            )}
+                  <span className="w-10 text-right font-medium text-[#111827]">{u}%</span>
+                  <span className="w-16 text-right text-[#555555]">
+                    {mu != null && mt != null ? `${mu}/${mt}G` : '—'}
+                  </span>
+                  <span className="w-10 text-right text-[#8C939D]">
+                    {g.temp_c != null ? `${g.temp_c}°C` : '—'}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
+
+      {gpu.ok && <section aria-label="当前运行任务" className="grid gap-2 text-copy-13">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-label-13">当前运行任务</h3>
+          {onViewCompute && <Popover.Close onClick={onViewCompute} className="inline-flex items-center gap-1 text-ink-2 hover:text-ink">
+            查看算力<ArrowUpRight size={14}/>
+          </Popover.Close>}
+        </div>
+        {!workers.length && !processes.length && <div className="rounded-md border border-dashed border-line py-4 text-center text-ink-2">
+          {utilPct || d?.mem_used_mib ? '整卡有负载，暂未匹配到任务' : '暂无运行任务'}
+        </div>}
+        {workers.map(w=>{
+          const wl = workerLabel(w.name,aliases);
+          const progress = w.step != null && w.total_steps > 0;
+          return <div key={w.pid} className="grid min-w-0 gap-1.5 rounded-md border border-line p-2.5 tabular-nums">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium" title={w.name}>{wl.title}</span>
+              {progress && <span>{w.step}/{w.total_steps}</span>}
+            </div>
+            {progress && <progress className="h-1 w-full accent-ink" aria-label={wl.title} value={w.step!} max={w.total_steps}/>}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-2">
+              {wl.subtitle && <span>{wl.subtitle}</span>}
+              <span>PID {w.pid}</span>
+              {!!w.gpu_ids?.length && <span>GPU {w.gpu_ids.join(', ')}</span>}
+              {w.etime && <span>已运行 {w.etime}</span>}
+              {w.eta && <span>{w.eta}</span>}
+              {w.eval_clean != null && <span>eval@{w.eval_step} · {w.eval_clean}% / {w.eval_hack ?? '—'}%</span>}
+            </div>
+          </div>
+        })}
+        {processes.map(proc=><div key={proc.pid} className="flex min-w-0 items-center gap-3 rounded-md border border-line px-3 py-2 tabular-nums">
+          <span className="min-w-0 flex-1 truncate font-medium" title={proc.name}>{proc.name}</span>
+          <span className="shrink-0 text-xs text-ink-2">PID {proc.pid}</span>
+          {proc.mem_used_mib != null && <span className="shrink-0">{(proc.mem_used_mib / 1024).toFixed(1)} GB</span>}
+        </div>)}
+        {!!processes.length && <p className="text-xs text-ink-2">以上 GPU 进程尚未关联到项目任务。</p>}
+      </section>}
+      {gpu.ok && !!waves.length && <details className="group border-t border-line text-copy-13">
+        <summary className="flex cursor-pointer list-none items-center gap-2 pt-3 [&::-webkit-details-marker]:hidden">
+          <ChevronDown size={14} className="-rotate-90 text-ink-2 group-open:rotate-0"/>
+          <span className="font-medium">{version && version+' · '}远端任务</span>
+          <span className="ml-auto text-ink-2 tabular-nums">已完成 {d?.done_total ?? waves.filter(w=>w.done>=w.total).length} / {d?.total_runs ?? waves.length}</span>
+        </summary>
+        <div className="mt-2 max-h-56 divide-y divide-line overflow-y-auto overscroll-contain">
+          {waves.map(w=><div key={w.wave+'-'+w.arm} className="flex items-center gap-3 py-2 pr-1">
+            <span className="shrink-0 text-xs text-ink-3">{w.wave}</span>
+            <span className="min-w-0 flex-1 truncate" title={w.stage || w.arm}>{armLabel(w.arm,aliases) || w.stage}</span>
+            <span className={w.done>=w.total?'shrink-0 text-green':'shrink-0 text-ink-2'}>{w.done>=w.total?'已完成':w.done+' / '+w.total}</span>
+          </div>)}
+        </div>
+      </details>}
+      {gpu.ok && !waves.length && d?.total_runs!=null && d.done_total!=null &&
+        <p className="text-copy-13 text-ink-2">远端任务 · 已完成 {d.done_total} / {d.total_runs}</p>}
     </div>
   );
+
+  if (inline) return panel;
+  return <Popover.Root onOpenChange={()=>setCursor(null)}>
+    <Popover.Trigger aria-label="GPU 监控" title={gpu.ok ? pillLabel + (memGb ? ' · '+memGb : '') : 'GPU 监控异常'}
+      className="lt-top-button gap-1.5! text-[13px]! text-ink-2 tabular-nums">
+      {gpu.ok ? <Cpu size={15} className="text-green"/> : <AlertCircle size={15} className="text-orange"/>}
+      <span className="max-[580px]:hidden md:max-[920px]:hidden">{gpu.ok ? pillLabel : 'GPU 未连接'}</span>
+      <ChevronDown size={13} className="text-ink-3 max-sm:hidden"/>
+    </Popover.Trigger>
+    <Popover.Portal>
+      <Popover.Positioner align="end" sideOffset={8} collisionPadding={10} className="z-[80]">
+        <Popover.Popup aria-label="GPU 监控" className="lt-popup w-[450px] max-w-[calc(100vw-20px)] overscroll-contain p-4!">
+          {panel}
+        </Popover.Popup>
+      </Popover.Positioner>
+    </Popover.Portal>
+  </Popover.Root>;
 }

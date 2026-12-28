@@ -35,7 +35,7 @@ export function ActionMenu({ label, items }: {
 
 export function Surface({ title, open, onClose, children, actions, initialFocus, sheet = false, full = false }: {
   initialFocus?: RefObject<HTMLElement>;
-  title: string; open: boolean; onClose: () => void; children: ReactNode; actions?: ReactNode; sheet?: boolean; full?: boolean;
+  title: ReactNode; open: boolean; onClose: () => void; children: ReactNode; actions?: ReactNode; sheet?: boolean; full?: boolean;
 }) {
   return <Dialog.Root open={open} onOpenChange={value=>{ if (!value) onClose(); }}>
     <Dialog.Portal>

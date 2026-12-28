@@ -74,6 +74,7 @@ export interface ResearchNode {
   code_sha?: string | null;
   paper_sha?: string | null;
   key_files: string[];
+  curve_summary?: {runs:number; completed:number; latest_step:number|null; updated:string|null} | null;
   metrics_source?: string | null;
   metrics_live?: boolean;
   metric_specs?: MetricSpec[];
@@ -142,7 +143,25 @@ export interface LegacySnapshot {
   created_at: string;
 }
 
+export interface ChartSelection {
+  visible: string[];
+  solo?: string[];
+}
+
+export interface ChartView {
+  seriesMode?: 'grouped' | 'seeds';
+  seriesPanelOpen?: boolean;
+  scaleMode?: 'linear' | 'log';
+  smoothing?: number;
+  collapsedGroups?: string[];
+  orders?: Record<string, string[]>;
+  customColors?: Record<string, string>;
+  selections?: Record<string, Partial<Record<'grouped' | 'seeds', ChartSelection>>>;
+}
+
 export interface LabTreeState {
+  chart_view?: ChartView;
+  source_warning?: string | null;
   benchmark_preview?: boolean;
   local_connect?: boolean;
   project_id?: string;
@@ -251,6 +270,7 @@ export interface GpuProbeResponse {
     eta?: string | null;
     eta_min?: number | null;
     workers?: GpuWorker[];
+    processes?: { pid: string | number; name: string; mem_used_mib: number | null }[];
     waves?: GpuWave[];
   } | null;
 }

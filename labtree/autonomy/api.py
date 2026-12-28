@@ -26,19 +26,25 @@ from . import (
     batches,
     codex_chat,
     continuity,
+    cooperation,
+    dialogues,
     evidence,
+    exploration,
     goal_chat,
     insights,
+    profiles,
+    progress,
     resources,
+    routing,
     scheduler,
     service,
     terminal_chat,
 )
-from .schema import Batch, BudgetPreview, Command, Provider, Start
+from .schema import Batch, BudgetPreview, Command, Provider, Role, Route, Sample, Start
 from .storage import access_for, database, encode, find, mission, operator, rows
 
 
-def router(current, *, local_project: str | None = None):
+def router(current, *, local_project: str | None = None, file_changes=None):
     # A reload keeps only a tab identifier in JS. The matching secret stays in an
     # HttpOnly cookie. Grants are local to this server and invalidated by token rotation.
     sessions = {}
@@ -137,10 +143,16 @@ def router(current, *, local_project: str | None = None):
 
     @api.get("")
     def index(store=auth, db=read):
+        chat = next(rows(db.execute("SELECT * FROM missions WHERE id=?", (progress.project_chat_id(store),))), None)
         return {
+            "project_chat": chat,
+            "conversations": dialogues.index(db),
+            "routing": routing.project(db),
+            "native_agent": access_for(store).native_agent,
             "worker": scheduler.worker_status(store),
             "project": evidence.project(store, db),
-            "missions": list(rows(db.execute("SELECT * FROM missions ORDER BY created DESC"))),
+            "missions": evidence.mission_index(db),
+            "agy_local": profiles.local_agy(),
             "providers": access_for(store).providers,
             "handoff_edits": access_for(store).handoff_edits,
             "leases": resources.resources(),
@@ -160,15 +172,89 @@ def router(current, *, local_project: str | None = None):
             "nodes": [n.model_dump() for n in store.load_nodes()],
         }
 
+    # Keep successful picker lookups across reloads, scoped to the authorized project.
+    agy_cache = None
+    agy_lock = threading.Lock()
+
     @api.get("/models/{provider}")
-    def models(provider: Provider, store=auth):
+    def models(provider: Provider, request: Request, details: bool = False, store=auth):
         if provider not in access_for(store).providers:
             raise HTTPException(403, "Choose an authorized provider")
+        if provider == "agy" and details:
+            nonlocal agy_cache
+            if not local_ui(request):
+                return agents.agy_catalog()
+            project = (operator(store), profiles.local_agy())
+            with agy_lock:
+                if agy_cache and agy_cache[0] == project and time.monotonic() < agy_cache[1]:
+                    return agy_cache[2]
+                catalog = agents.agy_catalog(local=True)
+                if catalog["names"]:
+                    agy_cache = (project, time.monotonic() + 300, catalog)
+                return catalog
         return agents.model_options(provider)
+
+    @api.post("/sample/preview")
+    def sample_preview(spec: Sample, store=auth):
+        if (
+            spec.context != "fresh"
+            or spec.inputs
+            or not set(spec.providers) <= set(access_for(store).providers)
+        ):
+            raise HTTPException(409, "只支持已授权工具的独立采样预览。")
+        try:
+            return [
+                {
+                    "provider": req.provider,
+                    "perspective": lens,
+                    "prompt": agents.independent_prompt(req.instruction, req.constraints),
+                }
+                for lens, req in service.draws(spec)
+            ]
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @api.post("/budget/preview")
     def preview(spec: BudgetPreview, db=read):
         return service.proposed_budget(db, spec.text, spec.mission)
+
+    @api.get("/conversations/{ident}")
+    def conversation(ident: str, store=auth, db=read):
+        return dialogues.snapshot(store, db, ident)
+
+    @api.post("/conversations")
+    def change_conversation(
+        change: dialogues.Edit,
+        thread: str | None = None,
+        store=auth,
+        idempotency_key: Annotated[str | None, Header(max_length=128)] = None,
+    ):
+        try:
+            with database(store) as db:
+                result = dialogues.update(store, db, thread, change, idempotency_key)
+                return {"id": result["id"], "channel": result["channel"]}
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @api.put("/routing")
+    def set_routes(rules: dict[Role, Route], store=auth):
+        from .storage import record
+
+        try:
+            routing.check_rules(rules, access_for(store).providers)
+            with database(store) as db:
+                channel = service.project_chat(store, db)
+                return {"id": record(db, channel, "routing", {k: v.model_dump() for k, v in rules.items()})}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @api.post("/project/chat")
+    def open_project_chat(store=auth):
+        try:
+            with database(store) as db:
+                return {"id": service.project_chat(store, db)}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @api.post("/missions", status_code=201)
     def create(spec: Start, background: bool = False, discussion: bool = False, store=auth):
@@ -196,6 +282,8 @@ def router(current, *, local_project: str | None = None):
     @api.get("/missions/{mid}")
     def state(mid: str, store=auth, db=read):
         view = evidence.overview(db, mid)
+        view["work"] = cooperation.groups(db, mid, goal=True)
+        exploration.annotate(store, db, view)
         _, spec = mission(db, mid)
         if chat := goal_chat.status(store, mid, spec):
             view["agent_chat"] = chat
@@ -242,19 +330,23 @@ def router(current, *, local_project: str | None = None):
         mid: str,
         command: Command,
         store=auth,
+        return_thread: str | None = None,
+        return_channel: str | None = None,
         idempotency_key: Annotated[str | None, Header(max_length=128)] = None,
     ):
         try:
-            ident = scheduler.submit_action(store, mid, command, idempotency_key)
+            ident = scheduler.submit_action(
+                store, mid, command, idempotency_key, thread=return_thread, channel=return_channel
+            )
             return {"id": ident}
         except (ValueError, KeyError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @api.get("/missions/{mid}/insights")
-    def analysis(mid: str, db=read):
-        return insights.strategies(evidence.overview(db, mid)) | {
-            "preferences": insights.choices(db, lead=True)
-        }
+    def analysis(mid: str, store=auth, db=read):
+        view = evidence.overview(db, mid)
+        exploration.annotate(store, db, view)
+        return insights.strategies(view) | {"preferences": insights.choices(db, lead=True)}
 
     @api.get("/missions/{mid}/report")
     def report(
@@ -289,10 +381,13 @@ def router(current, *, local_project: str | None = None):
         )
 
     @api.get("/events")
-    async def events(after: int = 0, store=auth):
+    async def events(after: int = 0, files: bool = False, store=auth):
         async def stream():
             cursor = after
+            changes = file_changes() if files and file_changes else None
             while True:
+                if changes is not None and (change := await asyncio.to_thread(next, changes)):
+                    yield f"data: {encode({'files': change})}\n\n"
                 with database(store, write=False) as db:
                     batch = list(
                         rows(

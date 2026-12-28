@@ -1,3 +1,5 @@
+import type { Conversations } from '../../autonomy/useConversations';
+import { RouteRequest } from './WorkPanel';
 import { SelectField } from '../ui/controls';
 import { runtimeTotals } from '../../autonomy/usage';
 import { taskActivity, taskInstruction, taskResult, rejectionReason } from '../../autonomy/activity';
@@ -13,6 +15,7 @@ import { MarkdownView } from './MarkdownView';
 import type { OrchestratePreset } from './OrchestratePanel';
 
 interface TaskViewProps {
+  manager?:Conversations;
   snapshot: MissionSnapshot;
   workerRunning: boolean;
   isDemo: boolean;
@@ -163,10 +166,12 @@ export function TaskView(props: TaskViewProps) {
 
   return (
     <div className="h-full min-w-0 overflow-y-auto px-4 pt-5 pb-8 sm:px-6">
+      {props.manager&&snapshot.events.filter(e=>e.kind==='decision'&&e.body.assignment&&snapshot.pending.includes(e.id))
+        .map(e=><RouteRequest key={e.id} m={props.manager!} event={e}/>)}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <label className="flex h-9 min-w-0 basis-full items-center gap-2 rounded-control border border-line-strong bg-surface px-3 focus-within:border-ink sm:max-w-md sm:flex-1 max-sm:h-11">
           <Search className="size-4 text-ink-3" aria-hidden />
-          <input type="search" aria-label="搜索任务" placeholder="搜索任务、节点或模型…" value={query} onChange={(e) => setQuery(e.target.value)}
+          <input type="search" aria-label="搜索任务" placeholder="搜索任务、版本或模型…" value={query} onChange={(e) => setQuery(e.target.value)}
             className="min-w-0 flex-1 text-base outline-none focus-visible:outline-none sm:text-sm" />
         </label>
         <div className="relative">
@@ -177,15 +182,15 @@ export function TaskView(props: TaskViewProps) {
         </div>
         <Button variant="outline" className="ml-auto max-sm:h-11" onClick={onOpenLogs}><History className="size-4" aria-hidden />活动记录</Button>
       </div>
-      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-copy-13 tabular-nums text-ink-2">
-        <span>{isDemo ? '示例' : workerRunning ? '调度器在线' : '调度器离线'}</span>
+      {(tasks.length > 0 || snapshot.mission.state==='active') && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-copy-13 tabular-nums text-ink-2">
+        <span>{isDemo ? '示例' : workerRunning ? '调度器在线' : '调度器未启动'}</span>
         <span>运行 {live} / {snapshot.mission.spec.limits.parallel ?? '不限'}</span>
         <span>排队 {waiting}</span>
         {rented > 0 && <span>已占用设备 {rented}</span>}
-        <span>GPU {(usage.gpu_seconds / 3600).toFixed(2)} h</span>
+        {(usage.gpu_seconds>0 || snapshot.mission.spec.limits.gpus>0) && <span>GPU {(usage.gpu_seconds / 3600).toFixed(2)} h</span>}
         <span>已用 {formatDuration(usage.elapsed)}</span>
         {usage.reported_usd != null && <span>费用 ${usage.reported_usd.toFixed(2)}</span>}
-      </div>
+      </div>}
       {tasks.some(t=>t.kind!=='run') && <details className="mb-4 rounded-md border border-line bg-surface text-copy-13 text-ink-2">
         <summary className="cursor-pointer px-3 py-2 tabular-nums">
           <span className="ml-1 inline-flex flex-wrap gap-x-5 gap-y-1">
@@ -206,7 +211,7 @@ export function TaskView(props: TaskViewProps) {
       </details>}
       <div className="overflow-hidden rounded-control border border-line bg-surface">
         <div className={cn(columns, 'min-h-9 border-b border-line bg-inset text-copy-13 text-ink-2')}>
-          <span>状态</span><span>任务</span><span className="hidden lg:block">节点</span>
+          <span>状态</span><span>任务</span><span className="hidden lg:block">版本</span>
           <span className="hidden sm:block">执行端</span><span className="hidden text-right md:block">更新时间</span>
         </div>
         {visible.length === 0 ? (

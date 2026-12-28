@@ -1,6 +1,7 @@
 import type {
   AutoSyncMode,
   BriefResponse,
+  ChartView,
   ConfigResponse,
   CurveResponse,
   DoctorResponse,
@@ -51,6 +52,19 @@ export async function fetchGpu(force = false): Promise<GpuProbeResponse> {
   const res = await fetch(`/api/gpu${force ? '?force=1' : ''}`);
   if (!res.ok) throw new Error(`Failed to load GPU (${res.status})`);
   return res.json();
+}
+
+export async function patchChartView(projectId: string, patch: ChartView) {
+  const res = await fetch('/api/chart-view', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'X-LabTree-Project': projectId },
+    body: JSON.stringify(patch),
+    keepalive: true,
+  });
+  if (!res.ok) {
+    const info = await res.json().catch(() => null);
+    throw new Error(typeof info?.detail === 'string' ? info.detail : '曲线设置保存失败，请检查工作台连接。');
+  }
 }
 
 export async function fetchNodeCurves(nodeId: string): Promise<CurveResponse> {

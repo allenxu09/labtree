@@ -64,11 +64,17 @@ def _store(repo: Path | None, *, read: bool = False) -> LabTreeStore:
 
 
 @click.group(help="labtree — Hypothesis evolution tree & context capsule CLI for ML research.")
-@click.option("--repo", type=click.Path(path_type=Path), default=None, help="Target research repo root.")
+@click.option("--repo", type=click.Path(path_type=Path), default=None, envvar="LABTREE_REPO", help="Target research repo root.")
 @click.pass_context
 def main(ctx: click.Context, repo: Path | None) -> None:
     ctx.ensure_object(dict)
     ctx.obj["repo"] = repo
+    if repo and os.environ.get("LABTREE_TASK") and ctx.invoked_subcommand in {
+        "progress", "curves", "brief", "status", "metrics", "gpu", "runs", "missions", "action", "run", "agents", "delegate", "inbox",
+    }:
+        from labtree.autonomy.progress import record_tool
+
+        record_tool(LabTreeStore(repo), ctx.invoked_subcommand)
 
 
 @main.command("legacy", help="Open an isolated read-only snapshot of an old LabTree project.")
@@ -475,7 +481,8 @@ def cmd_gpu(ctx: click.Context, as_json: bool) -> None:
     store = _store(ctx.obj["repo"])
     cfg = store.load_config()
     probe = GpuProbeRunner(store.root)
-    res = probe.poll(cfg.gpu_probe, force=True)
+    monitor = cfg.gpu_probe.model_copy(update={"auto_sync": False}) if cfg.gpu_probe else None
+    res = probe.poll(monitor, force=True)
     if as_json:
         click.echo(json.dumps(res, ensure_ascii=False, indent=2))
         return

@@ -1,3 +1,5 @@
+import type { GpuProbeResponse } from '../types';
+import { SIGNAL_META } from '../lib/status.ts';
 import type {
   ArtifactBody,
   AutonomyNode,
@@ -134,6 +136,14 @@ export const NODE_STATUS_CN: Record<
   dead: { label: '假设证伪', tone: 'red' },
   parked: { label: '搁置', tone: 'orange' },
 };
+
+// An undecided version in a snapshot is not evidence that a task is running.
+export function recordedVersionStatus(node: Pick<AutonomyNode,'status'|'signal'|'metrics'|'queue'>): NodeSummary['status'] {
+  if (node.queue?.running) return { label: '运行中', tone: 'green' };
+  if (node.status !== 'bet') return NODE_STATUS_CN[node.status];
+  if (node.signal && node.signal !== 'waiting') return SIGNAL_META[node.signal];
+  return { label: node.metrics?.length ? '待结论' : '待验证', tone: 'neutral' };
+}
 
 export const LIVE_TASK_STATES = new Set<TaskState>(['starting', 'running', 'stopping', 'killing']);
 export const PENDING_REPLY_TERMINAL = new Set<ReplyState>(['accepted', 'deferred', 'done', 'resolved']);
@@ -370,7 +380,13 @@ export function buildProtocolCohorts(snapshot: MissionSnapshot): ProtocolCohort[
 /** Only include versions referenced by the selected goal, including explicitly imported starting points. */
 export function nodesForGoal(nodes: AutonomyNode[], snapshot: MissionSnapshot | null) {
   if (!snapshot) return nodes;
-  const ids = new Set<string>(snapshot.mission.spec.scope?.nodes ?? []);
+  const ids = referencedVersions(snapshot);
+  for (const id of snapshot.mission.spec.scope?.nodes ?? []) ids.add(id);
+  return nodes.filter(n=>ids.has(n.id));
+}
+
+export function referencedVersions(snapshot: MissionSnapshot) {
+  const ids = new Set<string>();
   for (const t of snapshot.tasks) if (t.node) ids.add(t.node);
   for (const ev of snapshot.events) {
     const b = ev.body as Record<string, unknown>;
@@ -380,7 +396,53 @@ export function nodesForGoal(nodes: AutonomyNode[], snapshot: MissionSnapshot | 
       for (const k of Object.keys(b.contributions as Record<string, unknown>)) ids.add(k);
     }
   }
-  return nodes.filter((n) => ids.has(n.id));
+  return ids;
+}
+
+// Curve files cannot count queued experiments that have not produced a measurement.
+export function versionQueue(nodeId: string, probe?: GpuProbeResponse | null): AutonomyNode['queue'] {
+  const data = probe?.data;
+  if (!probe?.ok || !data || data.node_id !== nodeId) return;
+  const {done_total: completed, total_runs: total, workers = []} = data;
+  if (completed == null || !total || completed < 0 || completed > total) return;
+  const worker = workers.length === 1 ? workers[0] : null;
+  return {completed, total, running: workers.length,
+    ...(worker && worker.step != null && worker.total_steps > 0
+      ? {step: worker.step, steps: worker.total_steps} : {})};
+}
+
+export function runProgress(node: Pick<AutonomyNode,'curve_summary'|'metrics'|'queue'>) {
+  if (node.queue) return node.queue.completed+'/'+node.queue.total+' 组完成';
+  const c=node.curve_summary;
+  if(!c)return '';
+  if(!c.runs)return node.metrics?.length ? '' : '暂无曲线';
+  if(c.runs>1)return c.completed===c.runs ? c.completed+'/'+c.runs+' 组完成' : c.runs+' 组曲线';
+  return [c.latest_step!=null?'第 '+c.latest_step+' 步':'', c.completed===1?'运行完成':''].filter(Boolean).join(' · ');
+}
+
+export function recordTime(node: Pick<AutonomyNode,'curve_summary'|'updated_at'>) {
+  return node.curve_summary?.updated || node.updated_at?.match(/\d{4}-(\d\d-\d\d \d\d:\d\d)/)?.[1];
+}
+
+export function versionCaption(title: string) {
+  const match = title.match(/^(v\d+[a-z]?)\s*[·:：-]\s*(.+)$/i);
+  const name = match?.[2] ?? title;
+  return { tag: match?.[1], name: name.replace(/\s*\(\d{4}\.\d{4,}\)/g, '') };
+}
+
+// Old replies can refer to versions no longer present in this project. Never replace
+// a missing primary reference with links to comparisons buried in the rest of the reply.
+export function replyVersions(text: string, nodes: AutonomyNode[], focus?: string) {
+  const first = focus || text.split('\n', 1)[0].match(/\x60(v\d+[a-z]?-[\w.-]+)\x60/i)?.[1];
+  if (first && !nodes.some(n => n.id === first)) {
+    return { historical: first, mentioned: [] };
+  }
+  const mentioned = nodes.map(node => {
+    const tag = versionCaption(node.title).tag;
+    const pos = tag ? text.search(new RegExp('\\b'+tag+'\\b', 'i')) : text.indexOf(node.id);
+    return {node, pos};
+  }).filter(item => item.pos >= 0).sort((a,b) => a.pos-b.pos).slice(0,2).map(item => item.node);
+  return { historical: null, mentioned };
 }
 
 export function buildNodeSummaries(
@@ -389,10 +451,11 @@ export function buildNodeSummaries(
   lastVisitedSec: number,
 ): Map<string, NodeSummary> {
   const map = new Map<string, NodeSummary>();
+  const idle = !snapshot || ['discussion','draft','completed','stopped'].includes(snapshot.mission.state);
   for (const node of nodes) {
     map.set(node.id, {
       node,
-      status: NODE_STATUS_CN[node.status] ?? { label: node.status, tone: 'neutral' },
+      status: idle ? recordedVersionStatus(node) : NODE_STATUS_CN[node.status],
       tasks: [],
       artifacts: [],
       scores: [],

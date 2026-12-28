@@ -175,7 +175,7 @@ export function ArtifactsView({ snapshot, nodes, client, isDemo, initialRun: run
             </div> : '未记录'}</dd>
           {!!active.inputs.length && <><dt>输入文件</dt><dd>{related(active.inputs)}</dd></>}
           {!!active.outputs.length && <><dt>下游文件</dt><dd>{related(active.outputs)}</dd></>}
-          {!!active.inputCheckpoints.length && <><dt>输入版本</dt><dd>{active.inputCheckpoints.map(c =>
+          {!!active.inputCheckpoints.length && <><dt>评测输入</dt><dd>{active.inputCheckpoints.map(c =>
             <div key={c.id}>{c.body.name} · {c.body.version}</div>)}</dd></>}
           {!!active.checkpoints.length && <><dt>检查点</dt><dd>{active.checkpoints.map(c =>
             <div key={c.id}>{c.body.name} · {c.body.version}</div>)}</dd></>}

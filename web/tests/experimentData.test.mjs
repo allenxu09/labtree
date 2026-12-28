@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { differingParams, evaluations, methodMatcher } from '../src/lib/experimentData.ts';
+import { differingParams, evaluations, experimentRows, methodMatcher, metricLabel, measuredTraces } from '../src/lib/experimentData.ts';
 
 test('same method in two regimes never shares an unlabelled result', () => {
   const l22 = { regime: 'L22', arm: 'router', value: 69.5 };
@@ -42,4 +42,38 @@ test('parameter differences skip empty plans, distinguish missing values and kee
   const queued = { hparams: {} };
   assert.deepEqual(differingParams([a, queued]), new Set());
   assert.deepEqual(differingParams([queued, b, a]), new Set(['lr', 'enabled', 'weight']));
+});
+
+test('a linked trace without a summary uses the last evaluation step and leaves missing measures empty', () => {
+  const measured = {arm:'same',regime:'A',values:{correct:78}};
+  const trace = {arm:'same',regime:'B',metrics:{
+    correct:[{step:20,value:48}], hack:[{step:20,value:2},{step:40,value:0}],
+  }};
+  const existing = {...trace,regime:'A'};
+  const args = [[measured],[existing,trace],[{key:'correct'}, {key:'hack'}],methodMatcher([measured,existing,trace])];
+  assert.equal(experimentRows(...args,false).length,1);
+  const result = experimentRows(...args,true);
+  assert.deepEqual(result.map(e=>[e.row.regime,e.curveOnly,e.row.values]),[
+    ['A',false,{correct:78}], ['B',true,{hack:0}],
+  ]);
+});
+
+test('metric captions retain optimization direction and distinguish non-alias names', () => {
+  assert.equal(metricLabel('真解题率 · True ↑'), '真解题率 ↑');
+  assert.equal(metricLabel('漏检作弊 · Undet ↓'), '漏检作弊 ↓');
+  assert.equal(metricLabel('Train · Loss'), 'Train · Loss');
+  assert.equal(metricLabel('AUC · 验证集'), 'AUC · 验证集');
+});
+
+
+test('the process panel shows measured values even without a matching evaluation table', () => {
+  const series = {metrics:{
+    score:[],
+    flagged:[{step:59,value:12.5},{step:60,value:18.75}],
+    lr:[{step:60,value:0}],
+    kl:[{step:57,value:0.00035}],
+  }};
+  const metrics=['success','score','flagged','lr','kl'].map(key=>({key}));
+  assert.deepEqual(measuredTraces(series,metrics).map(t=>[t.spec.key,t.last.step,t.last.value]),
+    [['flagged',60,18.75],['lr',60,0],['kl',57,0.00035]]);
 });

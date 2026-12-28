@@ -59,6 +59,37 @@ class LegacyTests(unittest.TestCase):
     def cli(self, store, *args):
         return CliRunner().invoke(main, ["--repo", str(store.root), *args])
 
+    def test_follow_is_read_only_and_preserves_local_ownership(self):
+        from labtree.legacy import follow_source, open_project
+
+        replica = open_project(self.old.root, "import")
+        authorize(replica, Access())
+        follow_source(replica, self.old.root)
+        replica.update_node("v1", title="Local")
+        directory=self.old.root/"runs_a100"/"v2"/"baseline"
+        directory.mkdir(parents=True)
+        (directory/"metrics.jsonl").write_text('{"step":3,"loss":0.25}\n')
+        with self.old.tree_path.open("a") as stream:
+            for event in [
+                ("update_node","v1",{"title":"Changed","verdict":"Measured"}),
+                ("add_node","v2",{"title":"New","metrics_source":"runs_a100/v2","parent":"v1"}),
+                ("add_node","v3",{"title":"Other","metrics_source":"../private"}),
+            ]:
+                stream.write(json.dumps(dict(zip(("op","node_id","payload"),event),ts="4"))+"\n")
+        before=files(self.old.root)
+        view=json.loads(self.cli(replica,"progress").output)
+        self.assertEqual([n["id"] for n in view["versions"]],["v3","v2","v1"])
+        self.assertEqual(view["versions"][1]["curves"]["latest_step"],3)
+        self.assertEqual(view["versions"][1]["curves"]["latest_run"]["last_values"]["loss"]["value"],0.25)
+        self.assertEqual(replica.get_node("v1").title,"Local")
+        self.assertEqual(replica.get_node("v1").verdict,"Measured")
+        self.assertTrue(replica.get_node("v2").metrics_source.endswith("runs_a100/v2"))
+        self.assertIsNone(replica.get_node("v3").metrics_source)
+        self.assertEqual(files(self.old.root),before)
+        self.old.tree_path.write_text("")
+        self.assertEqual(len(replica.load_nodes()),1)
+        self.assertTrue(replica.follow_error)
+
     def test_default_open_is_inert_and_read_only_across_switch_and_reopen(self):
         current = LabTreeStore(self.root / "alpha")
         current.init(ProjectConfig(name="Alpha"))
@@ -123,6 +154,41 @@ class LegacyTests(unittest.TestCase):
             reopened.post("/api/config", json={"name": "no"}).status_code, 403
         )
         self.assertEqual(files(view.root), original)
+        self.assertEqual(files(self.old.root), self.before)
+
+    def test_chart_view_survives_restart_and_uses_the_bound_copy(self):
+        from labtree.legacy import open_project
+
+        replica = open_project(self.old.root, "import")
+        client = TestClient(create_app(replica.root))
+        headers = {"X-LabTree-Project": operator(replica).name}
+        def save(**patch):
+            return client.patch("/api/chart-view", headers=headers, json=patch)
+
+        normal = {"visible": ["a", "b"]}
+        solo = {**normal, "solo": ["a"]}
+        self.assertTrue(save(selections={"v1": {"grouped": solo}}, scaleMode="log").is_success)
+        self.assertTrue(save(selections={"v1": {"seeds": {"visible": []}}}).is_success)
+        fresh = TestClient(create_app(replica.root))
+        saved = fresh.get("/api/state").json()["chart_view"]
+        self.assertEqual(saved["selections"]["v1"], {"grouped": solo, "seeds": {"visible": []}})
+        self.assertTrue(save(selections={"v1": {"grouped": normal}}).is_success)
+        updated = fresh.get("/api/state").json()["chart_view"]
+        self.assertEqual(updated["selections"]["v1"]["grouped"], normal)
+        self.assertEqual(updated["scaleMode"], "log")
+        self.assertEqual(save(selections={"missing": {"grouped": normal}}).status_code, 404)
+        self.assertEqual(save(smoothing=2).status_code, 422)
+        self.assertEqual(client.patch("/api/chart-view", json={}).status_code, 409)
+
+        other = LabTreeStore(self.root / "other")
+        other.init(ProjectConfig(name="Other"))
+        client.post("/api/projects/switch", json={"path": str(other.root)}).raise_for_status()
+        self.assertEqual(save(scaleMode="linear").status_code, 409)
+        self.assertEqual(client.get("/api/state").json()["chart_view"], {})
+        readonly = TestClient(create_app(self.old.root))
+        self.assertEqual(readonly.patch("/api/chart-view", headers={
+            "X-LabTree-Project": readonly.get("/api/state").json()["project_id"],
+        }, json={"scaleMode": "log"}).status_code, 403)
         self.assertEqual(files(self.old.root), self.before)
 
     def test_import_from_exact_cached_revision_and_write_only_to_copy(self):

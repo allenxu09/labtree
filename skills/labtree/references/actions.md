@@ -3,10 +3,13 @@
 Use the project-local binary. `labtree --repo PATH missions ID` returns the current
 goal, permissions selected for the mission, pending questions, tasks and evidence.
 Inspect `labtree autonomy schema` before writing. Pass one JSON object per action.
+Use the operator's assigned role. When a decision ID is returned, no worker has
+been queued. The operator can assign or defer it in the workbench. See
+[the conversation guide](conversation.md) for delegation and receipts.
 
 ```sh
 labtree --repo PATH action ID '{"op":"idea","text":"Try a smaller model","mechanism":"regularization","probe":"one fold"}'
-labtree --repo PATH action ID '{"op":"dispatch","kind":"agent","context":"fresh","instruction":"Find a distinct failure mechanism"}'
+labtree --repo PATH action ID '{"op":"dispatch","kind":"agent","role":"explore","context":"fresh","instruction":"Find a distinct failure mechanism"}'
 labtree --repo PATH report ID
 ```
 

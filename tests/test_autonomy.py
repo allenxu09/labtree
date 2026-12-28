@@ -66,6 +66,95 @@ class AutonomyTest(unittest.TestCase):
         client.headers["Authorization"] = "Bearer " + (operator(self.store) / "token").read_text()
         return client
 
+    def test_local_command_is_private_scoped_and_obeys_run_limits(self):
+        from click.testing import CliRunner
+
+        from labtree.cli import main
+
+        def submit():
+            return CliRunner().invoke(main, [
+                "--repo", str(self.store.root), "run", "--goal", self.mid, "--version", "demo",
+                "--", sys.executable, "-c",
+                "import os,pathlib,sys; pathlib.Path(os.environ['LABTREE_OUTPUT'],'proof.txt').write_text(sys.argv[1])",
+                "spaces & literal $SYMBOL",
+            ])
+
+        self.store.add_node(node_id="demo", title="Demo")
+        authorize(self.store, Access(providers=["agy"]))
+        with database(self.store) as db:
+            self.mid = service.start(self.store, db, Start(goal="Demo", providers=["agy"], limits=Budget(runs=1)),
+                                     discussion=True)
+        with patch.object(scheduler, "ensure_worker", return_value={"running": True}):
+            self.assertNotEqual(submit().exit_code, 0)
+            authorize(self.store, Access(providers=["agy"], native_agent=True))
+            queued = submit()
+            self.assertEqual(queued.exit_code, 0, queued.output)
+            job = json.loads(queued.output)["task"]
+            self.assertIn("exhausted", submit().output)
+        self.assertNotIn("literal", json.dumps(self.state()))
+        self.assertEqual(len(self.advance()), 1)
+        self.assertEqual(self.state()["tasks"][0]["state"], "done")
+        self.assertEqual((evidence.output_dir(self.store,job)/"proof.txt").read_text(), "spaces & literal $SYMBOL")
+        with database(self.store) as db:
+            self.mid = service.start(self.store, db, Start(goal="Disabled", providers=["agy"], limits=Budget(runs=0)),
+                                     discussion=True)
+        self.assertIn("exhausted", submit().output)
+        self.assertEqual(self.state()["mission"]["state"],"discussion")
+        self.assertFalse(self.state()["tasks"])
+
+    def test_project_chat_has_no_round_and_cli_delegation_stays_on_goal(self):
+        from click.testing import CliRunner
+
+        from labtree.cli import main
+
+        authorize(self.store, Access(providers=["agy", "claude"], native_agent=True))
+        with database(self.store) as db:
+            project = service.project_chat(self.store, db)
+            goal = service.start(self.store, db, Start(goal="Explore", providers=["agy","claude"],
+                subagent={"provider":"claude","model":"sonnet","effort":"high"}), discussion=True)
+        self.mid = project
+        self.send("change", reason="model", models={"agy":"carbon"})
+        with self.assertRaisesRegex(ValueError,"项目对话"):
+            self.send("change", reason="bad", goal="v7")
+        with self.assertRaisesRegex(ValueError,"项目对话"):
+            self.send("next_round", instruction="start", limits={"runs":1})
+        payload=json.dumps({"op":"dispatch","kind":"agent","instruction":"check"})
+        def call(mid):
+            return CliRunner().invoke(main,["--repo",str(self.store.root),"action",mid,payload,"--start","--key","verify"])
+        with patch.object(scheduler,"ensure_worker") as worker:
+            self.assertNotEqual(call(project).exit_code,0)
+            first=call(goal)
+            self.assertEqual(first.exit_code,0,first.output)
+            self.assertEqual(first.output,call(goal).output)
+            worker.assert_called_once()
+        self.assertEqual(self.state()["tasks"],[])
+        self.mid=goal
+        jobs=self.state()["tasks"]
+        self.assertEqual(len(jobs),1)
+        self.assertEqual(jobs[0]["kind"],"agent")
+        self.assertEqual(jobs[0]["request"]["provider"],"claude")
+        self.assertEqual(jobs[0]["request"]["effort"],"high")
+        self.assertEqual(jobs[0]["request"]["model"],"sonnet")
+
+    def test_shared_results_reach_progress_without_private_turns_or_paths(self):
+        from labtree.autonomy import progress
+        from labtree.autonomy.storage import record
+
+        self.store.add_node(node_id="a", title="A")
+        with database(self.store) as db:
+            other=service.start(self.store, db, Start(goal="Other",mode="manual"))
+            goal=service.start(self.store, db, Start(goal="Current",mode="manual",scope={"nodes":["a"]}))
+            record(db,other,"lead",{"text":"private another user request"})
+            record(db,other,"lead_reply",{"text":"private response"})
+            record(db,other,"score",{"node":"a","origin":"program","values":{"recall":.72},"protocol":"holdout"})
+            record(db,other,"artifact",{"node":"a","name":"result.csv","path":"private/results.csv"})
+            record(db,other,"score",{"node":"unrelated","values":{"recall":.61}})
+            summary=progress.overview(self.store,db,goal)
+            self.assertEqual([r["values"] for r in summary["scores"]],[{"recall":.72}])
+            self.assertEqual(summary["scores"][0]["goal"],other)
+            self.assertEqual(summary["artifacts"][0]["name"],"result.csv")
+            self.assertNotIn("private",json.dumps(summary))
+
     def test_finished_follow_up_is_single_read_only_and_keeps_original_deadline(self):
         cli = self.bin / "codex"
         cli.write_text(
@@ -201,6 +290,55 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
         with patch.dict(os.environ, CODEX_HOME=str(self.root)):
             self.assertEqual(client.get(path).json(), {"example": ["medium"]})
 
+    def test_agy_model_picker_separates_acp_levels_and_keeps_named_variants(self):
+        client = self.project_client()
+        path = "/api/autonomy/models/agy"
+        sample = (
+            "Fetching available models...\n"
+            "example-high\tExample (High)\n"
+            "example-xhigh\tExample (Extra)\n"
+            "orchestrator-neon\tOrchestrator (Neon)\n"
+            "standalone-high\tStandalone\n"
+        )
+        with patch("labtree.autonomy.agents.subprocess.check_output", return_value=sample) as read:
+            self.assertEqual(client.get(path + "?details=true").status_code, 403)
+            read.assert_not_called()
+            authorize(self.store, Access(providers=["agy"]))
+            self.assertIn("example-high", client.get(path).json())
+            result = client.get(path + "?details=true").json()
+            self.assertEqual(result["source"], "runtime")
+            self.assertEqual(result["names"], {
+                "example": "Example",
+                "orchestrator-neon": "Orchestrator (Neon)",
+                "standalone-high": "Standalone",
+            })
+            self.assertEqual(result["levels"]["example"], ["high", "xhigh"])
+            self.assertEqual(read.call_count, 2)
+
+    def test_agy_local_suggestions_only_for_local_workbench(self):
+        from labtree.autonomy import profiles
+        authorize(self.store, Access(providers=["agy"]))
+        client = TestClient(isolated_app(self.store), client=("127.0.0.1", 50000))
+        client.headers["Authorization"] = self.project_client().headers["Authorization"]
+        path = "/api/autonomy/models/agy?details=true"
+        def catalog(args, **kwargs):
+            self.assertEqual(args, ["agy", "models"])
+            if kwargs["env"]["HOME"] == str(profiles.directory("agy")):
+                raise subprocess.CalledProcessError(1, args, stderr=b"private details")
+            return "demo-low\tDemo (Low)\n"
+
+        with patch("labtree.autonomy.agents.subprocess.check_output", side_effect=catalog) as read:
+            self.assertEqual(client.get(path).json()["source"], "unavailable")
+            self.assertEqual(read.call_count, 1)
+            response = client.get(path, headers={"sec-fetch-site": "same-origin"})
+            self.assertEqual(response.json(), {
+                "source": "local", "names": {"demo": "Demo"}, "levels": {"demo": ["low"]},
+            })
+            self.assertEqual(profiles.environment("agy")["HOME"], str(profiles.directory("agy")))
+            self.assertEqual(client.get(path, headers={"sec-fetch-site": "same-origin"}).json(), response.json())
+            self.assertEqual(read.call_count, 3)
+            self.assertEqual(client.get(path).json()["source"], "unavailable")
+
     def test_rejected_fork_does_not_dispatch_on_an_unrelated_existing_node(self):
         from labtree.autonomy import agents, runner
         from labtree.autonomy.storage import find
@@ -265,6 +403,35 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
         self.assertNotIn("description with spaces", errors[0]["reason"])
         self.assertEqual(errors[2]["node"], "existing")
         self.assertIn("verdict.status", errors[3]["field"])
+
+    def test_agy_effort_follows_only_the_selected_model(self):
+        authorize(self.store, Access(providers=["agy"]))
+        cli = self.bin / "agy"
+        cli.write_text(
+            "#!" + sys.executable + "\n"
+            + r"""
+import json,sys
+args=sys.argv
+model=args[args.index("--model")+1]
+level=args[args.index("--effort")+1] if "--effort" in args else ""
+assert (model,level) in {("carbon",""), ("neon","xhigh"), ("sonnet","medium")}, (model,level)
+print(json.dumps({"event":"result","result":{"status":"SUCCESS","response":'{"summary":"ok"}'}}))
+"""
+        )
+        cli.chmod(0o700)
+        self.start(
+            providers=["agy"], models={"agy":"neon"}, efforts={"agy":"xhigh"},
+            subagent={"provider":"agy","model":"carbon"}, limits=Budget(parallel=3),
+        )
+        for overrides in ({}, {"model":"neon"}, {"model":"sonnet","effort":"medium"}):
+            self.send("dispatch", kind="agent", instruction="check", context="fresh", **overrides)
+        self.advance()
+        view = self.state()
+        self.assertEqual([t["state"] for t in view["tasks"]], ["done"]*3)
+        self.assertEqual(
+            {(e["body"]["model"],e["body"]["effort"]) for e in view["events"] if e["kind"]=="provider"},
+            {("carbon",""), ("neon","xhigh"), ("sonnet","medium")},
+        )
 
     def test_lead_and_child_runtime_routing(self):
         providers = ["codex", "claude", "agy"]
@@ -375,6 +542,31 @@ else:
             proc.terminate()
             proc.wait(timeout=5)
         self.assertFalse(scheduler.worker_status(self.store)["running"])
+
+    def test_versions_can_be_linked_to_two_goals_without_sharing_activity(self):
+        self.start()
+        first = self.mid
+        self.send("fork", node="baseline", title="First version")
+        self.send("fork", node="sibling", title="Second version")
+        idea = self.send("idea", text="Existing idea")
+        self.start(draft=True, scope={"ideas":[idea]})
+        client = self.project_client()
+        url = f"/api/autonomy/missions/{self.mid}/actions"
+        def link(nodes):
+            return client.post(url, json={"op":"change", "scope":{"nodes":nodes}, "reason":"选择关联版本"})
+
+        def versions():
+            return {m["id"]:m["version_ids"] for m in client.get("/api/autonomy").json()["missions"]}
+
+        self.assertEqual(link(["baseline"]).status_code, 200)
+        self.assertEqual(versions(), {first:["baseline","sibling"], self.mid:["baseline"]})
+        self.assertEqual(self.state()["mission"]["spec"]["scope"]["ideas"], [idea])
+        self.assertFalse(self.state()["tasks"])
+        self.assertEqual(link(["missing"]).status_code, 409)
+        self.assertEqual(versions()[self.mid], ["baseline"])
+        self.assertEqual(link([]).status_code, 200)
+        self.assertEqual(versions(), {first:["baseline","sibling"], self.mid:[]})
+        self.assertEqual(len(self.store.load_nodes()), 2)
 
     def test_project_memory_and_scoped_launch_revalidate_authorization(self):
         self.start()
@@ -616,22 +808,22 @@ print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":
         resources.release("one")
         self.assertEqual(resources.reserve(self.store, "two", t, 1), ["0"])
 
-    def test_provider_quota_fallback_does_not_replay_edits(self):
+    def test_named_provider_quota_failure_never_silently_falls_back(self):
         (self.bin / "codex").write_text("#!/bin/sh\necho 'quota exceeded' >&2\nexit 1\n")
         (self.bin / "agy").write_text("#!" + sys.executable + "\n" + FIXTURE)
         for tool in self.bin.iterdir():
             tool.chmod(0o700)
         authorize(self.store, Access(providers=["codex", "agy"]))
         self.start(providers=["codex", "agy"])
-        self.send("dispatch", kind="agent", context="fresh", instruction="alternate")
+        self.send("dispatch", kind="agent", provider="codex", context="fresh", instruction="alternate")
         self.send("fork", node="example", title="example")
-        self.send("dispatch", kind="agent", edit=True, node="example", instruction="edit")
+        self.send("dispatch", kind="agent", provider="codex", edit=True, node="example", instruction="edit")
         self.advance()
         view = self.state()
         self.assertEqual(
-            [(t["provider"], t["state"]) for t in view["tasks"]], [("agy", "done"), ("codex", "failed")]
+            [(t["provider"], t["state"]) for t in view["tasks"]], [("codex", "failed"), ("codex", "failed")]
         )
-        self.assertEqual(len([e for e in view["events"] if e["kind"] == "fallback"]), 1)
+        self.assertFalse([e for e in view["events"] if e["kind"] == "fallback"])
 
     def test_evaluator_version_and_branch_blocker(self):
         target = Target(
@@ -804,7 +996,7 @@ else:
             targets={"local": Target(commands={"check": [sys.executable, "experiment.py"]})},
         )
         authorize(self.store, policy)
-        self.start(mode="autonomous", providers=["codex"])
+        self.start(mode="autonomous", providers=["codex"], subagent={"provider":"codex"})
         for _ in range(5):
             self.advance()
         view = self.state()
@@ -924,7 +1116,7 @@ Path(os.environ['LABTREE_OUTPUT'],'result').write_text('step 8')
         self.advance()
         self.assertIn("budget exhausted", self.state()["tasks"][-1]["summary"])
 
-    def test_structured_failure_cooldown_and_preserving_an_edit(self):
+    def test_structured_failure_preserves_an_edit_for_named_handoff(self):
         codex = self.bin / "codex"
         codex.write_text(
             "#!"
@@ -957,15 +1149,15 @@ print('{"event":"result","result":{"status":"OK","response":"ok"}}')
         authorize(self.store, Access(providers=providers))
         self.start(providers=providers)
         self.send("fork", node="a", title="candidate")
-        failed = self.send("dispatch", kind="agent", instruction="edit", edit=True, node="a")
-        self.send("dispatch", kind="agent", instruction="read")
+        failed = self.send("dispatch", kind="agent", provider="codex", instruction="edit", edit=True, node="a")
+        self.send("dispatch", kind="agent", provider="agy", instruction="read")
         self.advance()
         self.assertEqual(
             [(t["provider"], t["state"]) for t in self.state()["tasks"]],
             [("codex", "failed"), ("agy", "done")],
         )
         new = self.send("handoff", task=failed, provider="agy", instruction="finish")
-        self.send("dispatch", kind="agent", instruction="read")
+        self.send("dispatch", kind="agent", provider="agy", instruction="read")
         self.advance()
         with database(self.store) as db:
             old, _, continued, last = tasks(db, self.mid, private=True)
@@ -1000,7 +1192,7 @@ print('{"type":"result","result":"ok"}')
             targets={"local": Target(commands={"check": [sys.executable, "-c", check]})},
         )
         authorize(self.store, policy)
-        self.start(providers=providers)
+        self.start(providers=providers,subagent={"provider":"codex","rules":{"recover":{"provider":"claude"}}})
         self.send("fork", node="transfer", title="test")
         first = self.send("dispatch", kind="agent", node="transfer", edit=True, instruction="prepare")
         self.send(
@@ -1021,7 +1213,7 @@ print('{"type":"result","result":"ok"}')
         self.send("memory", kind="fact", text="小样本训练需要复验")
         for i in range(16):
             self.send("memory", kind="experience", text=f"Other topic {i}")
-        source = self.send("dispatch", kind="agent", instruction="小样本训练")
+        source = self.send("dispatch", kind="agent", provider="codex", instruction="小样本训练")
         vote = self.send("feedback", kind="choice", targets=["a", "b"], winner="a", scope="project")
         with database(self.store) as db:
             cmd = parse_command.validate_python(
@@ -1051,9 +1243,9 @@ print('{"type":"result","result":"ok"}')
         )
         self.start(providers=providers, limits=Budget(turns=2))
         with self.assertRaises(ValueError):
-            self.send("sample", count=3, instruction="fail as a unit")
+            self.send("sample", count=3, instruction="fail as a unit", providers=providers)
         self.assertFalse(self.state()["tasks"])
-        self.send("sample", count=2, instruction="try", perspectives=["speed", "size"])
+        self.send("sample", count=2, instruction="try", perspectives=["speed", "size"], providers=providers)
         self.advance()
         left, right = self.state()["ideas"]
         self.send("fork", node="a", title="left", idea=left["id"])
@@ -1081,7 +1273,8 @@ print('{"type":"result","result":"ok"}')
             path.chmod(0o700)
         providers = ["codex", "agy", "claude"]
         authorize(self.store, Access(providers=providers))
-        self.start(providers=providers, mode="autonomous", ideas_only=True)
+        self.start(providers=providers, mode="autonomous", ideas_only=True,
+                   subagent={"rules":{"explore":{"provider":"claude"},"review":{"provider":"agy"}}})
         self.send("memory", kind="preference", text="historical-secret")
         self.assertEqual(len(self.advance()), 1)
         self.assertEqual(self.state()["mission"]["state"], "waiting", self.state())
@@ -1111,7 +1304,7 @@ if name == "codex":
         body = {"summary": "two candidates", "next":"finish"}
     else:
         body = {"summary":"sample", "actions":[
-            {"op":"dispatch","kind":"agent","context":"fresh","instruction":"explore","provider":provider}
+            {"op":"dispatch","kind":"agent","context":"fresh","instruction":"explore","role":"explore" if provider=="claude" else "review","provider":provider}
             for provider in ("claude","agy")], "next":"wait"}
     print(json.dumps({"type":"thread.started","thread_id":"fixture"}))
     print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":json.dumps(body)}}))

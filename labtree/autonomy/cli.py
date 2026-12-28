@@ -3,27 +3,47 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 from functools import wraps
 from pathlib import Path
 
 import click
+from pydantic import TypeAdapter
 
 from labtree.store import LabTreeStore, find_repo_root
 
 from . import (
     agents,
     batches,
+    cooperation,
+    dialogues,
     evidence,
+    exploration,
     insights,
     profiles,
+    progress,
     resources,
+    routing,
     scheduler,
     service,
 )
-from .schema import Access, Batch, BudgetPreview, Control, Message, Start, parse_command
-from .storage import access_for, authorize, database, find, operator, rows
+from .schema import (
+    Access,
+    Batch,
+    BudgetPreview,
+    Control,
+    Dispatch,
+    Message,
+    Role,
+    Route,
+    Start,
+    parse_command,
+)
+from .storage import access_for, authorize, database, find, operator, record
+from .storage import mission as load_mission
 
 
 def command(fn):
@@ -54,22 +74,33 @@ def group():
 
 @group.command("enable")
 @click.option("--policy", type=click.Path(path_type=Path, exists=True, dir_okay=False))
+@click.option("--native-agent/--restricted", default=None, help="Trust the configured agents with native shell and file access for this project.")
 @command
-def enable(store, policy):
+def enable(store, policy, native_agent):
     """Authorize exactly this project. Default permissions grant no providers or commands."""
-    if not policy and (operator(store) / "access.json").exists():
-        return "Already enabled. Supply --policy to replace the allowlist."
-    access = Access.model_validate_json(policy.read_text()) if policy else Access()
+    if policy:
+        access = Access.model_validate_json(policy.read_text())
+    elif (operator(store) / "access.json").exists():
+        if native_agent is None:
+            return "Already enabled. Supply --policy to replace the allowlist."
+        access = access_for(store)
+    else:
+        access = Access()
+    if native_agent is not None:
+        access.native_agent = native_agent
     authorize(store, access)
     return f"Enabled {store.root}. No jobs started."
 
 
 @group.command("login")
 @click.argument("provider", type=click.Choice(["codex", "claude", "agy"]))
-@click.option("--status", is_flag=True, help="Only check the isolated login.")
+@click.option("--status", is_flag=True, help="Check sign-in without starting an interactive login.")
+@click.option("--profile", type=click.Choice(["local", "isolated"]), help="Use this agy login for this LabTree home after a successful check.")
 @command
-def login(store, provider, status):
-    """Sign into the LabTree CLI profile without opening a model session."""
+def login(store, provider, status, profile):
+    """Sign in or check the CLI login without opening a model session."""
+    if profile and provider != "agy":
+        raise ValueError("--profile applies only to agy")
     if provider not in access_for(store).providers:
         raise ValueError("Choose an authorized provider")
     args = {
@@ -77,9 +108,13 @@ def login(store, provider, status):
         "claude": ["claude", "auth", "status" if status else "login"],
         "agy": ["agy", "login", "--status"] if status else ["agy", "login"],
     }
-    result = subprocess.run(args[provider], env=profiles.environment(provider), check=False)
+    env = profiles.environment(provider, agy_local=profile == "local" if profile else None)
+    result = subprocess.run(args[provider], env=env, check=False)
     if result.returncode:
         raise click.ClickException(f"Check the LabTree login with labtree autonomy login {provider}")
+    if profile:
+        profiles.set_local_agy(profile == "local")
+        return f"LabTree agy profile: {profile}"
 
 
 @group.command("token")
@@ -106,6 +141,48 @@ def serve(store, port):
     from .api import isolated_app
 
     uvicorn.run(isolated_app(store), host="127.0.0.1", port=port, log_level="warning")
+
+
+@group.command("follow")
+@click.argument("source", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--through", type=click.IntRange(min=0), help="Verified number of source events already imported.")
+@command
+def follow(store, source, through):
+    """Follow a previously imported project's records without updating the source."""
+    from labtree.legacy import follow_source
+
+    follow_source(store, source, through)
+    return "Following project records read-only."
+
+
+@click.command("progress")
+@click.option("--goal", envvar="LABTREE_GOAL")
+@click.option("--version")
+@command
+def project_progress(store, goal, version):
+    """Inspect current project, linked versions, measurements and managed activity."""
+    with database(store, write=False) as db:
+        return progress.overview(store, db, goal, version=version)
+
+
+@click.command("curves")
+@click.argument("node")
+@click.option("--metric", help="Only include this metric key.")
+@click.option("--last", default=10, type=click.IntRange(1,1000), show_default=True)
+@command
+def inspect_curves(store, node, metric, last):
+    """Get measured series by version, without commands or model configuration."""
+    from labtree.metrics import effective_node_config, load_curves_from_dir
+
+    item=store.get_node(node)
+    if not item:
+        raise ValueError("Unknown project version")
+    cfg=effective_node_config(store.load_config(),item)
+    data=load_curves_from_dir(store.root,item.metrics_source,cfg)
+    return {"node":node,"metrics":[s["key"] for s in data["available_metrics"]],
+            "series":[{"arm":s["arm"],"regime":s["regime"],
+                       "metrics":{k:v[-last:] for k,v in s["metrics"].items() if not metric or k==metric}}
+                      for s in data["series"]]}
 
 
 @group.command("reconnect")
@@ -187,6 +264,8 @@ def schema(store):
         "budget_preview": BudgetPreview.model_json_schema(),
         "actions": parse_command.json_schema(),
         "policy": Access.model_json_schema(),
+        "conversation": dialogues.Edit.model_json_schema(),
+        "routing": TypeAdapter(dict[Role, Route]).json_schema(),
     }
 
 
@@ -234,16 +313,208 @@ def start(store, mission):
     return {"id": mission, "worker": status}
 
 
+def _start_assignment(store, db, goal, cmd):
+    if not access_for(store).native_agent:
+        raise ValueError("此项目未启用本机 Agent 完整权限。")
+    if dialogues.hidden(goal):
+        raise ValueError("请指定目标，项目对话没有实验预算。")
+    row, spec = load_mission(db, goal)
+    if row["state"] == "discussion" and spec.mode == "assisted":
+        # The CLI invocation is itself the dispatch. No second Lead is needed.
+        service.validate_spec(store, spec)
+        service.check_scope(store, db, spec.scope)
+        db.execute("UPDATE missions SET state='active' WHERE id=?", (goal,))
+        record(db, goal, "round", {"instruction": cmd.instruction, "limits": spec.limits.model_dump()})
+
+
+def caller(db, goal):
+    task = os.getenv("LABTREE_TASK")
+    bound = os.getenv("LABTREE_GOAL")
+    if not task and not bound:
+        return "human", None
+    if not task:
+        load_mission(db, bound)
+        linked = dialogues.by_channel(db, bound)
+        if goal != bound and (
+            not dialogues.hidden(bound) or (linked and linked["goals"] and goal not in linked["goals"])
+        ):
+            raise ValueError("只能在当前对话关联的目标中派发。")
+        return "native", bound
+    origin = find(db, "tasks", task)
+    channel = origin["mission"]
+    if bound != channel or origin["state"] != "running":
+        raise ValueError("任务已结束或不属于这个项目。")
+    if channel != goal:
+        linked = dialogues.by_channel(db, channel)
+        if (
+            not dialogues.hidden(channel)
+            or origin["kind"] != "lead"
+            or (linked and linked["goals"] and goal not in linked["goals"])
+        ):
+            raise ValueError("只能在当前对话关联的目标中派发。")
+    return task, channel
+
+
+def submit_work(store, goal, cmd, key, *, thread=None, start=False):
+    with database(store) as db:
+        source, channel = caller(db, goal)
+        if thread:
+            target = dialogues.get(db, thread)
+            if target["archived"] or (channel and channel != target["channel"]):
+                raise ValueError("不能转移到这条对话。")
+            channel = target["channel"]
+        replay = (
+            key
+            and db.execute("SELECT 1 FROM receipts WHERE mission=? AND request_id=?", (goal, key)).fetchone()
+        )
+        if start and not replay:
+            _start_assignment(store, db, goal, cmd)
+        ident = service.apply(store, db, goal, cmd, source, request_id=key, channel=channel)
+    if start and not replay and not ident.startswith("decision-"):
+        scheduler.ensure_worker(store)
+    return ident
+
+
 @click.command()
 @click.argument("mission")
 @click.argument("payload")
 @click.option("--key", help="Idempotency key for retrying a write.")
+@click.option("--start", is_flag=True, help="Dispatch or sample directly on a trusted goal, and ensure its worker is running.")
 @command
-def action(store, mission, payload, key):
+def action(store, mission, payload, key, start):
     """Apply one validated action, supplied as JSON or @filename."""
     cmd = parse_command.validate_python(read_json(payload))
-    ident = scheduler.submit_action(store, mission, cmd, key)
-    return ident
+    if start and cmd.op not in ("dispatch", "sample"):
+        raise ValueError("--start 只适用于 dispatch 和 sample。")
+    if start or os.getenv("LABTREE_TASK") or os.getenv("LABTREE_GOAL"):
+        return submit_work(store, mission, cmd, key, start=start)
+    return scheduler.submit_action(store, mission, cmd, key)
+
+
+@click.command()
+@click.argument("instruction")
+@click.option("--goal", envvar="LABTREE_GOAL", required=True)
+@click.option("--thread", help="Conversation to receive results, defaults to the caller.")
+@click.option("--role", type=click.Choice(list(routing.NAMES)), default="any")
+@click.option("--provider", type=click.Choice(["codex", "claude", "agy"]))
+@click.option("--model", default="")
+@click.option("--effort", default="")
+@click.option("--context", type=click.Choice(["fresh", "focused", "informed", "review"]), default="informed")
+@click.option("--node")
+@click.option("--input", "inputs", multiple=True, help="Public evidence ID, repeatable.")
+@click.option("--key", help="Use the same key to retry an assignment without repeating it.")
+@click.option(
+    "--wait", type=click.IntRange(1, 3600), help="Wait up to N seconds. A timeout leaves work running."
+)
+@command
+def delegate(
+    store, instruction, goal, thread, role, provider, model, effort, context, node, inputs, key, wait
+):
+    """Delegate a named role with a durable return address, without starting another Lead."""
+    cmd = Dispatch(
+        kind="agent",
+        role=role,
+        instruction=instruction,
+        node=node,
+        inputs=list(inputs),
+        context=context,
+        provider=provider,
+        model=model,
+        effort=effort,
+    )
+    bound = os.getenv("LABTREE_GOAL")
+    if bound and dialogues.hidden(bound) and bound == goal:
+        with database(store, write=False) as db:
+            linked = dialogues.by_channel(db, bound)
+            goals = linked["goals"] if linked else []
+            if len(goals) != 1:
+                raise ValueError("请用 --goal 指定一个目标。")
+            goal = goals[0]
+    if wait and os.environ.get("LABTREE_TASK"):
+        with database(store, write=False) as db:
+            _, spec = load_mission(db, goal)
+            if (spec.limits.parallel or 64) <= db.execute(
+                "SELECT count(*) FROM tasks WHERE mission=? AND state IN ('starting','running','unknown')",
+                (goal,),
+            ).fetchone()[0]:
+                raise ValueError("没有空余并行名额，请异步委派并用 inbox 查看回执。")
+    ident = submit_work(store, goal, cmd, key, thread=thread, start=True)
+    deadline = time.monotonic() + (wait or 0)
+    while True:
+        with database(store, write=False) as db:
+            if ident.startswith("decision-"):
+                return {
+                    "decision": ident,
+                    "state": "needs_route",
+                    "question": service.scoped(db, goal, ident)["text"],
+                }
+            meta = cooperation.assignment(db, ident)
+            row = find(db, "tasks", ident)
+            result = {
+                "task": ident,
+                "work": meta["work"],
+                "goal": goal,
+                "state": row["state"],
+                "provider": meta["provider"],
+            }
+            if row["state"] not in ("starting", "running", "queued"):
+                return result | {"summary": row["summary"]}
+        if time.monotonic() >= deadline:
+            return result
+        time.sleep(0.25)
+
+
+@click.command()
+@click.argument("thread", required=False)
+@click.option("--after", type=click.IntRange(0), default=0)
+@click.option("--work", help="Filter by registered work ID.")
+@command
+def inbox(store, thread, after, work):
+    """Read public receipts in sequence. Keep the returned cursor to poll incrementally."""
+    with database(store, write=False) as db:
+        channel = dialogues.get(db, thread)["channel"] if thread else os.getenv("LABTREE_GOAL")
+        if not channel:
+            raise ValueError("请指定对话。")
+        if os.getenv("LABTREE_TASK"):
+            _, origin = caller(db, channel)
+            if channel != origin:
+                raise ValueError("只能读取当前对话的回执。")
+        items = cooperation.inbox(db, channel, after)
+        return {
+            "cursor": items[-1]["seq"] if items else after,
+            "items": [e for e in items if not work or e["body"]["work"] == work],
+            "work": [g for g in cooperation.groups(db, channel) if not work or g["id"] == work],
+        }
+
+
+@click.command("run")
+@click.option("--goal", envvar="LABTREE_GOAL", required=True, help="Goal ID with a run budget.")
+@click.option("--version", required=True, help="Version ID to run in an independent checkout.")
+@click.option("--label", help="Public task description.")
+@click.option("--timeout", type=click.IntRange(min=1))
+@click.option("--gpus", default=0, type=click.IntRange(min=0))
+@click.argument("argv", nargs=-1, type=click.UNPROCESSED, required=True)
+@command
+def run_local(store, goal, version, label, timeout, gpus, argv):
+    """Queue a supervised local job. Pass the exact command after -- without shell expansion."""
+    cmd = Dispatch(kind="run", node=version, target="local", instruction=label or Path(argv[0]).name,
+                   timeout=timeout, gpus=gpus)
+    with database(store) as db:
+        source, channel = caller(db, goal)
+        if channel and source != "native" and find(db, "tasks", source)["kind"] != "lead":
+            raise ValueError("只有负责人可以发起本机命令。")
+        _start_assignment(store, db, goal, cmd)
+        ident = service.queue(
+            store,
+            db,
+            goal,
+            cmd,
+            source if channel else "local",
+            local_args=argv,
+            group=cooperation.plan(db, goal, source, channel),
+        )
+    status = scheduler.ensure_worker(store)
+    return {"task": ident, "worker": status}
 
 
 @click.command()
@@ -263,8 +534,11 @@ def worker(store, once, background):
 def missions(store, mission):
     with database(store, write=False) as db:
         if mission:
-            return evidence.overview(db, mission)
-        return list(rows(db.execute("SELECT * FROM missions ORDER BY created DESC")))
+            state = evidence.overview(db, mission)
+            exploration.annotate(store, db, state)
+            state["work"] = cooperation.groups(db, mission, goal=True)
+            return state
+        return evidence.mission_index(db)
 
 
 @click.command()
@@ -288,6 +562,7 @@ def show(name):
             if name in ("runs", "agents"):
                 return [i for i in state["tasks"] if (i["kind"] == "run") == (name == "runs")]
             if name == "insights":
+                exploration.annotate(store, db, state)
                 return insights.strategies(state) | {"preferences": insights.choices(db, lead=True)}
             if name == "resources":
                 return {"usage": state["usage"], "leases": resources.resources()}
@@ -326,8 +601,66 @@ def toggle(name):
     return change
 
 
+@click.command("talk")
+@click.argument("thread", required=False)
+@click.option("--change", help='A conversation operation, e.g. {"action":"new","title":"Review"}.')
+@click.option("--send", help="Send a message in the selected conversation.")
+@click.option("--key", help="Idempotency key for the change or message.")
+@command
+def talk(store, thread, change, send, key):
+    """List the project's conversations or read one. Messages alone may start a model."""
+    if (change or send is not None) and (os.getenv("LABTREE_TASK") or os.getenv("LABTREE_GOAL")):
+        raise ValueError("请通过 delegate 提交子任务。对话管理由用户操作。")
+    if change and send is not None:
+        raise ValueError("一次只提交一个操作。")
+    if send and send.strip() in ("/clear", "/compact", "/new"):
+        operation = send.strip()[1:]
+        if operation == "new":
+            thread = None
+        change = json.dumps({"action": operation})
+    with database(store, write=bool(change)) as db:
+        if change:
+            result = dialogues.update(
+                store, db, thread, dialogues.Edit.model_validate(read_json(change)), key
+            )
+            return {"id": result["id"], "channel": result["channel"]}
+        if not thread:
+            if send is not None:
+                raise ValueError("请指定对话。")
+            return dialogues.index(db)
+        view = dialogues.snapshot(store, db, thread)
+        if send is None:
+            return view["earlier"] + [
+                e for e in view["events"] if e["kind"] in (*dialogues.PUBLIC, "separator")
+            ]
+    from .schema import Lead
+
+    current = view["mission"]
+    return scheduler.submit_action(
+        store,
+        current["id"],
+        Lead(
+            thread=thread, intent="discuss", text=send, after_completion=current["state"] in service.CHAT_ONLY
+        ),
+        key,
+    )
+
+
 def install(main):
-    for cmd in (group, action, explore, worker, missions, report):
+    for cmd in (
+        group,
+        talk,
+        delegate,
+        inbox,
+        action,
+        explore,
+        worker,
+        missions,
+        report,
+        project_progress,
+        inspect_curves,
+        run_local,
+    ):
         main.add_command(cmd)
     for name in ("agents", "runs", "ideas", "memory", "resources", "insights"):
         main.add_command(show(name))

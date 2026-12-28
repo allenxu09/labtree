@@ -75,7 +75,19 @@ export interface Budget {
 export interface ExplorationScope { nodes: string[]; ideas: string[] }
 
 export type Effort = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
+export type WorkerRole='any'|'explore'|'review'|'rebut'|'verify'|'implement'|'recover';
+export interface WorkerRoute { provider:Provider; model?:string; effort?:Effort; locked?:boolean }
+export type WorkerRules=Partial<Record<WorkerRole,WorkerRoute>>;
+export interface WorkTask {
+  resumable:boolean;
+  task:string; parent:string|null; node:string|null; state:TaskState; provider:Provider|null;
+  instruction:string; role:WorkerRole|'run'; model:string; effort:Effort; context:ContextMode;
+  summary:string; batch:string|null; usage:Record<string,number>; final_revision?:string;
+  started:number|null; ended:number|null; depth:number;
+}
+export interface WorkItem {id:string; goal:string; owner:string; revision:string; tasks:WorkTask[]}
 export interface Subagent {
+  rules?:WorkerRules;
   provider?: Provider | null;
   model?: string;
   effort?: Effort;
@@ -96,6 +108,7 @@ export interface MissionSpec {
 }
 
 export interface MissionRow {
+  version_ids?: string[];
   round?: number;
   round_started?: number;
   id: string;
@@ -152,6 +165,7 @@ export interface AnnotationLocation {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface JournalEvent<T = any> {
+  review?:string[];
   seq: number;
   id: string;
   mission: string;
@@ -301,7 +315,11 @@ export interface AutonomyUsage {
 }
 
 export interface AutonomyNode {
+  queue?: { completed: number; total: number; running: number; step?: number; steps?: number };
   id: string;
+  curve_summary?: import('../types').ResearchNode['curve_summary'];
+  metrics_source?: string | null;
+  metrics?: { arm: string }[];
   parent: string | null;
   contributions?: Record<string, string>;
   title: string;
@@ -317,7 +335,38 @@ export interface AutonomyNode {
   tags?: string[];
 }
 
+export interface Conversation {
+  empty?:boolean;
+  id: string;
+  channel: string;
+  title: string;
+  goals: string[];
+  versions: string[];
+  tags: string[];
+  pinned: boolean;
+  archived: boolean;
+  provider?: Provider;
+  model: string;
+  effort: Effort;
+  busy: boolean;
+  changed: number;
+}
+
+export interface ConversationChange extends Partial<Pick<Conversation,'title'|'goals'|'versions'|'tags'|'archived'|'pinned'|'provider'|'model'|'effort'|'channel'>> {
+  action: 'new'|'edit'|'clear'|'compact'|'switch'|'fork'|'promote';
+  transfer?: 'fresh'|'continue'|'review';
+  note?: string;
+  at?: string;
+  task?: string;
+}
+
 export interface AutonomyIndexResponse {
+  routing?:WorkerRules;
+  conversations?: Conversation[];
+  project_chat?: MissionRow | null;
+  native_agent?: boolean;
+  handoff_edits?:boolean;
+  agy_local?: boolean;
   preview_plan?: {mission: string; cells: BatchCell[]};
   worker?: { running: boolean; pid: number | null };
   targets?: Record<string, { commands: string[]; evaluators: string[]; devices: string[]; remote: boolean; host?: string; reserved?: string[]; hourly_rate?: number | null }>;
@@ -338,7 +387,25 @@ export interface AgentChat {
   error?: string;
 }
 
+export type Outcome='testing'|'deferred'|'insufficient'|'implementation_failed'|'verified'|'refuted';
+export type ReviewKind='claim'|'challenge'|'response'|'recheck'|'dissent'|'conclusion';
+export interface Draw {
+  id:string; work?:string; instruction:string; method:string; count:number; completed:number;
+  failures:number; ideas:string[]; mechanisms:number; new:number; unclassified:number; outcomes:Partial<Record<Outcome,number>>;
+}
+export interface Exploration {
+  ideas:Record<string,{mechanism:string;status:Outcome|'untested'|'recheck';ref?:string;text?:string}>;
+  batches:Draw[];
+  mechanisms:Record<string,number>;
+}
+
 export interface MissionSnapshot {
+  exploration?:Exploration;
+  work?:WorkItem[];
+  directions?:WorkerRules;
+  route_requests?:JournalEvent[];
+  thread?: Pick<Conversation, 'id'|'channel'|'goals'|'tags'|'versions'|'title'>;
+  earlier?: JournalEvent[];
   agent_chat?: AgentChat;
   codex_chat?: Omit<AgentChat, 'provider'>;
   mission: MissionRow;
@@ -397,6 +464,9 @@ export interface StrategyInsight {
     kept: number;
     rejected: number;
     frontier_scores: number;
+    verified?:number;
+    refuted?:number;
+    recheck?:number;
   };
   refs: Record<string, string[]>;
 }
@@ -477,10 +547,15 @@ export interface BatchPlan {
 }
 
 export type AutonomyCommand =
+  | {op:'argument'; kind:ReviewKind; text:string; target?:string; node?:string; evidence?:string[]}
+  | {op:'verification'; text:string; predictions:Record<string,string>; outcomes:Record<string,Outcome>; evidence:string[]}
+  | {op:'regroup'; ideas:string[]; mechanism:string; reason:string}
+  | {op:'assign'; decision:string; route?:WorkerRoute; remember?:boolean}
+  | {op:'takeover'; work:string; thread:string; previous:string}
   | CheckpointBody
   | BatchCommand
   | { op: 'next_round'; instruction: string; limits: Budget }
-  | { op: 'lead'; chat_id?:string; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute' | 'evaluate'; text: string; targets: string[] }
+  | { op: 'lead'; thread?:string; focus?:string; chat_id?:string; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute' | 'evaluate'; text: string; targets: string[] }
   | {
       op: 'idea';
       text: string;
@@ -493,6 +568,7 @@ export type AutonomyCommand =
     }
   | {
       op: 'fork';
+      combine?:string[];
       title: string;
       node: string;
       parent?: string | null;
@@ -515,6 +591,7 @@ export type AutonomyCommand =
     }
   | {
       op: 'dispatch';
+      role?:WorkerRole;
       kind: 'agent' | 'run';
       instruction: string;
       node?: string | null;
@@ -591,6 +668,7 @@ export type AutonomyCommand =
   | {
       op: 'change';
       reason: string;
+      scope?: ExplorationScope;
       goal?: string | null;
       strategy?: string | null;
       mode?: MissionMode | null;
@@ -604,6 +682,8 @@ export type AutonomyCommand =
     }
   | {
       op: 'sample';
+      method?:string;
+      constraints?:string[];
       model?: string;
       effort?: Effort;
       inputs?: string[];

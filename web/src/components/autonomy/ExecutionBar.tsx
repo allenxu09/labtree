@@ -1,379 +1,556 @@
-import { SelectField } from '../ui/controls';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ArrowDown, ArrowUp, AtSign, Bot, ChartNoAxesCombined, Check, ChevronDown, ChevronRight,
+  CircleStop, Ellipsis, GitBranch, History, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Pin, PinOff, Plus, X } from 'lucide-react';
+import { changedChatLogin, taskInstruction } from '../../autonomy/activity';
 import { fileLabel } from '../../autonomy/artifacts';
-import { taskInstruction } from '../../autonomy/activity';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import {
-  ArrowUp, AtSign, Check, Ellipsis, History,
-  Maximize2, Minimize2, Pause, Pin, PinOff, Play, SlidersHorizontal, X,
-} from 'lucide-react';
-import { formatUnixTime, TASK_STATE_META } from '../../autonomy/lineage';
-import type {
-  AutonomyCommand, AutonomyNode, ControlAction, MissionSnapshot, TaskRow,
-} from '../../autonomy/types';
+import { contextMeter } from '../../autonomy/usage';
+import { formatUnixTime, recordedVersionStatus, replyVersions, runProgress, TASK_STATE_META, versionCaption } from '../../autonomy/lineage';
+import type { AutonomyCommand, AutonomyNode, ControlAction, MissionSnapshot, TaskRow } from '../../autonomy/types';
+import type { NavView } from '../Sidebar';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
-import { Surface } from '../ui/layers';
+import { StatusPill } from '../ui/primitives';
 import { MarkdownView } from './MarkdownView';
 import { providerName } from './ActionForm';
+import type { Conversations } from '../../autonomy/useConversations';
+import { routeRequests, WorkPanel } from './WorkPanel';
+import { ThreadLibrary } from './ThreadLibrary';
+import { Surface } from '../ui/layers';
 
 interface ExecutionBarProps {
-  chatLink?: ReactNode;
   snapshot: MissionSnapshot;
+  manager?:Conversations;
+  workspaceGoal?:string;
   nodes: AutonomyNode[];
+  personal: boolean;
+  isDemo: boolean;
+  workerRunning: boolean;
+  project: boolean;
+  projectName: string;
+  modelName?: string;
+  focus?: string;
+  hasRecords: boolean;
+  embedded: boolean;
+  wide:boolean;
+  pinned:boolean;
+  setPinned:(value:boolean)=>void;
+  leadOpen: boolean;
+  setLeadOpen: (value:boolean)=>void;
   incoming: {ids:string[];prompt:string}|null;
   onReceived: () => void;
   message: TaskRow | null;
-  setMessage: (value: TaskRow | null) => void;
-  leadOpen: boolean;
-  setLeadOpen: (value: boolean) => void;
-  pinned: boolean;
-  setPinned: (value: boolean) => void;
-  isDemo: boolean;
-  workerRunning: boolean;
-  onRequestControl: (action: ControlAction, scope?: { node?: string | null; task?: string | null }) => void;
-  onSendMessage: (targets: string[], text: string) => Promise<void>;
-  onExecuteAction: (cmd: AutonomyCommand) => Promise<{ id: string }>;
-  onOrchestrate: () => void;
-  onSettings: () => void;
-  onConversation: () => void;
-  onStart: (id: string) => Promise<unknown>;
+  setMessage: (value:TaskRow|null)=>void;
+  onPage: (page: NavView, node?:string)=>void;
+  onTask: (id:string)=>void;
+  onRequestControl: (action:ControlAction,scope?:{node?:string|null;task?:string|null})=>void;
+  onSendMessage: (targets:string[],text:string)=>Promise<void>;
+  onExecuteAction: (cmd:AutonomyCommand)=>Promise<{id:string}>;
+  onOrchestrate: ()=>void;
+  onSettings: ()=>void;
+  onStart: (id:string)=>Promise<unknown>;
+  onNewGoal: ()=>void;
+  chatLink?:ReactNode;
 }
 
-const intents = {
-  discuss: ['讨论', '和 Lead 讨论…'],
-  suggest: ['建议', '征求建议…'],
-  execute: ['执行', '安排任务…'],
-} as const;
-type Intent = keyof typeof intents;
-type Panel = 'history' | 'refs';
-
 export function canHandoff(task: TaskRow) {
-  return task.kind !== 'run' && ['failed', 'done', 'cancelled', 'interrupted'].includes(task.state)
+  return task.kind !== 'run' && ['failed','done','cancelled','interrupted'].includes(task.state)
     && (!task.request.edit || !!task.final_revision);
 }
 
-export function ExecutionBar({
-  snapshot, chatLink, nodes = [], incoming, onReceived, isDemo, workerRunning, onRequestControl, onSendMessage,
-  onExecuteAction, onOrchestrate, onSettings, onConversation, onStart, message, setMessage, leadOpen, setLeadOpen, pinned, setPinned,
-}: ExecutionBarProps) {
-  const { mission, tasks, events } = snapshot;
-  const { state, spec } = mission;
-  const [referencing, setReferencing] = useState(false);
-  const [full,setFull] = useState(false);
-  const [wide,setWide] = useState(()=>window.matchMedia('(min-width: 1100px)').matches);
-  useEffect(()=>{
-    const screen=window.matchMedia('(min-width: 1100px)');
-    const resize=()=>setWide(screen.matches);
-    screen.addEventListener('change',resize);
-    return ()=>screen.removeEventListener('change',resize);
-  },[]);
-  const shown=leadOpen || !!message;
-  const docked=wide && pinned && !full && !message;
-  const panel:Panel = referencing ? 'refs' : 'history';
-  const [intent, setIntent] = useState<Intent>('discuss');
-  // A task message must never pick up an unfinished prompt intended for the Lead.
-  const [drafts,setDrafts] = useState<Record<string,string>>({});
-  const recipient = message?.id ?? 'lead';
-  const text = drafts[recipient] ?? '';
-  const setText = (value:string) => setDrafts(current=>({...current,[recipient]:value}));
-  const [references, setReferences] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [receipt, setReceipt] = useState('');
-  const [query, setQuery] = useState('');
-  const composer = useRef<HTMLTextAreaElement>(null);
-  const scroll = useRef<HTMLDivElement>(null);
-  const more = useRef<HTMLDetailsElement>(null);
+function Transcript({title, latestQuestion, children}: {
+  title: string;
+  latestQuestion?: string;
+  children: ReactNode;
+}) {
+  const viewport = useRef<HTMLElement>(null);
+  const messages = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const [showJump, setShowJump] = useState(false);
 
+  function jumpToLatest() {
+    const el = viewport.current;
+    if (!el) return;
+    following.current = true;
+    el.scrollTop = el.scrollHeight;
+    setShowJump(false);
+  }
+
+  // Mount inside the dialog portal. Its viewport, Markdown and composer can all
+  // finish sizing after the parent first opens the conversation.
+  useLayoutEffect(() => {
+    const el = viewport.current!;
+    const follow = () => {
+      if (following.current) el.scrollTop = el.scrollHeight;
+    };
+    jumpToLatest();
+    const observer = new ResizeObserver(follow);
+    observer.observe(el);
+    observer.observe(messages.current!);
+    return () => observer.disconnect();
+  }, [latestQuestion]);
+
+  return <div className="relative min-h-0 flex-1">
+    <section className="h-full overflow-y-auto overscroll-contain" ref={viewport} aria-label={title}
+      onScroll={({currentTarget:el}) => {
+        following.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 32;
+        setShowJump(!following.current);
+      }}>
+      <div ref={messages} className="mx-auto flex min-h-full w-full max-w-[808px] flex-col gap-6 px-4 py-6 @[550px]/chat:px-7">
+        {children}
+      </div>
+    </section>
+    {showJump && <Button type="button" variant="outline" size="icon" title="回到最新消息" aria-label="回到最新消息"
+      className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-surface shadow-raised" onClick={jumpToLatest}>
+      <ArrowDown size={16}/>
+    </Button>}
+  </div>;
+}
+
+const compactTokens = new Intl.NumberFormat('en-US', { notation:'compact', maximumSignificantDigits:3 });
+
+function ContextWindow({snapshot, footer=false}: {snapshot:MissionSnapshot;footer?:boolean}) {
+  const meter = contextMeter(snapshot);
+  const fmt = (n:number)=>n.toLocaleString('en-US');
+  const percent=meter?.percent;
+  const label=meter ? fmt(meter.used)+' / '+(meter.total ? fmt(meter.total) : '—') : '— / —';
+  const description=meter ? '最近一次 Lead 回复后的上下文用量，单位为 tokens' : '工具尚未报告当前会话上下文用量';
+  const percentLabel=percent==null?'':percent.toFixed(1)+'%';
+  return <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs tabular-nums text-ink-2"
+    title={description+' · '+label} aria-label={'上下文窗口 '+label+' '+percentLabel}>
+    <svg width="14" height="14" viewBox="0 0 16 16" className="shrink-0 -rotate-90" aria-hidden>
+      <circle cx="8" cy="8" r="6" fill="none" stroke="var(--line-strong)" strokeWidth="2"/>
+      {percent!=null && <circle cx="8" cy="8" r="6" fill="none" className={percent>=85?'text-orange':'text-ink-2'}
+        stroke="currentColor" pathLength="100" strokeWidth="2" strokeDasharray={Math.min(100,percent)+' 100'}/>}
+    </svg>
+    <span>上下文</span>
+    <span className={cn(footer && percent!=null && 'hidden @[530px]/chat:inline')}>{label}</span>
+    {footer && meter?.total && percent!=null && <span className="hidden @[416px]/chat:inline @[530px]/chat:hidden">
+      {compactTokens.format(meter.used)} / {compactTokens.format(meter.total)}
+    </span>}
+    {percentLabel && <span>{percentLabel}</span>}
+  </span>;
+}
+
+export function LeadStatusBar({snapshot,label,onOpen}:{
+  snapshot:MissionSnapshot; label?:string; onOpen:()=>void;
+}) {
+  const waiting=snapshot.tasks.some(t=>t.kind==='lead' && ['starting','running','queued'].includes(t.state));
+  label=label || snapshot.mission.spec.goal;
+  return <footer className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-line bg-surface px-3 pb-[env(safe-area-inset-bottom)] text-copy-13 sm:px-5">
+    <button className="flex min-h-9 min-w-0 items-center gap-2 rounded-md px-1 text-ink-2 hover:text-ink"
+      type="button" title={label} onClick={onOpen} aria-label={'打开 Lead 面板，'+label}>
+      {waiting?<LoaderCircle size={15} className="shrink-0 animate-spin"/>:<PanelRightOpen size={15} className="shrink-0"/>}
+      <span className="shrink-0 font-medium text-ink">{waiting?'处理中':'Lead'}</span>
+      <span className="hidden truncate sm:inline">{label}</span>
+      <kbd className="hidden rounded border border-line px-1.5 text-xs leading-4 text-ink-3 lg:block">⌘ J</kbd>
+    </button>
+    <span className="shrink-0"><ContextWindow snapshot={snapshot}/></span>
+  </footer>;
+}
+
+export function ExecutionBar({
+  snapshot,manager,workspaceGoal,nodes,personal,project,projectName,focus,hasRecords,modelName,isDemo,workerRunning,
+  message,setMessage,embedded,wide,pinned,setPinned,leadOpen,setLeadOpen,incoming,onReceived,
+  onPage,onTask,onRequestControl,onExecuteAction,onSendMessage,onSettings,onOrchestrate,onStart,onNewGoal,chatLink,
+}:ExecutionBarProps) {
+  const {mission,tasks,events}=snapshot;
+  const {spec,state}=mission;
+  const provider=spec.providers[0];
+  const followUp=['discussion','completed','paused','stopped'].includes(state);
+  const active=state==='active'||state==='waiting';
+  const linked=!!snapshot.agent_chat?.enabled;
+  const native=linked&&snapshot.agent_chat?.native;
+  const pending=tasks.find(t=>t.kind==='lead'&&['starting','running'].includes(t.state)) ??
+    tasks.find(t=>t.kind==='lead'&&t.state==='queued');
+  const tools=new Map<string, string[]>();
+  for(const event of events){
+    if(event.kind!=='tool')continue;
+    const {task,name}=event.body;
+    tools.set(task,[...(tools.get(task)??[]),name]);
+  }
+  const ids=new Set([...(snapshot.thread?.versions??[]),...(spec.scope?.nodes??[]),...tasks.map(t=>t.node)]);
+  const related=nodes.filter(n=>project || ids.has(n.id) || n.id===focus).reverse();
+  const goalTitle=manager?.index.missions.find(g=>g.id===workspaceGoal)?.spec.goal;
+  const different=manager&&workspaceGoal&&!manager.current?.goals.includes(workspaceGoal);
+  const title=manager?.current?.title || (project?'对话':spec.goal);
+  const recipient=message?.id??'lead';
+  const draftKey='labtree:draft:'+mission.id+':'+recipient;
+  const [drafts,setDrafts]=useState<Record<string,string>>({});
+  const text=drafts[recipient]??'';
+  const [references,setReferences]=useState<string[]>([]);
+  const [referencing,setReferencing]=useState(false);
+  const [query,setQuery]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const composer=useRef<HTMLTextAreaElement>(null);
+  const more=useRef<HTMLDetailsElement>(null);
+  const visible=embedded||leadOpen||!!message;
+  const [full,setFull]=useState(false);
+  const docked=wide && !embedded && pinned && !full && !message;
+  useEffect(()=>{
+    if(!visible){setFull(false);setReferencing(false)}
+    else if(docked)composer.current?.focus();
+  },[visible,docked]);
+  const nativeCount=events.filter(e=>e.kind==='native_result').length;
+  const managedWork=manager?snapshot.work||[]:[];
+  const requests=manager?routeRequests(manager):[];
+  const activeWork=managedWork.filter(w=>w.tasks.some(t=>!['done','failed','cancelled','interrupted'].includes(t.state)));
+  const conversation=[...(snapshot.earlier??[]),...events].filter(e=>
+    e.kind==='delivery' ? !e.body.batch || !managedWork.some(w=>w.id===e.body.work) :
+    (e.kind==='sample'||e.kind==='sample_card') ? !!manager&&managedWork.some(w=>w.id===e.body.work) :
+    e.kind==='native_result'||e.kind==='separator'||e.kind==='lead' || e.kind==='lead_reply' || (e.kind==='message'&&!e.body.targets?.length));
+  const questions=new Map(conversation.filter(e=>e.kind==='lead').map(e=>[e.id,e.body.focus]));
+  const decisions=events.filter(e=>e.kind==='decision'&&snapshot.pending.includes(e.id));
+  const managed=tasks.filter(t=>t.kind!=='lead');
+  const activeJobs=managed.filter(t=>['starting','running','queued','unknown'].includes(t.state));
+  const lastReply=conversation.at(-1)?.created ?? 0;
+  const recentWork=managed.filter(t=>t.ended && t.ended>lastReply && ['done','failed'].includes(t.state))
+    .sort((a,b)=>(b.ended??0)-(a.ended??0));
+  const update=activeJobs.find(t=>t.state==='unknown') ?? recentWork.find(t=>t.state==='failed') ??
+    activeJobs[0] ?? recentWork[0];
+  const jobs=new Map(tasks.map(t=>[t.id,t]));
+  const titles=new Map(nodes.map(n=>[n.id,n.title]));
+  const refs=[
+    ...nodes.map(n=>({id:n.id,label:n.title,type:'版本'})),
+    ...snapshot.ideas.map(e=>({id:e.id,label:e.body.text,type:'想法'})),
+    ...events.filter(e=>e.kind==='artifact').map(e=>({id:e.id,label:fileLabel(e.body,jobs.get(e.body.run),titles.get(e.body.node)),type:'成果'})),
+    ...tasks.map(t=>({id:t.id,label:taskInstruction(t)||t.id,type:'任务'})),
+  ];
+  const target=nodes.find(n=>n.id===focus);
+  const blocked=!message && (native?'请先退出原生终端':!provider||spec.mode==='manual'?'请先设置模型':
+    !followUp&&!active?'正在结束当前任务':null);
+  const needWorker=active && !personal && !linked && !workerRunning && !isDemo;
+  const setText=(value:string)=>{
+    setDrafts(d=>({...d,[recipient]:value}));
+    try { if (value) sessionStorage.setItem(draftKey,value); else sessionStorage.removeItem(draftKey); } catch {}
+  };
+  useEffect(()=>{
+    try { const saved=sessionStorage.getItem(draftKey); if(saved)setDrafts(d=>({...d,[recipient]:saved})); } catch {}
+  },[draftKey,recipient]);
   useEffect(()=>{
     if(!incoming)return;
-    setIntent('discuss');
-    setReferences(ids=>[...new Set([...ids,...incoming.ids])]);
-    if(incoming.prompt)setDrafts(prev=>({...prev,lead:[prev.lead,incoming.prompt].filter(Boolean).join('\n')}));
+    setReferences(old=>[...new Set([...old,...incoming.ids])]);
+    if(incoming.prompt)setText([text,incoming.prompt].filter(Boolean).join('\n'));
     onReceived();
+    composer.current?.focus();
   },[incoming,onReceived]);
-  const terminal = ['discussion', 'completed', 'stopped', 'stopping'].includes(state);
-  const followUp = (state === 'completed' || state === 'discussion') && spec.mode !== 'manual' && spec.providers.length > 0;
-  const linked = !!snapshot.agent_chat?.enabled && (intent!=='execute' || followUp);
-  const responding = (followUp || linked) && tasks.some(t => t.kind === 'lead' && ['queued','starting','running'].includes(t.state));
-  const currentIntent = followUp && intent === 'execute' ? 'discuss' : intent;
-  const active = state === 'active' || state === 'waiting';
-  const offline = !linked && !workerRunning && !isDemo && active && spec.mode !== 'manual';
-  const configureModel = active && spec.mode !== 'manual' && !spec.providers.length;
-  const canStart = !configureModel && offline;
-  const blocked = events.some((e) => e.kind === 'decision' && snapshot.pending.includes(e.id) && e.body.blocking && !e.body.node);
-  const native = linked && snapshot.agent_chat?.native;
-  const leadReason = native ? '退出原生界面后可发送' : responding ? 'Lead 正在回复…' : followUp ? '' : state === 'draft' ? '启动后可讨论' : terminal ? '本次探索已结束' :
-    spec.mode === 'manual' ? '手动模式仅记录实验' : !active ? '恢复后可讨论' :
-    !spec.providers.length ? '请先配置模型' : '';
-  const waiting = new Set(events.filter(e=>e.kind==='codex_waiting').map(e=>e.body.task));
-  const conversation = events.filter((e) => e.kind === 'lead' || e.kind === 'lead_reply' || e.kind === 'message');
-  const jobs = new Map(tasks.map(t=>[t.id,t]));
-  const titles = new Map(nodes.map(n=>[n.id,n.title]));
-  const refs = [
-    ...nodes.map((n) => ({ id: n.id, label: n.title, type: '节点' })),
-    ...snapshot.ideas.map((e) => ({ id: e.id, label: e.body.text, type: '想法' })),
-    ...events.filter((e) => e.kind === 'artifact').map((e) => ({ id: e.id, label: fileLabel(e.body,jobs.get(e.body.run),titles.get(e.body.node)), type: '成果' })),
-    ...tasks.map((t) => ({ id: t.id, label: taskInstruction(t) || t.id, type: '任务' })),
-  ];
-  const filtered = refs.filter((r) => (r.label + r.id).toLowerCase().includes(query.toLowerCase()));
-  const open = (next: Panel | null) => {
-    setReferencing(next === 'refs' && !referencing);
-    setQuery('');
-  };
-  const close=()=>{
-    setLeadOpen(false);
-    setMessage(null);
-    setReferencing(false);
-  };
-
-  useEffect(() => {
-    const input = composer.current;
-    if (!input) return;
-    input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 112) + 'px';
-  }, [text,shown,docked]);
-  useEffect(() => {
-    if (panel === 'history' && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [panel, conversation.length, shown, docked]);
-
-  useEffect(() => {
-    setReferencing(false);
-    if (!shown) setFull(false);
-    if (shown) composer.current?.focus();
-  }, [message,leadOpen,docked]);
-  const send = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!text.trim() || text.trim().length>32000 || busy || (!message && (leadReason || (currentIntent === 'execute' && blocked)))) return;
-    setBusy(true);
-    setError('');
-    setReceipt('');
-    try {
-      if (message) {
-        await onSendMessage([message.id], text.trim());
-        setReceipt(isDemo ? '示例仅记录，不会实际发送。' : '已留言，后续调用时可见。');
-        setMessage(null);
-        setLeadOpen(true);
-      } else {
-        await onExecuteAction({ op: 'lead', intent: currentIntent, ...(linked&&snapshot.agent_chat?.provider!=='codex'&&snapshot.agent_chat?.id&&{chat_id:snapshot.agent_chat.id}), ...(followUp && {after_completion: true}), text: text.trim(), targets: references });
-        setIntent('discuss');
-        setReferences([]);
-        setReferencing(false);
-        if (isDemo) setReceipt('示例仅记录，不调用模型。');
-        else if (offline) setReceipt('已入队，启动调度器后处理。');
-      }
+  useEffect(()=>{
+    if(!composer.current)return;
+    composer.current.style.height='auto';
+    composer.current.style.height=Math.min(composer.current.scrollHeight,152)+'px';
+  },[text,visible,docked,full,embedded]);
+  const close=()=>{setLeadOpen(false);setMessage(null);setReferencing(false)};
+  const open=(page:NavView,node?:string)=>{if(!docked)close();onPage(page,node)};
+  const inspect=(id:string)=>{if(manager){manager.inspect(id);return}if(!docked)close();onTask(id)};
+  async function revise(action:'fork'|'clear'|'compact',at?:string){
+    if(!manager||busy)return;
+    setNotice('');setBusy(true);
+    try{await manager.change({action,at})}
+    catch(err){setNotice(err instanceof Error?err.message:'操作失败')}
+    finally{setBusy(false)}
+  }
+  const fill=(prompt:string,refs:string[]=[])=>{if(text)return;setText(prompt);setReferences(refs);setNotice('');composer.current?.focus()};
+  const toggle=(id:string)=>setReferences(prev=>prev.includes(id)?prev.filter(v=>v!==id):[...prev,id]);
+  const send=async(e:FormEvent<HTMLFormElement>)=>{
+    e.preventDefault();
+    if(!text.trim()||busy||text.trim().length>32000)return;
+    if(manager&&['/clear','/compact','/new'].includes(text.trim())){
+      const command=text.trim();
       setText('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '发送失败，请重试。');
-    } finally {
-      setBusy(false);
+      if(command==='/new')manager.show('new');
+      else await revise(command==='/clear'?'clear':'compact');
+      return;
     }
+    if(blocked)return;
+    setBusy(true);setNotice('');
+    try{
+      if(message){
+        await onSendMessage([message.id],text.trim());
+        setMessage(null);
+      }else{
+        await onExecuteAction({op:'lead',intent:'discuss',text:text.trim(),targets:references,
+          ...(focus&&{focus}),...(followUp&&{after_completion:true}),
+          ...(linked&&snapshot.agent_chat?.provider!=='codex'&&snapshot.agent_chat?.id&&{chat_id:snapshot.agent_chat.id})});
+        setReferences([]);
+        if(needWorker)await onStart(mission.id);
+        if(isDemo)setNotice('示例仅记录，不调用模型。');
+      }
+      setText('');setReferencing(false);
+    }catch(err){setNotice(err instanceof Error?err.message:'发送失败，草稿已保留。')}
+    finally{setBusy(false)}
   };
-
-  const start = async () => {
-    setError('');
-    setBusy(true);
-    try {
-      await onStart(mission.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '启动失败，请重试。');
-    } finally {
-      setBusy(false);
-    }
-  };
-  const controls = (action: ControlAction) => {
-    if (more.current) more.current.open = false;
-    close();
-    onRequestControl(action);
-  };
-  const sectionLabel = { history: '与 Lead 对话', refs: '添加引用' };
-  const toggleReference = (id: string) => {
-    setText(text.replace(/@$/, ''));
-    setReferences((prev) => prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]);
-  };
-  const closePanel = () => {
-    const addReferences = panel === 'refs';
-    open(null);
-    if (addReferences) composer.current?.focus();
-  };
-  const buttonStyle = 'max-sm:size-11';
-  const linkStyle = 'inline-flex min-h-8 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-copy-13 text-ink-2 hover:bg-hover hover:text-ink max-sm:min-h-11';
-  const intentHint = message ? '定向留言…' :
-    followUp ? (leadReason || (state==='discussion' ? '与 Lead 讨论这个目标…' : '追问本次结果，不重启实验…')) :
-    !leadReason && offline && intent === 'discuss' ? '问 Lead…' : leadReason || intents[intent][1];
-
-  const title=message?'发送留言':sectionLabel[panel];
-  const actions=!message&&<>
-    <Button variant="ghost" size="icon" className="max-[1099px]:hidden" aria-label={pinned?'取消固定':'固定面板'}
-      title={pinned?'取消固定':'固定面板'} onClick={()=>{setFull(false);setPinned(!pinned)}}>
-      {pinned?<PinOff size={15}/>:<Pin size={15}/>}
-    </Button>
-    <Button variant="ghost" size="icon" aria-label={full?'退出全屏':'全屏对话'} title={full?'退出全屏':'全屏对话'} onClick={()=>setFull(!full)}>
-      {full?<Minimize2 size={15}/>:<Maximize2 size={15}/>}
-    </Button>
-  </>;
-  const content=(
-    <div className="mx-auto flex min-h-0 w-full max-w-[860px] flex-1 flex-col px-4 text-sm"
-      onKeyDown={event=>{
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
-        if (more.current?.open) more.current.open=false;
-        else if (referencing) closePanel();
-        else if (docked) close();
-        else return;
-        event.preventDefault();
-        event.stopPropagation();
-      }}>
-          <section className="flex min-h-0 flex-1 flex-col border-b border-line py-2" aria-label={title}>
-            <div className="mb-1 flex min-h-8 items-center gap-3">
-              <span className="min-w-0 flex-1 truncate text-copy-13 text-ink-2" title={spec.goal}>{spec.goal}</span>
-              {panel === 'history' && chatLink}
-              {panel === 'history' && <Button size="sm" variant="ghost" onClick={()=>{close();onConversation()}}>全部会话</Button>}
-              {panel === 'refs' && <Button size="sm" variant="outline" onClick={closePanel}>完成</Button>}
-            </div>
-            <div ref={scroll} className="min-h-0 flex-1 overflow-auto overscroll-contain text-copy-13">
-              {panel === 'history' && (
-                <div className="space-y-4 py-3">
-                  {!conversation.length && <p className="text-ink-2">尚无对话。可以从一个问题开始。</p>}
-                  {conversation.map((event) => {
-                    const terminalName=event.source==='codex'?'Codex':event.source==='claude'?'Claude Code':event.source==='agy'?'agy':'';
-                    const sender = terminalName ? (event.kind==='lead'?'你 · '+terminalName:terminalName) :
-                      event.kind === 'lead_reply' ? (event.body.local?'本地复评':'Lead') : event.kind === 'message' ?
-                      (event.source === 'human' ? '你 · 留言' : event.source === 'coding-agent' ? 'Coding Agent' : event.source) : '你 · ' + (event.body.intent==='evaluate'?'评测':intents[event.body.intent as Intent]?.[0]);
-                    const job = event.kind === 'lead' && events.find((e) => e.kind === 'queued' && e.source === event.id);
-                    const pending = job && !conversation.some((e) => e.body.target === event.id) && tasks.find((t) => t.id === job.body.task);
-                    return (
-                      <article key={event.id} className="max-w-3xl break-words">
-                        <div className="mb-1 flex flex-wrap items-center gap-2 text-label-13">
-                          {sender}<time className="text-copy-12 text-ink-3">{formatUnixTime(event.created)}</time>
-                          {pending && <span className="text-ink-2">{pending.state==='running' && waiting.has(pending.id) ? '等待 Codex 接收或回复…' : TASK_STATE_META[pending.state].label}</span>}
-                        </div>
-                        <MarkdownView text={String(event.body.text || '')} />
-                        {pending && pending.state === 'failed' && <p role="alert" className="text-red">{pending.summary}</p>}
-                        {Array.isArray(event.body.targets) && event.body.targets.length > 0 &&
-                          <p className="text-copy-12 text-ink-2">{event.body.targets.map((id: string) => '@' + id).join('　')}</p>}
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-              {panel === 'refs' && <>
-                <input autoFocus aria-label="搜索引用" className="mb-2 min-h-11 w-full rounded-md border border-line-strong px-3 text-base sm:min-h-9 sm:text-sm" placeholder="查找节点、任务、想法或产物…" value={query} onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && filtered[0]) {
-                      e.preventDefault();
-                      toggleReference(filtered[0].id);
-                      closePanel();
-                    }
-                  }} />
-                {!filtered.length && <p className="py-3 text-ink-2">没有匹配的对象。</p>}
-                {filtered.map((ref) => (
-                  <button key={ref.id} type="button" className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-md px-2 text-left hover:bg-hover sm:min-h-9"
-                    aria-pressed={references.includes(ref.id)}
-                    onClick={() => toggleReference(ref.id)}>
-                    <span className="text-ink-2">{ref.type}</span>
-                    <span className="min-w-0 flex-1 truncate">{ref.label}</span>
-                    {references.includes(ref.id) && <Check className="size-4" aria-hidden />}
-                  </button>
-                ))}
-              </>}
-            </div>
-          </section>
-
-        {(receipt || error) && (
-          <div className={cn('flex items-center justify-between gap-2 pt-1 text-copy-13', error ? 'text-red' : 'text-ink-2')} role="status">
-            <span className="min-w-0 break-words">{error || receipt}</span>
-            <Button size="icon" variant="ghost" aria-label="关闭提示" onClick={() => { setError(''); setReceipt(''); }}><X className="size-4" /></Button>
-          </div>
-        )}
-        {(message || references.length > 0 || isDemo || followUp || linked || currentIntent === 'execute') && (
-          <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-auto overscroll-contain pt-2 text-copy-13 text-ink-2">
-            {message && <button className={linkStyle} onClick={close}>留言给 {message.id}<X className="size-3" /></button>}
-            {isDemo && <span className="text-ink-2">示例仅记录，不执行</span>}
-            {!message && !isDemo && followUp && !linked && <span className="text-ink-2">只读追问 · 每条单独调用一次 {spec.providers[0]}</span>}
-            {!message && !isDemo && linked && <span>{native?
-              (spec.providers[0]==='agy'?'退出 agy 原生界面后同步新问答':'退出原生界面后可从网页继续发送'):
-              '与本目标的 '+providerName[spec.providers[0]]+' 对话同步'}</span>}
-            {!message && !isDemo && currentIntent === 'execute' && <span className="text-orange">{blocked ? '先处理阻塞决定' : '发送后将允许执行'}</span>}
-            {!message && references.map((id) => (
-              <button key={id} className={cn(linkStyle, 'max-w-full bg-hover')} onClick={() => setReferences(references.filter((v) => v !== id))}>
-                <span className="truncate">@{refs.find((r) => r.id === id)?.label || id}</span><X className="size-3" />
+  const model=provider && (modelName || spec.models[provider] || providerName[provider]);
+  const titleNode=manager ? <button type="button" aria-label={'选择对话，'+title} title={title}
+      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-copy-13 font-medium hover:bg-hover" onClick={()=>manager.show('list')}>
+      <span className="truncate">{title}</span><ChevronDown size={14} className="shrink-0 text-ink-2"/>
+    </button> : title;
+  const add=manager && <Button size="icon" variant="ghost" aria-label="新对话" title="新对话" onClick={()=>manager.show('new')}><Plus size={16}/></Button>;
+  const library=manager&&(manager.mode||manager.displayTask);
+  const content=manager&&library ? <>
+    {manager.mode==='work'||manager.mode==='rules'?<WorkPanel manager={manager}/> :
+      <ThreadLibrary key={library} manager={manager} focus={focus} goal={workspaceGoal}/>}
+    <div className="shrink-0 border-t border-line px-4 py-2"><ContextWindow snapshot={snapshot}/></div>
+  </> : <div className="lt-chat @container/chat flex min-h-0 min-w-0 flex-1 flex-col bg-surface" onKeyDown={e=>{
+    if(e.key!=='Escape'||e.nativeEvent.isComposing)return;
+    if(more.current?.open)more.current.open=false;
+    else if(referencing){setReferencing(false);composer.current?.focus()}
+    else if(docked)close();
+    else return;
+    e.stopPropagation();
+  }}>
+    {embedded&&manager&&<div className="mx-auto flex w-full max-w-[808px] shrink-0 items-center justify-between gap-2 px-4 pt-2 @[550px]/chat:px-6">
+      {titleNode}{add}
+    </div>}
+    {different&&<button className="mx-auto flex w-full max-w-[808px] shrink-0 items-center gap-2 border-b border-line px-4 py-2 text-start text-xs text-ink-2 hover:text-ink"
+      onClick={()=>manager.show('edit')} title="当前对话未关联这个目标，点击编辑关联">
+      <span className="min-w-0 flex-1 truncate">{goalTitle?'当前目标 · '+goalTitle:'当前目标'}</span>
+      <span className="inline-flex shrink-0 items-center gap-1">未关联<ChevronRight size={13}/></span>
+    </button>}
+    <Transcript key={JSON.stringify([mission.id,snapshot.thread?.id,recipient,full])}
+      title={title} latestQuestion={[...questions.keys()].at(-1)}>
+        {!conversation.length && <div className="my-auto w-full self-center py-4">
+          <div className="mb-1 text-copy-13 text-ink-2">{manager?projectName:project?'对话':'当前目标'}</div>
+          <h1 className="mb-5 break-words text-heading-18">{manager?manager.current?.title==='新对话'?'想一起解决什么问题？':title:project?projectName:title}</h1>
+          {related.length>0 && <div className="mb-4 divide-y divide-line rounded-lg border border-line">
+            {related.slice(0,2).map(n=>{
+              const v=versionCaption(n.title),status=recordedVersionStatus(n),curve=n.curve_summary;
+              const latest=curve&&curve.runs>curve.completed&&curve.latest_step!=null;
+              const records=runProgress(n);
+              return <button key={n.id} className="flex min-h-11 w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-hover"
+                title={n.title} onClick={()=>open(hasRecords?(latest?'charts':'overview'):'explore',n.id)}>
+                <GitBranch size={15} className="shrink-0 text-ink-3"/>{v.tag&&<span className="font-mono text-copy-13 text-ink-2">{v.tag}</span>}
+                <span className="min-w-0 flex-1 truncate text-sm">{v.name}</span>
+                {records&&<span className="shrink-0 text-copy-13 tabular-nums text-ink-2" title={curve?.updated?'最近更新 '+curve.updated:undefined}>{records}</span>}
+                <StatusPill className={cn(records && 'hidden @[500px]/chat:inline-flex')} tone={status.tone}>{status.label}</StatusPill><ChevronRight size={14} className="shrink-0 text-ink-3"/>
               </button>
-            ))}
+            })}
+          </div>}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={!!text} onClick={()=>fill('你能看到当前进度么')}>总结当前进展</Button>
+            {related.length>1&&<Button size="sm" variant="outline" disabled={!!text}
+              onClick={()=>fill('对比这两个版本，哪些结果能直接比较？还有哪些问题需要验证？',related.slice(0,2).map(n=>n.id))}>比较最近两个版本</Button>}
+            {project&&<Button variant="ghost" size="sm" onClick={onNewGoal}><Plus size={14}/>新建目标</Button>}
           </div>
-        )}
+        </div>}
 
-        {!message && leadReason && text && <p className="pt-2 text-xs text-ink-2">草稿未发送 · {leadReason}</p>}
-        <div className="flex flex-wrap items-center gap-1 py-3">
-          {text.trim().length>32000&&<p role="alert" className="w-full text-xs text-red">超出单条消息上限，缩短草稿后再发送。</p>}
-          <form onSubmit={send} className="flex w-full min-w-0 items-center gap-0.5 rounded-md border border-line bg-surface p-0.5 focus-within:border-ink sm:gap-1">
-            {!message && !leadReason && <>
-              <div className="relative shrink-0">
-                <SelectField label="Lead 意图" variant="inline" value={currentIntent} disabled={busy || !!leadReason}
-                  onChange={setIntent} options={(Object.keys(intents) as Intent[]).filter(key=>!followUp || key!=='execute')
-                    .map(value=>({value,label:intents[value][0],disabled:value==='execute'&&blocked}))}/>
-              </div>
-              <Button type="button" variant="ghost" size="icon" title="引用对象" aria-label="引用对象" aria-expanded={panel === 'refs'}
-                onClick={() => open('refs')} disabled={busy || !!leadReason} className={cn(buttonStyle, 'hidden sm:inline-flex')}>
-                <AtSign className="size-4" />
-              </Button>
-            </>}
-            <textarea ref={composer} rows={1} aria-label={message ? '定向留言' : '发送给 Lead'} value={text} placeholder={intentHint}
-              className="min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-base leading-5 placeholder:whitespace-nowrap focus:outline-none sm:text-sm"
-              disabled={busy}
-              onChange={(e) => { setText(e.target.value); if (!message && /(^|\s)@$/.test(e.target.value) && panel !== 'refs') open('refs'); }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  e.currentTarget.form?.requestSubmit();
-                }
-              }} />
-            <Button type="submit" size="icon" className={cn(buttonStyle, 'shrink-0')} aria-label={message ? '发送留言' : '发送给 Lead'}
-              disabled={!text.trim() || text.trim().length>32000 || busy || (!message && (!!leadReason || (currentIntent === 'execute' && blocked)))}>
-              <ArrowUp className="size-4" />
-            </Button>
-          </form>
-          {configureModel && <Button type="button" variant="outline" className="shrink-0 max-sm:size-11 max-sm:px-0"
-            onClick={onSettings} aria-label="探索设置">
-            <SlidersHorizontal className="size-4" /><span className="hidden sm:inline">探索设置</span>
-          </Button>}
-          {canStart && <Button type="button" variant="outline" onClick={start} disabled={busy} aria-label={offline ? '启动调度器' : '启动探索'} className="shrink-0 max-sm:size-11 max-sm:px-0">
-            <Play className="size-4" /><span className="hidden sm:inline">{offline ? '启动调度器' : '启动探索'}</span>
-          </Button>}
-          {!terminal && state !== 'draft' && (
-            <Button variant="ghost" aria-label="手动编排" title="手动编排" onClick={() => onOrchestrate()} className="hidden sm:inline-flex">
-              <SlidersHorizontal className="size-4" />编排
-            </Button>
-          )}
-          <details ref={more} className="relative ml-auto shrink-0" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.open = false; }}>
-            <summary className="flex size-11 cursor-pointer list-none items-center justify-center rounded-md hover:bg-hover sm:size-9 [&::-webkit-details-marker]:hidden" aria-label="更多操作" title="更多操作">
-              <Ellipsis className="size-4" />
-            </summary>
-            <div className="absolute right-0 bottom-full z-40 mb-2 grid max-h-[calc(100dvh-96px)] w-48 overflow-auto overscroll-contain rounded-xl border border-line bg-surface p-1 shadow-overlay">
-              <button className={linkStyle} onClick={() => { close(); onConversation(); }}><History className="size-4" />全部会话</button>
-              {!message && !leadReason && <button className={cn(linkStyle, 'sm:hidden')} onClick={() => { more.current!.open = false; open('refs'); }}><AtSign className="size-4" />引用对象</button>}
-              {!terminal && state !== 'draft' && <>
-                <button className={cn(linkStyle, 'sm:hidden')} onClick={() => { more.current!.open = false; onOrchestrate(); }}><SlidersHorizontal className="size-4" />手动编排</button>
-                <div className="my-1 border-t border-line" />
-                {state === 'paused' ? (
-                  <button className={linkStyle} onClick={() => controls('resume')}><Play className="size-4" />恢复派发</button>
-                ) : (
-                  <button className={linkStyle} onClick={() => controls('pause')}><Pause className="size-4" />暂停派发</button>
-                )}
-                <button className={linkStyle} onClick={() => controls('drain')}>等待在途任务结束</button>
-                <button className={linkStyle} onClick={() => controls('finish')}>完成队列后结束</button>
-                <button className={linkStyle} onClick={() => controls('stop')}>请求停止</button>
-                <button className={cn(linkStyle, 'text-red hover:bg-red-tint')} onClick={() => controls('emergency')}>紧急终止</button>
+        {conversation.map(event=>{
+          if((event.kind==='sample'||event.kind==='sample_card')&&manager){
+            const group=managedWork.find(w=>w.id===event.body.work);
+            if(!group)return null;
+            const done=group.tasks.filter(t=>t.state==='done').length;
+            const draw=snapshot.exploration?.batches.find(d=>d.id===event.id);
+            return <button key={event.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-left text-copy-13 hover:bg-hover" onClick={()=>manager.show('work')}>
+              <GitBranch size={14}/><span className="flex-1 truncate">{event.body.instruction}</span>
+              <span className="shrink-0 text-ink-2">{draw?draw.completed+' / '+draw.count+' · '+draw.mechanisms+' 种机制 · 新增 '+draw.new:'已完成 '+done+' / '+group.tasks.length}</span><ChevronRight size={14}/>
+            </button>
+          }
+          if(event.kind==='separator')return <div key={event.id} className="flex items-center gap-3 text-xs text-ink-2 before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">{event.body.text}</div>;
+          const mine=event.kind==='lead'||(event.kind==='message'&&event.source==='human');
+          const task=mine?tasks.find(t=>t.origin===event.id):jobs.get(event.body.task);
+          const answer=String(event.body.text||'');
+          const calls=task && tools.get(task.id);
+          const queued=task?.state==='queued' && task.id!==pending?.id;
+          const failed=mine&&task?.state==='failed';
+          const ongoing=mine&&task && ['running','starting','queued','unknown'].includes(task.state);
+          const {mentioned,historical}=mine ? {mentioned:[],historical:null} :
+            replyVersions(answer,nodes,questions.get(event.body.target));
+          return <article key={event.id} className={cn('group/entry grid min-w-0 gap-2',mine?'justify-items-end':'justify-items-start')}>
+            {!mine&&<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-copy-13 text-ink-2"><Bot size={16}/>
+              <strong className="font-medium text-ink">{event.kind==='lead_reply'?task?.provider?providerName[task.provider]:'Lead':event.body.provider?providerName[event.body.provider as keyof typeof providerName]:'协作'}</strong>
+              {event.kind==='native_result'&&<span className="text-xs">原生工具自报</span>}
+              <time>{formatUnixTime(event.created)}</time>
+              {event.kind==='delivery'&&manager&&managedWork.some(g=>g.id===event.body.work)?<button className="hover:text-ink" onClick={()=>manager.show('work')}>协作记录</button>:task&&<button className="hover:text-ink" onClick={()=>inspect(task.id)}>执行记录</button>}
+              {manager&&<button className="inline-flex items-center gap-1 hover:text-ink" onClick={()=>revise('fork',event.id)} disabled={busy}><GitBranch size={13}/>分叉</button>}
+            </div>}
+            {historical&&<span title={historical} className="inline-flex items-center gap-1.5 text-xs text-ink-2">
+              <History size={13}/>历史回复 · {historical.split('-')[0]} 已不在当前版本列表
+            </span>}
+            {!mine&&calls?.length&&<details className="w-full min-w-0 text-copy-13 text-ink-2">
+              <summary className="w-fit cursor-pointer hover:text-ink">已调用 {calls.length} 次项目命令</summary>
+              <ol className="mt-1 grid gap-1 border-l border-line pl-3">
+                {[...new Set(calls)].map(name=>{
+                  const count=calls.filter(v=>v===name).length;
+                  return <li key={name} className="flex items-center gap-1.5">
+                    <code>{name}</code>{count>1&&<span className="text-xs">× {count}</span>}
+                  </li>
+                })}
+              </ol>
+            </details>}
+            <div className={cn('min-w-0 break-words',mine?'max-w-[90%] rounded-2xl bg-hover px-4 py-2.5':'w-full')}>
+              <MarkdownView text={answer}/>
+            </div>
+            {mine&&manager&&!ongoing&&<button className="inline-flex items-center gap-1 text-xs text-ink-2 hover:text-ink [@media(hover:hover)]:opacity-0 group-hover/entry:opacity-100 focus:opacity-100"
+              onClick={()=>revise('fork',event.id)} disabled={busy}><GitBranch size={13}/>从这里分叉</button>}
+            {event.body.targets?.length>0&&<span className="text-xs text-ink-2">
+              {event.body.targets.map((id:string)=>'@'+(titles.get(id)||id)).join(' · ')}
+            </span>}
+            {ongoing&&<span className="flex items-center gap-2 text-copy-13 text-ink-2">
+              {task.state!=='unknown'&&<LoaderCircle size={14} className="animate-spin"/>}
+              {task.state==='running'?(calls?.length?'已调用 '+calls.at(-1):'Lead 正在处理…'):queued?'等待上一条回复':TASK_STATE_META[task.state].label}
+              {queued?<button className="hover:underline" onClick={()=>onRequestControl('stop',{task:task.id})}>取消排队</button>:
+                <button className="hover:underline" onClick={()=>inspect(task.id)}>查看进度</button>}
+            </span>}
+            {mine&&task?.state==='cancelled'&&<span className="text-copy-13 text-ink-2">已取消</span>}
+            {failed&&<div className="flex flex-wrap items-center justify-end gap-2 text-copy-13 text-ink-2">
+              {changedChatLogin(snapshot,task)?'上次未通过验证，已切换到本机对话':task.summary||'上次请求未完成'}
+              {!text&&!references.length&&!busy&&!message&&event.source==='human'&&['discuss','suggest'].includes(event.body.intent)&&
+                <button className="text-accent-ink hover:underline" onClick={()=>fill(answer,event.body.targets)}>填回输入框</button>}
+            </div>}
+            {mentioned.length>0&&<div className="flex flex-wrap gap-2">
+              {mentioned.map(n=><Button key={n.id} size="sm" variant="outline" title={n.title}
+                onClick={()=>open(hasRecords?'overview':'explore',n.id)}><GitBranch size={14}/>{versionCaption(n.title).tag || n.title}</Button>)}
+              {hasRecords && mentioned.filter(n=>n.metrics_source).slice(0,2).map(n=>
+                <Button key={'chart-'+n.id} size="sm" variant="outline" title={n.title}
+                  onClick={()=>open('charts',n.id)}><ChartNoAxesCombined size={14}/>{versionCaption(n.title).tag} 曲线
+                </Button>)}
+            </div>}
+          </article>
+        })}
+    </Transcript>
+
+    <div className="relative mx-auto w-full max-w-[808px] shrink-0 px-4 pb-3 pt-2 @[550px]/chat:px-7">
+      {referencing && <div className="absolute inset-x-4 bottom-full z-20 mb-1 rounded-xl border border-line bg-surface p-2 shadow-overlay">
+        <div className="flex items-center"><input autoFocus={text!=='@'} placeholder="搜索工具、版本、任务或成果" value={query}
+          className="h-9 min-w-0 flex-1 px-2 text-sm outline-none" onChange={e=>setQuery(e.target.value)}
+          onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();setReferencing(false);composer.current?.focus()}}}/>
+          <Button size="sm" variant="ghost" onClick={()=>{setReferencing(false);composer.current?.focus()}}>完成</Button>
+        </div>
+        <div className="max-h-[32dvh] overflow-y-auto">
+          {manager&&manager.index.providers.filter(p=>providerName[p].toLowerCase().includes(query.toLowerCase())).map(p=>
+            <button key={p} className="lt-menu-item text-copy-13" onClick={()=>{setText('@'+p+' '+text.replace(/^@/,''));setReferencing(false);composer.current?.focus()}}>
+              <Bot size={14}/>{providerName[p]}<span className="ms-auto text-ink-2">邀请协作</span>
+            </button>)}
+          {refs.filter(item=>(item.id+item.label).toLowerCase().includes(query.trim().toLowerCase())).map(item=>
+            <button key={item.id} className="lt-menu-item text-copy-13" onClick={()=>{if(text==='@')setText('');toggle(item.id)}} aria-pressed={references.includes(item.id)}>
+              <span className="text-ink-2">{item.type}</span><span className="min-w-0 flex-1 truncate">{item.label}</span>
+              {references.includes(item.id)&&<Check size={14}/>}
+            </button>)}
+        </div>
+      </div>}
+      {manager&&(requests.length>0||managedWork.length>0||nativeCount>0)?
+        <button className="mb-2 flex w-full items-center gap-2 text-left text-copy-13 hover:underline" onClick={()=>manager.show('work')}>
+          <GitBranch size={14}/><span className={cn('shrink-0',requests.length>0&&'text-orange')}>
+            {requests.length?requests.length+' 项待分工':activeWork.length?activeWork.length+' 项协作中':'协作记录 · '+(managedWork.length+nativeCount)}
+          </span>
+          <span className="truncate text-ink-2">{requests[0]?.body.text||activeWork[0]?.tasks[0]?.instruction}</span>
+          <ChevronRight size={14} className="ms-auto shrink-0"/>
+        </button>:
+      !message&&(!project&&decisions.length>0?
+        <button className="mb-2 flex w-full items-center gap-2 text-left text-copy-13 hover:underline" onClick={()=>open('briefing')}>
+          <span className="shrink-0 text-orange">{decisions.length} 项待决定</span>
+          <span className="truncate">{decisions[0].body.text}</span><ChevronRight size={14} className="ml-auto shrink-0"/>
+        </button>:update&&
+        <button className="mb-2 flex w-full items-center gap-2 text-left text-copy-13 hover:underline" onClick={()=>inspect(update.id)}>
+          <StatusPill className="shrink-0" tone={TASK_STATE_META[update.state].tone}>{TASK_STATE_META[update.state].label}</StatusPill>
+          <span className="truncate">{taskInstruction(update)}</span><ChevronRight size={14} className="ml-auto shrink-0"/>
+        </button>)}
+      {notice&&<div role="status" className="flex items-center justify-between gap-2 pb-2 text-copy-13 text-orange">
+        <span className="break-words">{notice}</span><button onClick={()=>setNotice('')} aria-label="关闭提示"><X size={14}/></button>
+      </div>}
+      <form onSubmit={send} className="rounded-xl border border-line-strong bg-surface p-2 shadow-btn focus-within:border-ink-3">
+        {(references.length>0||target||message)&&<div className="flex flex-wrap items-center gap-1 px-1 pb-1 text-copy-13 text-ink-2">
+          {target&&<button type="button" className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded px-1 tabular-nums hover:bg-hover" title={target.title}
+            onClick={()=>open(hasRecords?'overview':'explore',target.id)}>
+            <GitBranch size={13} className="shrink-0"/>
+            <span className="truncate">{versionCaption(target.title).tag||target.title}</span>
+            {runProgress(target)&&<span className="shrink-0">· {runProgress(target)}</span>}
+            {!!target.queue?.running&&<span className="ms-1 inline-flex shrink-0 items-center gap-1.5 text-green">
+              <span className="size-1.5 rounded-full bg-current"/>
+              {target.queue.step!=null ? '运行中 '+target.queue.step+'/'+target.queue.steps+' 步' : target.queue.running+' 项运行中'}
+            </span>}
+            <ChevronRight size={13} className="shrink-0 text-ink-3"/>
+          </button>}
+          {message&&<span className="truncate">给任务留言 · {message.id}</span>}
+          {references.map(id=><button key={id} type="button" onClick={()=>toggle(id)} className="flex max-w-52 items-center gap-1 rounded-md bg-hover px-2 py-1">
+            <span className="truncate">@{refs.find(r=>r.id===id)?.label||id}</span><X size={12}/></button>)}
+        </div>}
+        <textarea ref={composer} rows={2} aria-label={message?'定向留言':'发送给 Lead'} value={text} disabled={busy}
+          placeholder={blocked || (message?'追加一条留言…':pending?'补充要求，当前回复结束后接着处理…':'发消息，输入 @ 邀请协作或引用资料…')}
+          className="block min-h-12 w-full resize-none bg-transparent px-2 py-1 text-base leading-6 outline-none focus-visible:outline-none sm:text-sm"
+          onChange={e=>{
+            const value=e.target.value;
+            setText(value);
+            if(manager&&value==='@'){setReferencing(true);setQuery('')}
+            else if(manager&&text==='@')setReferencing(false);
+            else if(!message&&/(^|\s)@$/.test(value)){setText(value.slice(0,-1));setReferencing(true);setQuery('')}
+          }}
+          onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();e.currentTarget.form?.requestSubmit()}}}/>
+        <div className="mt-1 flex min-w-0 items-center gap-1">
+          {!message&&<Button type="button" variant="ghost" size="icon" aria-label="引用项目资料" title="引用项目资料"
+            onClick={()=>{setQuery('');setReferencing(!referencing)}}><AtSign size={16}/></Button>}
+          <button type="button" onClick={manager?()=>manager.show('switch'):onSettings} title={manager?'切换负责人或模型':'模型设置'} aria-label={manager?'切换负责人或模型':'模型设置'}
+            className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-copy-13 hover:bg-hover">
+            <span className="truncate">{model || '设置模型'}</span>
+            {provider&&spec.efforts?.[provider]&&<span className="text-ink-2">{spec.efforts?.[provider]}</span>}
+            <ChevronDown size={13} className="shrink-0 text-ink-3"/>
+          </button>
+          <details ref={more} className="relative ml-auto shrink-0" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))e.currentTarget.open=false}}>
+            <summary className="flex size-8 cursor-pointer list-none items-center justify-center rounded-md hover:bg-hover [&::-webkit-details-marker]:hidden"
+              aria-label="更多操作" title="更多操作"><Ellipsis size={16}/></summary>
+            <div className="absolute right-0 bottom-full z-20 mb-2 grid max-h-[46dvh] w-48 overflow-y-auto rounded-xl border border-line bg-surface p-1 text-copy-13 shadow-overlay"
+              onClick={()=>{if(more.current)more.current.open=false}}>
+              {manager&&<>
+                <button type="button" className="lt-menu-item" onClick={()=>manager.show('list')}><History size={14}/>全部对话</button>
+                <button type="button" className="lt-menu-item" onClick={()=>manager.show('edit')}>标题与分类</button>
+                <button type="button" className="lt-menu-item" onClick={()=>manager.show('work')}>协作记录</button>
+                <button type="button" className="lt-menu-item" onClick={()=>manager.show('rules')}>子 Agent 分工</button>
+                <button type="button" className="lt-menu-item" onClick={()=>manager.show('switch')}>切换负责人</button>
+                <button type="button" className="lt-menu-item" onClick={()=>revise('compact')}>压缩上下文 <span className="ms-auto text-xs text-ink-3">/compact</span></button>
+                <button type="button" className="lt-menu-item" onClick={()=>revise('clear')}>重置上下文 <span className="ms-auto text-xs text-ink-3">/clear</span></button>
+                <div className="my-1 border-t border-line"/>
+              </>}
+              <button type="button" className="lt-menu-item" onClick={()=>open('conversation')}>任务会话记录</button>
+              <button type="button" className="lt-menu-item" onClick={()=>open('logs')}>日志与事件</button>
+              <button type="button" className="lt-menu-item" onClick={()=>open('tasks')}>任务与用量</button>
+              {needWorker&&<button type="button" className="lt-menu-item" onClick={()=>void onStart(mission.id)}>启动调度器</button>}
+              {(!manager||manager.current?.channel===workspaceGoal)&&(active||state==='paused')&&<>
+                <button type="button" className="lt-menu-item" onClick={onOrchestrate}>手动编排</button>
+                {(['pause','drain','finish','stop','emergency'] as const).map((action,i)=>
+                  <button type="button" key={action} className="lt-menu-item"
+                    onClick={()=>onRequestControl(i===0&&state==='paused'?'resume':action)}>
+                    {[state==='paused'?'恢复派发':'暂停派发','等待在途任务结束','完成队列后结束','请求停止','紧急停止'][i]}
+                  </button>)}
               </>}
             </div>
           </details>
+          {pending&&<Button type="button" variant="ghost" size="icon" title="停止本次任务" aria-label="停止本次任务"
+            onClick={()=>onRequestControl('stop',{task:pending.id})}><CircleStop size={17}/></Button>}
+          <Button type="submit" size="icon" aria-label={message?'发送留言':'发送给 Lead'} className="shrink-0 rounded-lg"
+            disabled={!text.trim()||text.trim().length>32000||busy||!!blocked&&!(manager&&['/clear','/compact','/new'].includes(text.trim()))}>
+            {busy?<LoaderCircle size={16} className="animate-spin"/>:<ArrowUp size={17}/>}
+          </Button>
         </div>
+      </form>
+      <div className="mt-2 flex min-h-7 flex-wrap items-center justify-between gap-2 px-1 text-xs text-ink-2">
+        <div className="flex items-center gap-2.5">
+          <ContextWindow snapshot={snapshot} footer/>
+          {!isDemo&&provider&&(personal&&!spec.ideas_only?
+            <span title="本机 Agent 可用当前用户权限读写文件、运行命令。工作目录不限制系统权限。" className="whitespace-nowrap"><span className="hidden @[530px]/chat:inline">本机 · </span>完整权限</span>:
+            <span title={spec.ideas_only?'本目标仅收集想法':'仅在可信项目中运行 labtree autonomy enable --native-agent 可启用本机工具。'}>受限对话</span>)}
+        </div>
+        {text.length>32000?<span role="alert" className="text-red">消息过长</span>:blocked?<span>{blocked}</span>:
+          isDemo?<span>示例</span>:chatLink}
+      </div>
     </div>
-  );
-  if (docked) return shown ? <aside aria-label="Lead 面板" className="flex w-[388px] shrink-0 flex-col border-l border-line bg-surface">
-    <div className="flex items-center gap-1 border-b border-line px-4 py-2.5">
-      <h2 className="mr-auto text-sm font-medium">{title}</h2>{actions}
+  </div>;
+  if (embedded && !message) return <section className="flex h-full min-w-0 flex-1 flex-col" aria-label="Lead 对话">{content}</section>;
+  if(!visible)return null;
+  const actions=!message&&<>
+    {!library&&add}
+    {wide&&<Button size="icon" variant="ghost" aria-label={pinned?'取消固定':'固定面板'} title={pinned?'取消固定':'固定面板'}
+      onClick={()=>{setFull(false);setPinned(!pinned)}}>{pinned?<PinOff size={15}/>:<Pin size={15}/>}</Button>}
+    <Button size="icon" variant="ghost" aria-label={full?'退出全屏':'全屏对话'} title={full?'退出全屏':'全屏对话'}
+      onClick={()=>setFull(!full)}>{full?<Minimize2 size={15}/>:<Maximize2 size={15}/>}</Button>
+  </>;
+  if(docked)return <aside aria-label="Lead 面板" className="flex w-[clamp(388px,30vw,460px)] shrink-0 flex-col border-s border-line bg-surface">
+    <div className="flex shrink-0 items-center gap-1 border-b border-line px-3 py-2">
+      <Bot size={16} className="me-1 shrink-0 text-ink-2"/>
+      <h2 className="me-auto truncate text-copy-13 font-medium" title={title}>{titleNode}</h2>
+      {actions}
       <Button size="icon" variant="ghost" aria-label="关闭 Lead" onClick={close}><X size={16}/></Button>
-    </div>{content}
-  </aside> : null;
-  return <Surface open={shown} initialFocus={leadReason && !message ? undefined : composer} sheet full={full} title={title} onClose={close} actions={actions}>{content}</Surface>;
+    </div>
+    {content}
+  </aside>;
+  return <Surface open={visible} sheet full={full} actions={actions} initialFocus={blocked ? undefined : composer}
+    title={message?'任务留言':titleNode} onClose={close}>{content}</Surface>;
 }

@@ -183,6 +183,10 @@ class LabTreeStore:
             if not line:
                 continue
             events.append(TreeEvent.model_validate_json(line))
+        if (self.dir / "legacy.json").is_file():
+            from labtree.legacy import observed_events
+
+            return observed_events(self, events)
         return events
 
     def load_nodes(self) -> list[ResearchNode]:

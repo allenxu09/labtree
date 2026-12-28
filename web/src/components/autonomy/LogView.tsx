@@ -1,5 +1,5 @@
 import { SelectField } from '../ui/controls';
-import { metricName, metricValue, rejectionReason, taskActivity, taskInstruction, taskResult } from '../../autonomy/activity';
+import { changedChatLogin, metricName, metricValue, rejectionReason, taskActivity, taskInstruction, taskResult } from '../../autonomy/activity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Clock, Copy, Download, Filter, Pause, Play, Search, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -42,7 +42,7 @@ const stateNames: Record<string, string> = Object.fromEntries(Object.entries(TAS
 const names: Record<string, string> = {
   discussion: '创建目标', round: '启动新一轮', draft: '保存草稿', start: '启动探索', change: '调整探索设置', idea: '提出想法', protocol: '登记评测条件', evaluation: '复评', evaluation_update:'自动复评',
   decision: '请求决策', memory: '记录经验', feedback: '收到反馈', message: '留言', reply: '回应',
-  checkpoint: '登记输入版本', batch: '派发实验组', lead: '发给 Lead', lead_reply: 'Lead 回复', cancelled: '任务取消', cancel_request: '请求终止',
+  checkpoint: '登记评测输入', batch: '派发实验组', lead: '发给 Lead', lead_reply: 'Lead 回复', cancelled: '任务取消', cancel_request: '请求终止',
   lost: '执行状态待核查', reconnected: '重新连接', rejected: '操作被拒绝', reconciled: '已核实任务状态',
   control: '控制请求', verdict: '实验结论', provider_blocked: '模型暂不可用',
 };
@@ -57,6 +57,8 @@ function describe(event: JournalEvent, task?: TaskRow, role?: string) {
   const b = event.body;
   const job = task ? [role, taskInstruction(task)].filter(Boolean).join(' · ') : b.task || '';
   switch (event.kind) {
+    case 'tool': return '调用项目命令 · '+b.name;
+    case 'lead_reply': return task ? 'Lead 已回复 · '+taskInstruction(task) : 'Lead 已回复';
     case 'chat_native': return (b.active?'进入':'退出')+(b.provider==='claude'?' Claude Code':' Antigravity')+' 原生界面';
     case 'chat_link': return (b.enabled?'已连接':'已暂停')+(b.provider==='claude'?' Claude Code':' Antigravity')+' 终端同步';
     case 'codex_link': return b.enabled?'已连接目标的 Codex 对话':'已暂停 Codex 同步';
@@ -67,7 +69,7 @@ function describe(event: JournalEvent, task?: TaskRow, role?: string) {
     case 'rejected': return ['操作被拒绝', role, rejectionReason(b)].filter(Boolean).join(' · ');
     case 'score': return ['评测', ...Object.entries(b.values ?? {}).map(([key, v]) => metricName(key) + ' ' + (typeof v==='number'?metricValue(key,v):v)), b.text].filter(Boolean).join(' · ');
     case 'artifact': return '保存产物 · ' + (b.label || b.name || b.path);
-    case 'fork': return (Object.keys(b.contributions ?? {}).length ? '合并路线' : '新建分支') + ' · ' + (b.title || b.node);
+    case 'fork': return (Object.keys(b.contributions ?? {}).length ? '组合版本' : '新建版本') + ' · ' + (b.title || b.node);
     case 'evaluation': case 'evaluation_update': return b.summary;
     case 'batch': return [b.name, (b.members?.length??0)+' 次运行', b.target].join(' · ');
     case 'checkpoint': return [b.name, b.version, b.node].filter(Boolean).join(' · ');
@@ -103,10 +105,12 @@ export function logRows(snapshot: MissionSnapshot): LogRow[] {
     const node = body.node ?? job?.node;
     const category = jobs.get(source);
     const author = category ? category.provider || category.request.command || taskTypes[category.kind] : origins[source] || source;
-    const message = describe(event, job, job && activity.get(job.id)?.role);
+    const message = kind==='result' && job && changedChatLogin(snapshot,job)
+      ? '当时未通过身份验证 · 该次讨论未完成'
+      : describe(event, job, job && activity.get(job.id)?.role);
     rows.set(id, {
       id, time: created, kind, source: String(author), level, node, task: job?.id, detail,
-      message: node ? node + ' · ' + message : message,
+      message: node && kind !== 'fork' ? node + ' · ' + message : message,
     });
   }
   // Historical imports and the example have task states without a matching journal entry.
@@ -231,7 +235,7 @@ function Detail({ row, close, jump, wide, format }: {
             <dt className="text-ink-2">类型</dt><dd className="font-mono">{row.kind}</dd>
             <dt className="text-ink-2">标识</dt><dd className="font-mono">{row.id}</dd>
             {row.task && row.task !== row.id && <><dt className="text-ink-2">任务</dt><dd className="font-mono">{row.task}</dd></>}
-            {row.node && <><dt className="text-ink-2">节点</dt><dd><button className="inline-flex items-center gap-1 font-mono text-accent-ink hover:underline" onClick={() => { close(); jump(row.node!); }}>{row.node}<ArrowUpRight className="size-3.5" /></button></dd></>}
+            {row.node && <><dt className="text-ink-2">版本</dt><dd><button className="inline-flex items-center gap-1 font-mono text-accent-ink hover:underline" onClick={() => { close(); jump(row.node!); }}>{row.node}<ArrowUpRight className="size-3.5" /></button></dd></>}
           </dl>
           <div><h3 className="mb-2 text-label-13">记录内容</h3>
             <pre className="whitespace-pre-wrap break-words rounded-md border border-line bg-inset p-3 font-mono text-copy-13">{payload}</pre>
@@ -332,7 +336,7 @@ function LogTable({snapshot,isDemo,connected,onJumpToNode,filterHost,timezone='A
   const searched = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
     return rows.filter((r) => r.time >= from &&
-      (!q || [r.id,r.message,r.source,r.kind,r.task,levelText[r.level],stamp(r.time)].join(' ').toLocaleLowerCase().includes(q)));
+      (!q || [r.id,r.message,r.kind==='lead_reply'&&r.detail.text,r.source,r.kind,r.task,levelText[r.level],stamp(r.time)].join(' ').toLocaleLowerCase().includes(q)));
   },[query,rows,from,stamp]);
   const matches = useMemo(() => searched.filter((r) => (!level || r.level===level) && (!source || r.source===source)),
     [searched,level,source]);

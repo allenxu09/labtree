@@ -36,7 +36,7 @@ interface Props {
 
 const sections = [
   {value:'matrix',label:'评测矩阵'}, {value:'groups',label:'实验组'},
-  {value:'inputs',label:'输入版本'}, {value:'protocols',label:'基准'},
+  {value:'inputs',label:'评测输入'}, {value:'protocols',label:'基准'},
 ];
 
 function usePlan(client: AutonomyClient|null, snapshot: MissionSnapshot, command: BatchCommand|null) {
@@ -111,10 +111,9 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
   </>;
   return <section className="mx-auto grid max-w-[1500px] grid-cols-1 gap-4 p-4 md:p-6" aria-label="评测工作台">
     <div className="flex min-w-0 flex-wrap items-center gap-3">
-      <h1 className="text-heading-18">评测</h1>
-      <span title={snapshot.mission.spec.goal} className="min-w-0 flex-1 truncate text-copy-13 text-ink-2">{snapshot.mission.spec.goal}</span>
+      <h1 className="mr-auto text-heading-18">评测</h1>
       {isDemo?<Badge>示例数据</Badge>:client?.preview||page==='protocols'?null:page==='inputs'?
-        <Button disabled={!canEdit} onClick={()=>setCreate(true)}><Plus size={14}/>登记输入版本</Button>
+        <Button disabled={!canEdit} onClick={()=>setCreate(true)}><Plus size={14}/>登记评测输入</Button>
         :<Button disabled={!canEdit} onClick={()=>setInitial(defaults)}><Plus size={14}/>新建实验组</Button>}
     </div>
     <SectionTabs label="评测视图" value={page} options={sections} onChange={p=>{setPage(p);setNotice('')}}/>
@@ -155,7 +154,7 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
       })}
     </div>}
     {page==='inputs'&&<div className="min-w-0 divide-y divide-line rounded-lg border border-line bg-surface">
-      {!data.inputs.length&&<EmptyState icon={<Database size={19}/>}>还没有输入版本。可以登记已有模型、算法或参数配置。</EmptyState>}
+      {!data.inputs.length&&<EmptyState icon={<Database size={19}/>}>还没有评测输入。可以登记已有模型、算法或参数配置。</EmptyState>}
       {data.inputs.map(({id,body})=><div key={id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-copy-13">
         <Database size={16}/><div className="grid min-w-0 flex-1 gap-1">
           <strong className="truncate font-medium">{body.name} · {body.version}</strong>
@@ -205,7 +204,7 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
       }}/>}
     {create&&<CheckpointForm snapshot={snapshot} nodes={nodes}
       onClose={()=>setCreate(false)} onExecute={onExecute} onCreated={()=>{
-        setNotice('输入版本已登记');setCreate(false);setGroupId('current');
+        setNotice('评测输入已登记');setCreate(false);setGroupId('current');
       }}/>}
   </section>;
 }

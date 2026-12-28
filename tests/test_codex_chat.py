@@ -90,6 +90,16 @@ class CodexChatTest(unittest.TestCase):
         self.assertEqual(self.client.post(self.url + "?enabled=true").status_code, 403)
         self.assertEqual(len(self.ids), 2)
 
+    def test_trusted_desktop_opens_with_current_goal_cli_without_starting_a_turn(self):
+        authorize(self.store, Access(native_agent=True, providers=["codex"]))
+        self.link()
+        method, params = self.calls[0]
+        self.assertEqual(method, "thread/start")
+        self.assertEqual(params["sandbox"], "danger-full-access")
+        self.assertEqual(params["cwd"], str(self.store.root))
+        self.assertIn("LABTREE_GOAL="+self.mid, params["developerInstructions"])
+        self.assertFalse(self.state()["tasks"])
+
     def test_macos_opens_only_the_operator_bound_chat(self):
         saved = self.link()
         with patch.object(chat.sys, "platform", "darwin"), patch.object(chat.subprocess, "run") as launch:

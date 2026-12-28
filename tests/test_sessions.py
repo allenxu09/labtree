@@ -94,7 +94,10 @@ for line in sys.stdin:
 ACP = r"""
 import json,os,pathlib,sys
 root=pathlib.Path(os.environ['LABTREE_HOME'])
-assert pathlib.Path.home()==root/'runtimes'/'agy'
+expected=pathlib.Path(os.environ['TEST_AGY_HOME']) if 'TEST_AGY_HOME' in os.environ else root/'runtimes'/'agy'
+assert pathlib.Path.home()==expected
+if sys.argv[1:]==['login','--status']:
+    sys.exit(int(os.environ.get('TEST_SIGNED_OUT','0')))
 if '--help' in sys.argv:
     print('--stdio --sandbox --include-default-customizations')
     sys.exit(0)
@@ -245,7 +248,7 @@ class SessionTest(unittest.TestCase):
         remaining = json.loads(job["context"].splitlines()[-1])["limits_remaining"]
         self.assertEqual(remaining, {"turns": None, "runs": 0})
         self.assertAlmostEqual(job["deadline"] - job["started"], 900, places=1)
-        self.send("sample", count=3, instruction="ideas")
+        self.send("sample", count=3, instruction="ideas", providers=["codex"])
         self.assertEqual(len(self.advance()), 3)
         self.assertEqual(self.state()["usage"]["round_tasks"], {"turns": 4, "runs": 0})
 
@@ -265,7 +268,7 @@ class SessionTest(unittest.TestCase):
             self.send("fork", node=node, title=node)
         for node in ("a", "a", "b"):
             self.send(
-                "dispatch", kind="agent", node=node, edit=True, instruction="change"
+                "dispatch", kind="agent", node=node, provider="claude", edit=True, instruction="change"
             )
             self.advance()
         a, b, c = self.jobs()
@@ -276,7 +279,7 @@ class SessionTest(unittest.TestCase):
             [(Path(t["workspace"]) / "file.txt").read_text() for t in (a, b, c)],
             ["x", "xx", "x"],
         )
-        self.send("sample", count=2, instruction="independent")
+        self.send("sample", count=2, instruction="independent", providers=["claude"])
         self.advance()
         x, y = self.jobs()[-2:]
         self.assertNotEqual(x["session"], y["session"])
@@ -298,6 +301,30 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.ask("readonly", "discuss")["summary"], "discussion")
         calls = [e["body"]["transport"] for e in self.state()["events"] if e["kind"] == "provider"]
         self.assertEqual(calls, ["acp", "acp", "cli"])
+
+    @patch.dict(os.environ, LABTREE_AGY_TRANSPORT="auto")
+    def test_agy_local_login_applies_to_acp_and_fresh_tasks_but_not_session_history(self):
+        from labtree.autonomy import profiles
+        from labtree.autonomy.cli import group
+        from click.testing import CliRunner
+        (self.bin / "agy").write_text("#!" + sys.executable + "\n" + ACP)
+        self.start(providers=["agy"], models={"agy":"example"}, efforts={"agy":"high"})
+        self.assertEqual(self.ask("init")["summary"], "created")
+        args = ["login","agy","--profile","local","--status"]
+        with patch.dict(os.environ, HOME=str(self.root/"personal"), TEST_AGY_HOME=str(self.root/"personal")):
+            runner = CliRunner()
+            with patch.dict(os.environ, TEST_SIGNED_OUT="1"):
+                self.assertNotEqual(runner.invoke(group,args,obj={"repo":self.store.root}).exit_code, 0)
+                self.assertFalse(profiles.local_agy())
+            result = runner.invoke(group,args,obj={"repo":self.store.root})
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertTrue(profiles.local_agy())
+            self.assertEqual(self.ask("after switching login")["summary"], "created")
+            self.send("dispatch",kind="agent",provider="agy",instruction="review",context="fresh")
+            self.advance()
+            self.assertEqual(self.jobs()[-1]["state"], "done")
+            self.assertEqual(self.ask("readonly","discuss")["summary"], "discussion")
+            self.assertEqual(profiles.environment("claude")["CLAUDE_CONFIG_DIR"],str(profiles.directory("claude")))
 
     @patch.dict(os.environ, LABTREE_AGY_TRANSPORT="auto")
     def test_agy_acp_never_replays_a_submitted_prompt(self):
@@ -492,7 +519,7 @@ class SessionTest(unittest.TestCase):
                     self.store,
                     db,
                     self.mid,
-                    Dispatch(kind="agent", instruction=text),
+                    Dispatch(kind="agent", instruction=text,provider="claude"),
                     lead,
                 )
             set_state(db, self.mid, "waiting", "batch")

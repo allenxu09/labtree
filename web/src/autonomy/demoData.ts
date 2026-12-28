@@ -8,6 +8,7 @@ import type {
   StartMissionPayload,
 } from './types';
 
+import { nodesForGoal } from './lineage.ts';
 import { makeBirdSvg } from './brickBird.ts';
 
 export const birdProject = '用更少的积木搭一只稳固的小鸟';
@@ -23,7 +24,7 @@ export function demoGoal(search: string) {
 export function demoUrl(path: string, mid: string | null) {
   const science = mid?.startsWith('mission-demo-sci');
   const params = new URLSearchParams({sample: science ? 'science' : 'bird'});
-  if (mid && mid !== (science ? 'mission-demo-sci' : 'mission-demo-bird')) params.set('goal', mid);
+  if (!path.split('?')[0].endsWith('/pulse') && mid && mid !== (science ? 'mission-demo-sci' : 'mission-demo-bird')) params.set('goal', mid);
   return path + (path.includes('?') ? '&' : '?') + params;
 }
 
@@ -42,7 +43,8 @@ export function demoIndex(bundle: DemoBundle, mid: string | null): AutonomyIndex
   const events = snapshots.flatMap(s=>s.events);
   const owned = new Set(events.filter(e=>e.kind==='fork').map(e=>e.body.node));
   return {
-    ...bundle.index, missions,
+    ...bundle.index,
+    missions: missions.map(m=>({...m, version_ids:nodesForGoal(bundle.index.nodes, bundle.snapshots[m.id]).map(n=>n.id)})),
     nodes: bundle.index.nodes.filter(n=>owned.has(n.id) || (science && n.id==='sci-base')),
     leases: science ? bundle.index.leases : [],
     targets: science ? bundle.index.targets : {local:{commands:['build_bird'],evaluators:['check'],devices:[],remote:false,host:'local'}},
@@ -1177,6 +1179,7 @@ export function applyDemoAction(
       spec: {
         ...nextMission.spec,
         goal: cmd.goal ?? nextMission.spec.goal,
+        scope: cmd.scope ?? nextMission.spec.scope,
         strategy: cmd.strategy ?? nextMission.spec.strategy,
         mode: cmd.mode ?? nextMission.spec.mode,
         limits: cmd.limits ? { ...nextMission.spec.limits, ...cmd.limits } : nextMission.spec.limits,

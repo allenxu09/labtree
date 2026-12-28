@@ -74,8 +74,7 @@ export function Welcome({onNew,onOpen,onExample,project,canManage,onConnect,onRe
               {!list&&<ArrowUpRight size={14} className="text-ink-3"/>}
             </span>
             <span className="flex items-center gap-2 text-[13px] text-ink-2">
-              <GitBranch size={14}/>{item.node_count} 个节点
-              {item.active_node&&<span className="max-w-32 truncate font-mono">{item.active_node}</span>}
+              <GitBranch size={14}/>{item.node_count} 个版本
             </span>
             <span className="truncate text-[13px] text-ink-3 max-sm:hidden">{item.subtitle||item.path.split('/').slice(-2).join('/')}</span>
           </button>)}

@@ -9,9 +9,13 @@ export function quote(text:string) {
   return "'" + text.replaceAll("'", "'\\''") + "'";
 }
 
-export function autonomyCli(path: string, config?: ProjectsResponse['onboarding']) {
+export function projectCli(path: string, config?: ProjectsResponse['onboarding']) {
   const cli = config ? 'LABTREE_HOME='+quote(config.home)+' '+config.cli : 'labtree';
-  return cli+' --repo '+quote(path)+' autonomy ';
+  return cli+' --repo '+quote(path)+' ';
+}
+
+export function autonomyCli(path: string, config?: ProjectsResponse['onboarding']) {
+  return projectCli(path,config)+'autonomy ';
 }
 
 interface Entry { type:'commands'|'evaluators'; name:string; argv:string }

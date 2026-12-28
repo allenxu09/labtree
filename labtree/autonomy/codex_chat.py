@@ -17,7 +17,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import codex_rpc as rpc
-from . import evidence
+from . import evidence, progress
 from .storage import (
     access_for,
     atomic,
@@ -114,8 +114,9 @@ def connection():
                 server.wait()
 
 
-def _options(spec):
-    options = {"sandbox": "read-only", "approvalPolicy": "never"}
+def _options(store, spec):
+    native = access_for(store).native_agent and not spec.ideas_only
+    options = {"sandbox": "danger-full-access" if native else "read-only", "approvalPolicy": "never"}
     if spec.models.get("codex"):
         options["model"] = spec.models["codex"]
     if spec.efforts.get("codex"):
@@ -142,7 +143,7 @@ def open_desktop(thread_id):
         return False
 
 
-def _start(server, store, mid, spec, context):
+def _start(server, store, mid, spec, context, title=None):
     cli = shlex.join(
         [
             sys.executable,
@@ -165,13 +166,18 @@ def _start(server, store, mid, spec, context):
         + " "
         + cli
     )
+    if access_for(store).native_agent and not spec.ideas_only:
+        from .agents import SKILLS
+
+        instructions = (SKILLS / "references" / "conversation.md").read_text()
+        instructions += "\nUse this LabTree prefix in the desktop: " + progress.command(store, mid)
     result = _request(
         server,
         "thread/start",
         cwd=str(store.root),
         ephemeral=False,
         developerInstructions=instructions,
-        **_options(spec),
+        **_options(store, spec),
     )
     tid = str(UUID(result["thread"]["id"]))
     # Seed only public context. This neither runs the model nor fabricates UI messages.
@@ -187,7 +193,7 @@ def _start(server, store, mid, spec, context):
             }
         ],
     )
-    title = store.load_config().name + " · " + " ".join(spec.goal.split())
+    title = store.load_config().name + " · " + " ".join((title or spec.goal).split())
     _request(server, "thread/name/set", threadId=tid, name=title[:100])
     return tid
 
@@ -210,10 +216,15 @@ def configure(store, mid, enabled):
             with connection() as server, _timeout(server):
                 if not link:
                     with database(store, write=False) as db:
+                        from .dialogues import by_channel
+
                         context = evidence.discussion(db, mid)
+                        if thread := by_channel(db, mid):
+                            context["handover"] = thread.get("seed", {})
+                            context["project"] = progress.context(store, db, mid)
                     seed = evidence.chat_seed(spec, context)
                     link = {
-                        "id": _start(server, store, mid, spec, seed),
+                        "id": _start(server, store, mid, spec, seed, (thread or {}).get("title")),
                         "cursor": None,
                     }
                 else:
@@ -483,7 +494,7 @@ def send(store, mid, spec, client_id, text, poll, queued):
                     "thread/resume",
                     threadId=tid,
                     excludeTurns=True,
-                    **_options(spec),
+                    **_options(store, spec),
                 )
         except RuntimeError as exc:
             if "active writer" not in str(exc).lower():

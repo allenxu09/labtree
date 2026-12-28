@@ -46,7 +46,7 @@ export function CommandPalette({ open, nodes, snapshot, research, readOnly, onSe
       id:page, kind:'page', page, title:pages[page][0], subtitle:page === 'settings' ? '目标设置 · 模型 · 预算' : page==='evaluations'?'描述评测需求 · 指标与结果':'工作区',
     }));
     for (const node of nodes) {
-      out.push({id:node.id, kind:'node', title:node.title, subtitle:'节点 · '+node.id});
+      out.push({id:node.id, kind:'node', title:node.title, subtitle:'版本 · '+node.id});
     }
     const activity = snapshot && taskActivity(snapshot);
     for (const t of snapshot?.tasks ?? []) {

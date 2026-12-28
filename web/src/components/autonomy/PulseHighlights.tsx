@@ -1,4 +1,4 @@
-import { readable, taskResult } from '../../autonomy/activity';
+import { changedChatLogin, readable, taskResult } from '../../autonomy/activity';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
@@ -16,7 +16,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { DecisionBody, JournalEvent, MissionSnapshot } from '../../autonomy/types';
-import type { NodeSummary } from '../../autonomy/lineage';
+import { recordTime, runProgress, versionCaption, type NodeSummary } from '../../autonomy/lineage';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { MarkdownView } from './MarkdownView';
@@ -162,7 +162,10 @@ function highlights(snapshot: MissionSnapshot, routes: NodeSummary[], since: num
           .replace(/^连接检查未通过：/, '')
           .replace(/，不进入前沿排名$/, ''),
     });
-  const failed = recentTasks.find((t) => t.state === 'failed');
+  const failed = [...recentTasks].reverse().find(t=>t.state==='failed' && !changedChatLogin(snapshot,t));
+  if (!failed && !lead && recentTasks.some(t=>changedChatLogin(snapshot,t))) {
+    rows.push({icon:MessageSquare,text:'已切换到本机对话。上次未完成的消息可在 Lead 中重新编辑。'});
+  }
   if (failed)
     rows.push({
       icon: AlertCircle,
@@ -233,6 +236,7 @@ function highlights(snapshot: MissionSnapshot, routes: NodeSummary[], since: num
 export function PulseHighlights({
   snapshot,
   routes,
+  onRecords,
   since,
   report,
   inspect,
@@ -244,6 +248,7 @@ export function PulseHighlights({
 }: {
   snapshot: MissionSnapshot;
   routes: NodeSummary[];
+  onRecords?: (id:string, tab:'overview'|'charts')=>void;
   since: number;
   report: () => void;
   inspect: (node: string) => void;
@@ -258,6 +263,8 @@ export function PulseHighlights({
   const [response, setResponse] = useState('');
   const [details, setDetails] = useState('');
   const items = highlights(snapshot, routes, since);
+  const recorded = onRecords && routes.map(r=>r.node).filter(n=>runProgress(n))
+    .sort((a,b)=>(b.updated_at??'').localeCompare(a.updated_at??''))[0];
   const index = Math.min(page, decisions.length - 1);
   const decision = decisions[index];
   const question = decision?.body;
@@ -291,6 +298,14 @@ export function PulseHighlights({
             完整报告 <ArrowUpRight className="size-3.5" />
           </button>
         </header>
+        {recorded && <button type="button" onClick={()=>onRecords(recorded.id,'overview')}
+          className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1 text-start text-copy-13 text-ink-2 hover:text-ink">
+          <span className="font-medium text-ink">{versionCaption(recorded.title).tag || recorded.title}</span>
+          <span>{runProgress(recorded)}</span>
+          {recordTime(recorded)&&<span className="text-ink-3">{recordTime(recorded)} 更新</span>}
+          <ChevronRight size={14} className="ms-auto shrink-0"/>
+          {recorded.verdict && <span className="line-clamp-2 basis-full break-words text-start leading-5">{recorded.verdict}</span>}
+        </button>}
         {items.length ? (
           items.map(({ icon: Icon, text, tone, node, details }, i) => (
             <button
@@ -306,7 +321,7 @@ export function PulseHighlights({
               <ChevronRight className="size-4 shrink-0 text-ink-3 opacity-60 group-hover:opacity-100" />
             </button>
           ))
-        ) : (
+        ) : !recorded && (
           <p className="text-copy-14 text-ink-2">
             {snapshot.mission.state === 'draft'
               ? '草稿还未启动。'

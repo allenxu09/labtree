@@ -114,7 +114,7 @@
 }
 .no-motion .lt-skeleton { animation:none; }
 .lt-page-link[aria-current] { background: transparent; }
-.lt-full > :last-child { max-width: 860px; }
+.lt-full > :last-child:not(.lt-chat) { max-width: 860px; }
 @media(max-width:640px) {
   .lt-sheet:not(.lt-full):has(textarea) { height: 92dvh; }
 }

@@ -15,6 +15,29 @@ mode, discussion, explicit research-only requests and missing permissions. When
 finishing without a test, explain why and what remains unverified. A budget is a
 ceiling and need not be exhausted.
 
+## Explore different mechanisms
+
+Use only workers the user named for the role. Choose a useful number of independent
+draws within budget. A `fresh` draw sees the problem, its assigned perspective
+and explicit `constraints`. Do not include past solutions or judgements. Preserve
+independent sources even if two proposals use the same mechanism. Include a
+short `method` on a batch when useful. Respect any requested exploration
+allocation, for example a fifth of the budget for unconventional approaches.
+
+Review the number of new mechanisms and the cost of separating predictions.
+When coverage stops growing, change a causal assumption, focus on a missing case,
+or test a contested prediction. Do not maximize proposal count. Label corrections
+use `regroup` with idea IDs and a reason. Retain each original source. Compare
+sampling strategies by useful verified evidence under similar conditions.
+
+Use `argument` to record a claim, a testable challenge, a response, a recheck or
+dissent. Each response cites a target ID. Preserve the strongest objection even
+when reaching a conclusion. A single `verification` can record several ideas'
+predictions and outcomes against one observation. Reserve `verified` and
+`refuted` for a score or artifact from the completed observation. Use
+`insufficient`, `deferred` or `implementation_failed` when appropriate. A fork
+does not establish that a proposal passed. Recheck when the basis changes.
+
 ## Recording a proposal and its outcome
 
 These rules describe the action format. Choose the hypotheses and the order of

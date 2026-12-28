@@ -14,7 +14,7 @@
   line-height: 1.55;
   min-height: 100%;
   margin-inline: auto;
-  padding: 24px 32px 3rem;
+  padding: 20px 24px 3rem;
   letter-spacing: 0;
 }
 .swan-overview button,
@@ -25,7 +25,6 @@
 }
 .swan-overview .topline,
 .swan-overview .sheet-title,
-.swan-overview .select-field,
 .swan-overview .method,
 .swan-overview .running-info,
 .swan-overview .subtitle,
@@ -43,7 +42,7 @@
 }
 .swan-overview .sheet-title { gap: 12px; align-items: baseline; }
 .swan-overview .sheet-title h2 {
-  font-size: 20px;
+  font-size: 16px;
   letter-spacing: -.45px;
   font-weight: 600;
   line-height: 1.3;
@@ -53,35 +52,6 @@
 .swan-overview .subtitle span {
   color: var(--fg3);
   font-size: 13px;
-}
-.swan-overview .select-field {
-  gap: 7px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  min-height: 34px;
-  color: var(--fg2);
-  font-size: 13px;
-  padding-inline: 11px;
-  position: relative;
-  cursor: pointer;
-}
-.swan-overview .select-field select {
-  field-sizing: content;
-  border: none;
-  appearance: none;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--fg);
-  padding-inline: 4px 22px;
-  background: transparent;
-  max-width: 240px;
-}
-.swan-overview .select-field svg {
-  position: absolute;
-  inset-inline-end: 9px;
-  pointer-events: none;
-  stroke-width: 1.6;
 }
 .swan-overview .table-border {
   border: 1px solid var(--border);
@@ -283,7 +253,6 @@
 .swan-overview .results small { font-size: 12px; color: var(--fg2); }
 
 @media (hover: hover) {
-  .swan-overview .select-field:hover { border-color: var(--ink-3); }
   .swan-overview .subtitle button:hover,
   .swan-overview .command button:hover,
   .swan-overview .id:hover,
@@ -313,9 +282,9 @@
   .swan-overview .facts > div { grid-template-columns: 62px minmax(0, 1fr); }
 }
 
-@container overview (max-width: 910px) {
+@container overview (width < 740px) {
+  .swan-overview .runs > thead { display: none; }
   .swan-overview .runs,
-  .swan-overview .runs > thead,
   .swan-overview .cohort,
   .swan-overview .group-head,
   .swan-overview .cohort > tr:first-child:not(.run),
@@ -325,15 +294,12 @@
     min-width: 0;
     width: 100%;
   }
-  .swan-overview .runs > thead > tr,
   .swan-overview .run {
     display: grid;
     grid-template-columns: repeat(calc(var(--metric-count) * 2), minmax(0, 1fr));
     align-items: center;
   }
   .swan-overview .run { padding-block: 10px; border-block-start: 1px solid var(--border); row-gap: 8px; }
-  .swan-overview .runs > thead > tr { padding-block: 5px; }
-  .swan-overview .runs > thead > tr > th,
   .swan-overview .run > td {
     grid-column: span 2;
     width: auto;
@@ -345,15 +311,14 @@
     text-align: end;
     white-space: normal;
   }
-  .swan-overview .run > td:is(:first-child, :nth-child(2)),
-  .swan-overview .runs > thead > tr > th:is(:first-child, :nth-child(2)) {
+  .swan-overview .run > td:is(:first-child, :nth-child(2)) {
     grid-column: span var(--metric-count);
     width: auto;
     padding-inline: 10px;
     text-align: start;
   }
   .swan-overview .run > td:nth-child(2) > * { justify-content: flex-end; }
-  .swan-overview .runs > thead > tr > th:nth-child(2) { text-align: end; }
+  .swan-overview .run > td:nth-child(2) { text-align: end; }
   .swan-overview .run > td[data-metric]::before {
     display: block;
     content: attr(data-metric);
@@ -383,8 +348,6 @@
 
 @container overview (max-width: 600px) {
   .swan-overview { padding: 14px 9px; }
-  .swan-overview .sheet-title h2 { font-size: 20px; }
-  .swan-overview .select-field select { font-size: 16px; }
   .swan-overview .interior { padding-inline: 14px; }
   .swan-overview .facts > div { gap: 8px; grid-template-columns: 62px minmax(0, 1fr); }
   .swan-overview .method { display: grid; grid-template-columns: 14px 8px minmax(0, 1fr); gap: 5px; }
@@ -400,8 +363,6 @@
   .swan-overview .run > td:nth-child(2) .done-word { display: none; }
   .swan-overview .run > td:nth-child(2) > div span:nth-child(4) { font-size: 11.5px; }
   .swan-overview .run > td[data-metric] { padding-inline: 5px; }
-  .swan-overview .runs > thead > tr > th { padding-inline: 3px; font-size: 12px; }
-  .swan-overview .runs > thead > tr > th svg { display: none; }
   .swan-overview .results tr > * { padding-inline: 4px; white-space: normal; overflow-wrap: anywhere; }
   .swan-overview .updated { display: none; }
 }
@@ -411,5 +372,4 @@
   .swan-overview .interior { padding-inline: 10px; }
   .swan-overview .results tr > * { padding-inline: 2px; }
   .swan-overview .sheet-title { gap: 6px; }
-  .swan-overview .select-field { padding-inline: 5px; }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AlertTriangle, CircleStop, Inbox, ListChecks, Monitor, Pause, Play, Plus, Server, Square, X } from 'lucide-react';
 import { computeOverview } from '../../autonomy/compute';
 import { taskInstruction } from '../../autonomy/activity';
@@ -12,6 +12,7 @@ import { StatusPill } from '../ui/primitives';
 
 interface Props {
   snapshot: MissionSnapshot;
+  monitor?: ReactNode;
   index: AutonomyIndexResponse;
   isDemo: boolean;
   preview: boolean;
@@ -25,7 +26,7 @@ type Overview = ReturnType<typeof computeOverview>;
 const hours = (n: number | null) => n == null ? '未知' : n > 0 && n < 0.01 ? '<0.01' : n.toFixed(2);
 const usd = (n: number | null) => n == null ? '未知' : n > 0 && n < 0.01 ? '<$0.01' : '$' + n.toFixed(2);
 
-export function ComputeView({ snapshot, index, isDemo, preview, onTask, onControl, onDispatch, onStart }: Props) {
+export function ComputeView({ snapshot, monitor, index, isDemo, preview, onTask, onControl, onDispatch, onStart }: Props) {
   const { mission } = snapshot;
   const { state, spec } = mission;
   const limits = spec.limits;
@@ -46,6 +47,8 @@ export function ComputeView({ snapshot, index, isDemo, preview, onTask, onContro
   const expired = !isDemo && data.deadline != null && now >= data.deadline;
   const exhausted = limits.runs != null && (snapshot.usage.round_tasks?.runs ?? 0) >= limits.runs;
   const worker = index.worker?.running;
+  const showQueue = controllable || data.queue.length > 0 || data.history.length > 0;
+  const configuredMachines = data.machines.filter(m=>m.devices.length || m.target.commands.length || m.target.evaluators.length);
   const gpu = limits.gpus>0 || data.gpuCount>0 || !!data.hours || data.machines.some(m=>m.devices.length);
   const completed = data.history.filter(r=>r.task.state==='done').length;
   const priceWarning = limits.cost_usd!=null && data.committedCost!=null && data.committedCost>=limits.cost_usd;
@@ -60,21 +63,29 @@ export function ComputeView({ snapshot, index, isDemo, preview, onTask, onContro
   }
 
   return <section aria-label="算力" className="@container mx-auto grid max-w-[1320px] grid-cols-1 gap-5 px-4 pt-5 pb-8 text-copy-13 tabular-nums sm:px-6">
+    {monitor && <section aria-label="项目 GPU 监控" className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-heading-14">项目 GPU</h2>
+        {!configuredMachines.some(m=>m.devices.length && m.target.commands.length) &&
+          <span className="rounded bg-hover-2 px-2 py-0.5 text-xs text-ink-2" title="未授权工作台向 GPU 派发运行">仅监控</span>}
+      </div>
+      {monitor}
+    </section>}
     <header className="flex flex-wrap items-center gap-2">
       <div className="mr-auto grid min-w-0 gap-1">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-heading-18">算力</h1>
-          <StatusPill tone={isDemo || worker == null ? 'neutral' : worker ? 'green' : 'orange'}>
+          <h1 className="text-heading-14">当前目标的任务</h1>
+          {controllable && <StatusPill tone={isDemo || worker == null ? 'neutral' : worker ? 'green' : 'orange'}>
             {isDemo ? '示例 · 不执行任务' : worker == null ? '调度器状态未知' : worker ? '调度器在线' : '调度器离线'}
-          </StatusPill>
+          </StatusPill>}
         </div>
-        <div className="flex flex-wrap gap-x-2 text-xs text-ink-2">
-          <span>{spec.mode === 'manual' ? '手动记录' : MISSION_STATE_META[state].label}</span>
+        <div className="flex flex-wrap gap-x-2 text-copy-13 text-ink-2">
+          <span>{state==='discussion' ? '讨论中，尚未启动运行' : spec.mode === 'manual' ? '手动记录' : MISSION_STATE_META[state].label}</span>
           {mission.round != null && mission.round > 0 && <span>第 {mission.round} 轮</span>}
           {data.deadline != null && controllable && <span className={expired ? 'text-orange' : ''}>
             {expired ? '本轮已到期' : '本轮截止'} {formatUnixTime(data.deadline)}
           </span>}
-          {snapshot.usage.round_tasks && <span className={exhausted ? 'text-orange' : ''}>
+          {showQueue && limits.runs!==0 && snapshot.usage.round_tasks && <span className={exhausted ? 'text-orange' : ''}>
             本轮实验 {snapshot.usage.round_tasks.runs} / {limits.runs ?? '不限'}{exhausted && ' · 额度已用完'}
           </span>}
         </div>
@@ -101,7 +112,7 @@ export function ComputeView({ snapshot, index, isDemo, preview, onTask, onContro
       <p>{data.unknown} 项任务状态未知，仍占用调度额度。请先核实原作业，确认退出后再对账，避免重复启动。</p>
     </div>}
 
-    <div>
+    {showQueue && <div>
       <dl className={cn("grid grid-cols-2 gap-y-4 rounded-card border border-line py-3",gpu&&"@3xl:grid-cols-4")}>
         <Metric label="并发占用" value={`${data.occupied} / ${data.parallel}`} detail={`${data.waiting} 项排队或暂缓`}/>
         {gpu?<><Metric label="GPU 占用 / 上限" value={`${data.gpuCount} / ${limits.gpus}`} detail="当前目标分配的设备" className="border-l"/>
@@ -113,9 +124,9 @@ export function ComputeView({ snapshot, index, isDemo, preview, onTask, onContro
         </>:<Metric label="已完成任务" className="border-l" value={String(completed)} detail={'共 '+data.history.length+' 项已结束'}/>}
       </dl>
       {gpu&&<p className="mt-2 text-xs text-ink-3">目标累计 {hours(data.hours)} GPU 小时，按领取任务时的单价估算 {usd(data.cost)}。不含整机租期和空闲费用。{data.unknown > 0 && '未知任务暂按占用至今估算。'}</p>}
-    </div>
-    <Machines machines={data.machines} onTask={onTask}/>
-    <Queue key={mission.id} data={data} isDemo={isDemo} onTask={onTask} onControl={onControl} controllable={controllable} now={now}/>
+    </div>}
+    {(!monitor || configuredMachines.length>0) && <Machines machines={monitor ? configuredMachines : data.machines} onTask={onTask}/>}
+    {showQueue && <Queue key={mission.id} data={data} isDemo={isDemo} onTask={onTask} onControl={onControl} controllable={controllable} now={now}/>}
   </section>;
 }
 
@@ -132,7 +143,7 @@ function Metric({ label, value, detail, className, warning }: {
 function Machines({ machines, onTask }: { machines: Overview['machines']; onTask: Props['onTask'] }) {
   return <section className="min-w-0">
     <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <h2 className="text-heading-14">授权机器</h2>
+      <h2 className="text-heading-14">可调度的机器</h2>
       {machines.some(m=>m.devices.length>0)&&<span className="text-xs text-ink-3">仅显示 LabTree 租约，未见租约的设备仍可能被外部任务占用。</span>}
     </div>
     <ul className="divide-y divide-line rounded-card border border-line">

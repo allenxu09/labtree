@@ -99,6 +99,53 @@
         "title": "Budget",
         "type": "object"
       },
+      "Route": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "enum": [
+              "codex",
+              "claude",
+              "agy"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "Route",
+        "type": "object"
+      },
       "Scope": {
         "additionalProperties": false,
         "properties": {
@@ -127,6 +174,25 @@
       "Subagent": {
         "additionalProperties": false,
         "properties": {
+          "rules": {
+            "additionalProperties": {
+              "$ref": "#/$defs/Route"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "any",
+                "explore",
+                "review",
+                "rebut",
+                "verify",
+                "implement",
+                "recover"
+              ]
+            },
+            "title": "Rules",
+            "type": "object"
+          },
           "provider": {
             "anyOf": [
               {
@@ -265,6 +331,7 @@
       "subagent": {
         "$ref": "#/$defs/Subagent",
         "default": {
+          "rules": {},
           "provider": null,
           "model": "",
           "effort": "",
@@ -346,6 +413,99 @@
   },
   "actions": {
     "$defs": {
+      "Argument": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "argument",
+            "default": "argument",
+            "title": "Op",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "claim",
+              "challenge",
+              "response",
+              "recheck",
+              "dissent",
+              "conclusion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protocol"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "prediction": {
+            "default": "",
+            "title": "Prediction",
+            "type": "string"
+          },
+          "probe": {
+            "default": "",
+            "title": "Probe",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "Argument",
+        "type": "object"
+      },
       "Artifact": {
         "additionalProperties": false,
         "properties": {
@@ -395,6 +555,44 @@
           "path"
         ],
         "title": "Artifact",
+        "type": "object"
+      },
+      "Assign": {
+        "additionalProperties": false,
+        "description": "Answer one pending routing request. No work is launched without a selection.",
+        "properties": {
+          "op": {
+            "const": "assign",
+            "default": "assign",
+            "title": "Op",
+            "type": "string"
+          },
+          "decision": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Decision",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Route"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "remember": {
+            "default": false,
+            "title": "Remember",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "Assign",
         "type": "object"
       },
       "Batch": {
@@ -724,6 +922,17 @@
             "minLength": 1,
             "title": "Reason",
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "goal": {
             "anyOf": [
@@ -1093,6 +1302,30 @@
       "Dispatch": {
         "additionalProperties": false,
         "properties": {
+          "role": {
+            "default": "any",
+            "enum": [
+              "any",
+              "explore",
+              "review",
+              "rebut",
+              "verify",
+              "implement",
+              "recover"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "constraints": {
+            "default": [],
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Constraints",
+            "type": "array"
+          },
           "op": {
             "const": "dispatch",
             "default": "dispatch",
@@ -1392,6 +1625,16 @@
       "Fork": {
         "additionalProperties": false,
         "properties": {
+          "combine": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Combine",
+            "type": "array"
+          },
           "op": {
             "const": "fork",
             "default": "fork",
@@ -1612,6 +1855,32 @@
       "Lead": {
         "additionalProperties": false,
         "properties": {
+          "thread": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread"
+          },
+          "focus": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Focus"
+          },
           "op": {
             "const": "lead",
             "default": "lead",
@@ -1798,6 +2067,85 @@
         "title": "Message",
         "type": "object"
       },
+      "NativeResult": {
+        "additionalProperties": false,
+        "description": "Voluntary public report for a child managed by the native client.",
+        "properties": {
+          "op": {
+            "const": "native_result",
+            "default": "native_result",
+            "title": "Op",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "any",
+              "explore",
+              "review",
+              "rebut",
+              "verify",
+              "implement",
+              "recover"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "codex",
+              "claude",
+              "agy"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          }
+        },
+        "required": [
+          "role",
+          "provider",
+          "text"
+        ],
+        "title": "NativeResult",
+        "type": "object"
+      },
       "NextRound": {
         "additionalProperties": false,
         "properties": {
@@ -1952,6 +2300,47 @@
         "title": "Protocol",
         "type": "object"
       },
+      "Regroup": {
+        "additionalProperties": false,
+        "description": "Correct a mechanism label without merging or deleting the underlying proposals.",
+        "properties": {
+          "op": {
+            "const": "regroup",
+            "default": "regroup",
+            "title": "Op",
+            "type": "string"
+          },
+          "ideas": {
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Ideas",
+            "type": "array"
+          },
+          "mechanism": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Mechanism",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ideas",
+          "mechanism",
+          "reason"
+        ],
+        "title": "Regroup",
+        "type": "object"
+      },
       "Reply": {
         "additionalProperties": false,
         "properties": {
@@ -2001,6 +2390,53 @@
         "title": "Reply",
         "type": "object"
       },
+      "Route": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "enum": [
+              "codex",
+              "claude",
+              "agy"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "Route",
+        "type": "object"
+      },
       "Sample": {
         "additionalProperties": false,
         "description": "Queue independent attempts. The caller chooses how many and which perspectives.",
@@ -2009,6 +2445,36 @@
             "const": "sample",
             "default": "sample",
             "title": "Op",
+            "type": "string"
+          },
+          "role": {
+            "default": "explore",
+            "enum": [
+              "any",
+              "explore",
+              "review",
+              "rebut",
+              "verify",
+              "implement",
+              "recover"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "constraints": {
+            "default": [],
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Constraints",
+            "type": "array"
+          },
+          "method": {
+            "default": "",
+            "maxLength": 120,
+            "title": "Method",
             "type": "string"
           },
           "instruction": {
@@ -2109,6 +2575,31 @@
         "title": "Sample",
         "type": "object"
       },
+      "Scope": {
+        "additionalProperties": false,
+        "properties": {
+          "nodes": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "ideas": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Ideas",
+            "type": "array"
+          }
+        },
+        "title": "Scope",
+        "type": "object"
+      },
       "Score": {
         "additionalProperties": false,
         "properties": {
@@ -2162,6 +2653,25 @@
       "Subagent": {
         "additionalProperties": false,
         "properties": {
+          "rules": {
+            "additionalProperties": {
+              "$ref": "#/$defs/Route"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "any",
+                "explore",
+                "review",
+                "rebut",
+                "verify",
+                "implement",
+                "recover"
+              ]
+            },
+            "title": "Rules",
+            "type": "object"
+          },
           "provider": {
             "anyOf": [
               {
@@ -2211,6 +2721,39 @@
         "title": "Subagent",
         "type": "object"
       },
+      "Takeover": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "const": "takeover",
+            "default": "takeover",
+            "title": "Op",
+            "type": "string"
+          },
+          "work": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Work",
+            "type": "string"
+          },
+          "previous": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Previous",
+            "type": "string"
+          },
+          "thread": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "title": "Thread",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work",
+          "previous",
+          "thread"
+        ],
+        "title": "Takeover",
+        "type": "object"
+      },
       "Verdict": {
         "additionalProperties": false,
         "properties": {
@@ -2258,11 +2801,128 @@
         ],
         "title": "Verdict",
         "type": "object"
+      },
+      "Verification": {
+        "additionalProperties": false,
+        "description": "Link competing predictions to the same observation. A failed implementation is not a refutation.",
+        "properties": {
+          "op": {
+            "const": "verification",
+            "default": "verification",
+            "title": "Op",
+            "type": "string"
+          },
+          "predictions": {
+            "minProperties": 1,
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "maxLength": 32000,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "title": "Predictions",
+            "type": "object"
+          },
+          "outcomes": {
+            "patternProperties": {
+              "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$": {
+                "enum": [
+                  "testing",
+                  "deferred",
+                  "insufficient",
+                  "implementation_failed",
+                  "refuted",
+                  "verified"
+                ],
+                "type": "string"
+              }
+            },
+            "title": "Outcomes",
+            "type": "object"
+          },
+          "text": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Protocol"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target"
+          }
+        },
+        "required": [
+          "predictions",
+          "outcomes",
+          "text"
+        ],
+        "title": "Verification",
+        "type": "object"
       }
     },
     "discriminator": {
       "mapping": {
+        "argument": "#/$defs/Argument",
         "artifact": "#/$defs/Artifact",
+        "assign": "#/$defs/Assign",
         "batch": "#/$defs/Batch",
         "change": "#/$defs/Change",
         "checkpoint": "#/$defs/Checkpoint",
@@ -2276,12 +2936,16 @@
         "lead": "#/$defs/Lead",
         "memory": "#/$defs/Memory",
         "message": "#/$defs/Message",
+        "native_result": "#/$defs/NativeResult",
         "next_round": "#/$defs/NextRound",
         "protocol": "#/$defs/Protocol",
+        "regroup": "#/$defs/Regroup",
         "reply": "#/$defs/Reply",
         "sample": "#/$defs/Sample",
         "score": "#/$defs/Score",
-        "verdict": "#/$defs/Verdict"
+        "takeover": "#/$defs/Takeover",
+        "verdict": "#/$defs/Verdict",
+        "verification": "#/$defs/Verification"
       },
       "propertyName": "op"
     },
@@ -2291,6 +2955,15 @@
       },
       {
         "$ref": "#/$defs/Fork"
+      },
+      {
+        "$ref": "#/$defs/Argument"
+      },
+      {
+        "$ref": "#/$defs/Verification"
+      },
+      {
+        "$ref": "#/$defs/Regroup"
       },
       {
         "$ref": "#/$defs/Memory"
@@ -2303,6 +2976,15 @@
       },
       {
         "$ref": "#/$defs/Handoff"
+      },
+      {
+        "$ref": "#/$defs/Assign"
+      },
+      {
+        "$ref": "#/$defs/NativeResult"
+      },
+      {
+        "$ref": "#/$defs/Takeover"
       },
       {
         "$ref": "#/$defs/Protocol"
@@ -2475,6 +3157,11 @@
     },
     "additionalProperties": false,
     "properties": {
+      "native_agent": {
+        "default": false,
+        "title": "Native Agent",
+        "type": "boolean"
+      },
       "handoff_edits": {
         "default": false,
         "title": "Handoff Edits",
@@ -2522,6 +3209,289 @@
       }
     },
     "title": "Access",
+    "type": "object"
+  },
+  "conversation": {
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "enum": [
+          "new",
+          "edit",
+          "switch",
+          "clear",
+          "compact",
+          "fork",
+          "promote"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "channel": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Channel"
+      },
+      "title": {
+        "anyOf": [
+          {
+            "maxLength": 160,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Title"
+      },
+      "tags": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 15,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Tags"
+      },
+      "goals": {
+        "anyOf": [
+          {
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Goals"
+      },
+      "versions": {
+        "anyOf": [
+          {
+            "items": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Versions"
+      },
+      "pinned": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Pinned"
+      },
+      "archived": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Archived"
+      },
+      "at": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "At"
+      },
+      "task": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Task"
+      },
+      "provider": {
+        "anyOf": [
+          {
+            "enum": [
+              "codex",
+              "claude",
+              "agy"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Provider"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Model"
+      },
+      "effort": {
+        "anyOf": [
+          {
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Effort"
+      },
+      "transfer": {
+        "default": "continue",
+        "enum": [
+          "continue",
+          "review",
+          "fresh"
+        ],
+        "title": "Transfer",
+        "type": "string"
+      },
+      "note": {
+        "default": "",
+        "maxLength": 6000,
+        "title": "Note",
+        "type": "string"
+      }
+    },
+    "required": [
+      "action"
+    ],
+    "title": "Edit",
+    "type": "object"
+  },
+  "routing": {
+    "$defs": {
+      "Route": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "enum": [
+              "codex",
+              "claude",
+              "agy"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "Route",
+        "type": "object"
+      }
+    },
+    "additionalProperties": {
+      "$ref": "#/$defs/Route"
+    },
+    "propertyNames": {
+      "enum": [
+        "any",
+        "explore",
+        "review",
+        "rebut",
+        "verify",
+        "implement",
+        "recover"
+      ]
+    },
     "type": "object"
   }
 }

@@ -11,10 +11,11 @@ import sys
 import threading
 import time
 
-from . import resources
+from . import cooperation, dialogues, resources
 from .evidence import output_dir, report
 from .schema import MAX_PARALLEL, Control, Dispatch
 from .service import (
+    CHAT_ONLY,
     LIVE,
     OPEN,
     TERMINAL,
@@ -22,7 +23,9 @@ from .service import (
     control,
     lead_request,
     pending_blockers,
+    providers_for,
     queue,
+    run_permitted,
 )
 from .storage import (
     access_for,
@@ -56,7 +59,8 @@ def abandoned(store, task, now):
 def tick(store, db, mid, now):
     m, spec = mission(db, mid)
     state = m["state"]
-    if state in ("draft","discussion") or state in TERMINAL:
+    chat = state == "discussion"
+    if state == "draft" or state in TERMINAL:
         return []
     jobs = tasks(db, mid, private=True)
     for t in jobs:
@@ -65,7 +69,7 @@ def tick(store, db, mid, now):
             record(db, mid, "lost", {"task": t["id"], "reason": "Check job and checkpoint before resuming"})
             t["state"] = "unknown"
     current = [t for t in jobs if t["state"] in LIVE]
-    queued = [t for t in jobs if t["state"] == "queued"]
+    queued = [t for t in jobs if t["state"] == "queued" and (not chat or t["kind"] == "agent")]
     unknown = [t for t in jobs if t["state"] == "unknown"]
     if state == "stopping" and not current and not unknown:
         set_state(db, mid, "stopped", m["reason"])
@@ -88,7 +92,7 @@ def tick(store, db, mid, now):
             set_state(db, mid, "paused", "Unconfirmed previous lead turn. Verify it before resuming.")
         return []
     limits = spec.limits
-    expires = limits.deadline(m["round_started"])
+    expires = float("inf") if chat else limits.deadline(m["round_started"])
     if now >= expires:
         control(db, mid, Control(action="stop", note="Time limit reached"), "system")
         return []
@@ -131,7 +135,6 @@ def tick(store, db, mid, now):
         dollars_left = limits.cost_usd - gpu["committed_usd"]
     seconds_left = limits.gpu_hours * 3600 - used if limits.gpu_hours is not None else float("inf")
     access = access_for(store)
-    cooldown = {e["body"]["provider"]: e["body"]["until"] for e in history(db, mid, "provider_blocked")}
     claims = []
     # Resolve chains of resumed attempts without rewriting an original dependency.
     dependents = {
@@ -167,6 +170,7 @@ def tick(store, db, mid, now):
                 (now, ident),
             )
             record(db, mid, "cancelled", {"task": ident, "reason": "Prerequisite failed"})
+            cooperation.deliver(db, t, "cancelled", "前置任务失败")
             continue
         if any(x != "done" for x in depends):
             continue
@@ -183,14 +187,17 @@ def tick(store, db, mid, now):
                     set_state(db, mid, "paused", "GPU time limit reached")
                     break
                 continue
-        if t["node"] and any(
-            t["node"] == other["node"] and (req.edit or other["request"]["edit"]) for other in live
-        ):
+        if (t["node"] or req.idea) and db.execute(
+            "SELECT 1 FROM tasks WHERE state IN ('starting','running','stopping','killing','unknown') "
+            "AND node IS ? AND (node IS NOT NULL OR json_extract(request,'$.idea')=?) "
+            "AND (? OR json_extract(request,'$.edit'))",
+            (t["node"], req.idea, req.edit),
+        ).fetchone():
             continue
         provider, devices = None, []
         if t["kind"] == "run":
             target = access.targets.get(req.target)
-            if not target or req.command not in target.commands or req.gpus > len(target.schedulable):
+            if not run_permitted(store, access, req, ident) or req.gpus > len(target.schedulable):
                 set_state(db, mid, "paused", "Compute authorization changed")
                 break
             if req.gpus and limits.cost_usd is not None:
@@ -209,23 +216,22 @@ def tick(store, db, mid, now):
             if devices is None:
                 continue
         else:
-            pinned = (
-                req.resume
-                or (t["origin"] or "").startswith("agent-")
-                or db.execute(
-                    "SELECT 1 FROM journal WHERE kind='handoff' AND json_extract(body,'$.task')=?", (ident,)
-                ).fetchone()
-            )
-            options = [req.provider] if pinned else [req.provider, *spec.providers]
-            if not pinned:
-                options.sort(key=lambda p: cooldown.get(p, 0) > now)
-            provider = next(
-                (p for p in options if p in access.providers and p in spec.providers and shutil.which(p)),
-                None,
-            )
-            if not provider:
-                set_state(db, mid, "paused", "No permitted CLI available")
-                break
+            provider = req.provider
+            if (
+                provider not in access.providers
+                or provider not in providers_for(mid, spec, access, t["kind"])
+                or not shutil.which(provider)
+            ):
+                reason = f"指定的 {provider} 不可用或已取消授权。没有切换工具。"
+                db.execute(
+                    "UPDATE tasks SET state='failed',ended=?,summary=? WHERE id=?", (now, reason, ident)
+                )
+                record(db, mid, "result", {"task": ident, "state": "failed", "summary": reason}, ident)
+                cooperation.deliver(db, t, "failed", reason)
+                if t["kind"] == "lead":
+                    set_state(db, mid, "paused", reason)
+                    break
+                continue
         if question and question["intent"] == "execute" and state == "waiting":
             set_state(db, mid, "active", "Lead instruction")
         attempt = key("attempt")
@@ -248,8 +254,10 @@ def tick(store, db, mid, now):
     return claims
 
 
-def submit_action(store, mid, command, request_id=None):
+def submit_action(store, mid, command, request_id=None, *, thread=None, channel=None):
     """Start a requested queue only on first submission. Follow-ups stay isolated."""
+    if (thread or channel) and (not thread or not channel or command.op not in ("dispatch", "sample")):
+        raise ValueError("回执需要明确的对话和当前会话。")
     if command.op == "next_round" or (command.op == "batch" and command.start):
         with database(store) as db:
             replay = request_id and db.execute(
@@ -260,42 +268,79 @@ def submit_action(store, mid, command, request_id=None):
             ensure_worker(store)
         return event
     with database(store) as db:
-        event = apply(store, db, mid, command, request_id=request_id)
-        if command.op != "lead":
-            return event
-        direct = command.after_completion or command.intent == "evaluate" or db.execute(
-            "SELECT 1 FROM journal WHERE mission=? AND id=? AND "
-            "(json_extract(body,'$.codex_chat')=1 OR json_extract(body,'$.chat_provider') IS NOT NULL)",
-            (mid, event),
-        ).fetchone()
-        if not direct:
-            return event
-        # Duplicate requests resolve to their receipt, without relaunching the answer.
-        job = db.execute(
-            "SELECT id,request FROM tasks WHERE mission=? AND origin=? AND kind='lead' AND state='queued'",
-            (mid, event),
-        ).fetchone()
-        if not job:
-            return event
-        provider = json.loads(job["request"])["provider"]
-        if not shutil.which(provider):
-            raise ValueError(f"找不到 {provider}，请检查本机安装。")
-        ident, now, attempt = job["id"], time.time(), key("attempt")
-        current, spec = mission(db, mid)
-        deadline = now + spec.limits.task_seconds
-        if not command.after_completion:
-            active = db.execute(
-                "SELECT count(*) FROM tasks WHERE mission=? AND state IN "
-                "('starting','running','stopping','killing','unknown')", (mid,)
-            ).fetchone()[0]
-            if active >= (spec.limits.parallel or MAX_PARALLEL):
-                raise ValueError("并行任务已满，请等待一个任务完成。")
-            deadline = min(deadline, spec.limits.deadline(current["round_started"]))
-        db.execute(
-            "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=? WHERE id=?",
-            (now, deadline, attempt, provider, ident),
+        if thread:
+            dest = dialogues.get(db, thread)
+            if dest["archived"] or dest["channel"] != channel or mid not in dest["goals"]:
+                raise ValueError("回执对话发生变化，请重新选择关联对话。")
+        event = apply(store, db, mid, command, request_id=request_id, channel=channel)
+        invited = (
+            command.op == "lead"
+            and db.execute(
+                "SELECT 1 FROM tasks WHERE origin=? AND kind='agent' AND state='queued'", (event,)
+            ).fetchone()
         )
-        record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": []})
+        discussion_task = (
+            command.op in ("sample", "dispatch")
+            and not event.startswith("decision-")
+            and mission(db, mid)[0]["state"] == "discussion"
+        )
+        start = (
+            invited
+            or discussion_task
+            or (command.op == "assign" and command.route and not event.startswith("decision-"))
+        )
+        claim = claim_reply(store, db, mid) if command.op == "lead" and not invited else None
+    if start:
+        ensure_worker(store)
+    if claim:
+        launch_reply(store, mid, *claim)
+    return event
+
+
+def claim_reply(store, db, mid):
+    """Claim the oldest direct message under the same write lock as the queue update."""
+    if db.execute(
+        "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "
+        "('starting','running','stopping','killing','unknown')", (mid,)
+    ).fetchone():
+        return None
+    job = db.execute(
+        "SELECT * FROM tasks WHERE mission=? AND kind='lead' AND state='queued' ORDER BY created LIMIT 1", (mid,)
+    ).fetchone()
+    if not job or not (question := lead_request(db, job)):
+        return None
+    follow_up = question.get("after_completion")
+    access = access_for(store)
+    if not (follow_up or question.get("codex_chat") or question.get("chat_provider")
+            or question["intent"] == "evaluate"
+            or (access.native_agent and question["intent"] in ("discuss", "suggest"))):
+        return None
+    current, spec = mission(db, mid)
+    if current["state"] not in (CHAT_ONLY if follow_up else ("active","waiting")):
+        return None
+    now = time.time()
+    deadline = now + spec.limits.task_seconds
+    if not follow_up:
+        active = db.execute(
+            "SELECT count(*) FROM tasks WHERE mission=? AND state IN "
+            "('starting','running','stopping','killing','unknown')", (mid,)
+        ).fetchone()[0]
+        if active >= (spec.limits.parallel or MAX_PARALLEL):
+            return None
+        deadline = min(deadline, spec.limits.deadline(current["round_started"]))
+    ident, attempt = job["id"], key("attempt")
+    provider = json.loads(job["request"])["provider"]
+    if provider not in access.providers or provider not in spec.providers or not shutil.which(provider):
+        raise ValueError(f"找不到已授权的 {provider}，请检查本机安装与目标设置。")
+    db.execute(
+        "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=? WHERE id=?",
+        (now, deadline, attempt, provider, ident),
+    )
+    record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": []})
+    return ident, attempt
+
+
+def launch_reply(store, mid, ident, attempt):
     try:
         process = launch(store, ident, attempt)
     except OSError:
@@ -313,7 +358,6 @@ def submit_action(store, mid, command, request_id=None):
             )
         raise
     threading.Thread(target=process.wait, daemon=True).start()
-    return event
 
 
 def launch(store, ident, attempt, reconnect=False):
@@ -321,6 +365,7 @@ def launch(store, ident, attempt, reconnect=False):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     argv = [
         sys.executable,
+        "-I",
         "-m",
         "labtree.autonomy.runner",
         str(store.root),
@@ -435,7 +480,9 @@ def worker(store, once=False):
                 active = [
                     r[0]
                     for r in db.execute(
-                        "SELECT id FROM missions WHERE state NOT IN ('draft','discussion','completed','stopped')"
+                        "SELECT id FROM missions WHERE state NOT IN ('draft','discussion','completed','stopped') "
+                        "OR (state='discussion' AND EXISTS (SELECT 1 FROM tasks WHERE mission=missions.id "
+                        "AND kind='agent' AND state IN ('queued','starting','running','stopping','killing')))"
                     )
                 ]
             for mid in active:

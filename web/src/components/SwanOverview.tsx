@@ -1,7 +1,12 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, CircleCheck, Check, ChevronDown, ChevronRight, Copy, Sparkles } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesCombined, RefreshCw, CircleCheck, Check, ChevronDown, ChevronRight, Copy, Sparkles } from 'lucide-react';
 import { armLabel, regimeLabel, waveGoal } from '../lib/aliases';
-import { differingParams, evaluations, methodMatcher, probeColumns, type Evaluation } from '../lib/experimentData';
+import { SelectField } from './ui/controls';
+import { Button } from './ui/button';
+import { StatusPill } from './ui/primitives';
+import { SIGNAL_META } from '../lib/status';
+import { recordedVersionStatus, recordTime } from '../autonomy/lineage';
+import { metricLabel, measuredTraces, experimentRows, differingParams, evaluations, methodMatcher, probeColumns, type Evaluation } from '../lib/experimentData';
 import { cn } from '../lib/utils';
 import type {
   AliasGlossary,
@@ -11,30 +16,26 @@ import type {
   GpuWorker,
   MetricSpec,
   ResearchNode,
-  SignalKind,
 } from '../types';
 import './SwanOverview.css';
 
 interface SwanOverviewProps {
   node: ResearchNode;
+  imported: boolean;
   tableMetrics: MetricSpec[];
   curves: CurveResponse | null;
+  loading: boolean;
   activeSeries: CurveSeries[];
   onFocusCurves: (ids: string[]) => void;
+  onOpenCharts: () => void;
+  onRefresh: () => Promise<void>;
   gpu: GpuProbeResponse | null;
   colorMap: Map<string, string>;
   aliases?: AliasGlossary;
   defaultDiffOnly?: boolean;
 }
 
-const SIGNAL_META: Record<SignalKind, { label: string; dot: string; bg: string; text: string }> = {
-  good: { label: '已通过', dot: 'bg-green', bg: 'bg-green-tint border-green/20', text: 'text-green' },
-  bad: { label: '未通过', dot: 'bg-red', bg: 'bg-red-tint border-red/20', text: 'text-red' },
-  waiting: { label: '进行中', dot: 'bg-orange', bg: 'bg-orange-tint border-orange/20', text: 'text-orange' },
-  mixed: { label: '待定', dot: 'bg-accent', bg: 'bg-accent-tint border-accent/20', text: 'text-accent-ink' },
-};
-
-type RunState = 'running' | 'done' | 'queued';
+type RunState = 'running' | 'done' | 'queued' | 'curve';
 
 interface UnifiedRow {
   key: string;
@@ -60,6 +61,8 @@ interface UnifiedRow {
   values: Record<string, number | null>;
   sems: Record<string, number | null>;
   seedRuns: CurveResponse['runs'];
+  series?: CurveSeries;
+  curveOnly?: boolean;
 }
 
 function fmtMetric(val: number | null | undefined, sem: number | null | undefined, unit: string): string {
@@ -129,11 +132,11 @@ function experimentParams(planned: UnifiedRow['hparams'], runs: UnifiedRow['seed
 }
 
 export function SwanOverview({
-  node,
+  node, imported,
   tableMetrics,
-  curves,
+  curves, loading,
   activeSeries,
-  onFocusCurves,
+  onFocusCurves, onOpenCharts, onRefresh,
   gpu,
   colorMap,
   aliases,
@@ -141,26 +144,20 @@ export function SwanOverview({
 }: SwanOverviewProps) {
   const [diffOnlyHparams, setDiffOnlyHparams] = useState(defaultDiffOnly);
   useEffect(() => setDiffOnlyHparams(defaultDiffOnly), [defaultDiffOnly]);
-  const [summaryExpanded, setSummaryExpanded] = useState(false);
-  const sig = SIGNAL_META[node.signal || 'waiting'];
-  const headlineText = node.verdict || node.bet || '等待实验启动…';
-  const hasExpandableSummary = Boolean(
-    node.pass_criteria || (node.verdict && node.bet && node.verdict !== node.bet) || headlineText.length > 52,
-  );
-
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
+  const [refreshing,setRefreshing]=useState(false);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
-  const hasMetrics = node.metrics.length > 0;
   // Strict node_id isolation so live GPU probes only attach to their own version
   const gpuMatchesNode = Boolean(gpu?.data?.node_id && gpu.data.node_id === node.id);
   const liveWorkers = useMemo(
     () => (gpuMatchesNode ? gpu?.data?.workers || [] : []),
     [gpuMatchesNode, gpu?.data?.workers],
   );
+  const sig = imported && !liveWorkers.length ? recordedVersionStatus(node) : SIGNAL_META[node.signal || 'waiting'];
   const showWaves = node.status === 'bet' && gpuMatchesNode && Boolean(gpu?.data?.waves?.length);
 
   const columns: MetricSpec[] = useMemo(() => {
@@ -252,44 +249,46 @@ export function SwanOverview({
       });
     }
 
-    if (hasMetrics) {
-      return node.metrics.map((r) => {
-        const key = r.regime ? `${r.regime}/${r.arm}` : r.arm;
-        const worker = matchWorker(r, liveWorkers, node.metrics, aliases);
-        const seedRuns = runs.filter((run) => matches(r, run));
-        const eta = worker
-          ? worker.eta || (worker.eta_min != null ? `剩 ${Math.round(worker.eta_min)}m` : '')
-          : '';
-        const displayRegime = regimeLabel(r.regime, aliases);
-        return {
-          key: JSON.stringify([r.regime, r.arm]),
-          arm: r.arm,
-          regime: r.regime,
-          displayArm: armLabel(r.arm, aliases),
-          displayRegime,
-          stage: r.stage || '',
-          model: node.model || '',
-          benchmark: node.benchmark || '',
-          extra: r.extra || (r.regime && displayRegime !== node.benchmark ? displayRegime : ''),
-          goal: r.goal || r.note || '',
-          hparams: experimentParams(r.hparams || {}, seedRuns),
-          command: seedRuns[0]?.command || r.command || '',
-          dotColor: colorMap.get(key) || colorMap.get(r.arm) || '#989fa3',
-          runState: worker ? 'running' : 'done',
-          doneSeeds: r.seeds ?? 1,
-          totalSeeds: r.seeds ?? 1,
-          worker,
-          evalHistory: evaluations(columns, seriesList.find((s) => matches(r, s)), [], worker),
-          eta,
-          values: r.values || {},
-          sems: r.sems || {},
-          seedRuns,
-        };
-      });
-    }
-
-    return [];
-  }, [hasMetrics, showWaves, node, gpu?.data, liveWorkers, curves?.runs, curves?.series, aliases, colorMap, primaryCol, secondaryCol, aucCol, columns, matches]);
+    const methods = experimentRows(node.metrics, seriesList, columns, matches, imported);
+    return methods.map(({ row: r, curveOnly, series }) => {
+      const key = r.regime ? `${r.regime}/${r.arm}` : r.arm;
+      const worker = matchWorker(r, liveWorkers, node.metrics, aliases);
+      const seedRuns = runs.filter((run) => matches(r, run));
+      const doneSeeds = curveOnly ? seedRuns.filter(run => run.completed).length : r.seeds ?? 1;
+      const totalSeeds = curveOnly ? seedRuns.length : r.seeds ?? 1;
+      const finished = totalSeeds > 0 && doneSeeds === totalSeeds;
+      const eta = worker
+        ? worker.eta || (worker.eta_min != null ? `剩 ${Math.round(worker.eta_min)}m` : '')
+        : '';
+      const displayRegime = regimeLabel(r.regime, aliases);
+      return {
+        key: JSON.stringify([r.regime, r.arm]),
+        arm: r.arm,
+        regime: r.regime,
+        displayArm: armLabel(r.arm, aliases),
+        displayRegime,
+        stage: r.stage || '',
+        model: node.model || '',
+        benchmark: node.benchmark || '',
+        extra: r.extra || (r.regime && displayRegime !== node.benchmark ? displayRegime : ''),
+        goal: r.goal || r.note || '',
+        hparams: experimentParams(r.hparams || {}, seedRuns),
+        command: seedRuns[0]?.command || r.command || '',
+        dotColor: colorMap.get(key) || colorMap.get(r.arm) || '#989fa3',
+        series,
+        curveOnly,
+        runState: worker ? 'running' : curveOnly && !finished ? 'curve' : 'done',
+        doneSeeds,
+        totalSeeds,
+        worker,
+        evalHistory: evaluations(columns, series, [], worker),
+        eta,
+        values: r.values || {},
+        sems: r.sems || {},
+        seedRuns,
+      };
+    });
+  }, [imported, showWaves, node, gpu?.data, liveWorkers, curves?.runs, curves?.series, aliases, colorMap, primaryCol, secondaryCol, aucCol, columns, matches]);
 
   const steps = useMemo(() => {
     const points = experiments.flatMap((r) => r.evalHistory.map((ev) => ev.step));
@@ -322,7 +321,7 @@ export function SwanOverview({
         return a.displayArm.localeCompare(b.displayArm) * dir;
       }
       if (sortKey === '__status') {
-        const rank: Record<RunState, number> = { running: 2, done: 1, queued: 0 };
+        const rank: Record<RunState, number> = { running: 3, done: 2, curve: 1, queued: 0 };
         return (rank[a.runState] - rank[b.runState]) * dir;
       }
       const av = a.values[sortKey];
@@ -337,6 +336,7 @@ export function SwanOverview({
       const bestByCol = new Map<string, number>();
       for (const col of columns) {
         const nums = rows
+          .filter(row => !row.curveOnly)
           .map((r) => r.values[col.key])
           .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
         if (nums.length < 2 || nums.every((n) => n === nums[0])) continue;
@@ -391,6 +391,8 @@ export function SwanOverview({
       lines.push(
         `- 状态：运行中 step ${row.worker.step ?? '?'}/${row.worker.total_steps}${row.eta ? ` | ETA ${row.eta}` : ''}`,
       );
+    } else if (row.runState === 'curve') {
+      lines.push('- 状态：已记录过程数据，尚无评测汇总');
     } else {
       lines.push(`- 状态：${row.runState === 'done' ? `已完成 (${row.doneSeeds} seeds)` : '排队中'}`);
     }
@@ -413,105 +415,58 @@ export function SwanOverview({
     return lines.join('\n');
   };
 
-  const totalCols = 2 + columns.length;
+  const onlyTraces = !steps.length && !node.metrics.length && !showWaves && !!curves?.series.length;
+  const showRecord = !rawRows.length && !!node.metrics_source;
+  const progressHeaders = ['最新步数', 'Seed 数', '最近更新'];
+  const totalCols = 2 + (onlyTraces ? progressHeaders.length : columns.length);
 
   return (
     <div className="swan-overview">
-      <div className="mb-5 space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-[21px] font-semibold tracking-tight text-[#111827]">{node.title}</h1>
-          {node.benchmark && (
-            <span className="rounded-md border border-[#D6E8FF] bg-[#F0F7FF] px-2.5 py-0.5 text-[13px] font-medium text-[#1C74DD]">
-              {node.benchmark}
-            </span>
-          )}
-          {node.model && (
-            <span className="rounded-md border border-[#E5E8EB] bg-[#F8F9FA] px-2.5 py-0.5 text-[13px] font-medium text-[#374151]">
-              {node.model}
-            </span>
-          )}
-        </div>
-
-        {/* Single-line Signal Strip (expandable for full bet & pass criteria, collapsed by default) */}
-        <div className={cn('rounded-lg border px-3.5 py-2.5 text-[14px]', sig.bg)}>
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <span className={cn('inline-flex items-center gap-1.5 font-semibold shrink-0', sig.text)}>
-                <span className={cn('h-2 w-2 rounded-full', sig.dot)} />
-                {sig.label}
-              </span>
-              <span className={cn('text-[#111827]', !summaryExpanded && 'truncate')}>
-                {headlineText}
-              </span>
-            </div>
-            {hasExpandableSummary && (
-              <button
-                type="button"
-                onClick={() => setSummaryExpanded((v) => !v)}
-                className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[12.5px] font-medium text-[#555555] hover:bg-black/5 cursor-pointer"
-              >
-                <span>{summaryExpanded ? '收起' : '假设与过关线'}</span>
-                {summaryExpanded ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-          </div>
-
-          {summaryExpanded && (
-            <div className="mt-2.5 max-w-[82ch] space-y-1.5 border-t border-black/10 pt-2.5 text-[13.5px] leading-relaxed text-[#374151]">
-              {node.bet && node.bet !== headlineText && (
-                <div>
-                  <span className="font-medium text-[#111827]">核心假设：</span>
-                  {node.bet}
-                </div>
-              )}
-              {node.pass_criteria && (
-                <div>
-                  <span className="font-medium text-[#111827]">过关线：</span>
-                  {node.pass_criteria}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
       <section>
         <div className="topline">
           <div className="sheet-title">
-            <h2>实验列表</h2>
-            <span>{rawRows.length} 项</span>
+            <h2>实验记录</h2>
+            {rawRows.length>0 && <span>{rawRows.length} 项</span>}
           </div>
-          <div>
-            {(steps.length > 0 || selectedStep != null) && (
-              <label className="select-field">
-                评测点
-                <select
-                  aria-label="评测点"
-                  title="只展示该 Step 的实测值，缺测显示 —"
-                  value={selectedStep ?? ''}
-                  onChange={(e) => setSelectedStep(e.target.value === '' ? null : Number(e.target.value))}
-                  className="h-8"
-                >
-                  <option value="">最新</option>
-                  {selectedStep != null && !steps.includes(selectedStep) && (
-                    <option value={selectedStep}>Step {selectedStep} · 暂无数据</option>
-                  )}
-                  {steps.map((st) => <option key={st} value={st}>Step {st}</option>)}
-                </select><ChevronDown size={15} />
-              </label>
-            )}
+          <div className="flex flex-wrap items-center gap-2">
+            {rawRows.length>1 && <div className="hidden @max-[740px]/overview:block">
+              <SelectField label="实验排序" value={sortKey ? sortDir+':'+sortKey : ''}
+                options={[{value:'',label:'默认排序'}, ...[{key:'__name',label:'方法'}, {key:'__status',label:'状态'}, ...(onlyTraces?[]:columns)].flatMap(c=>[
+                  {value:'asc:'+c.key,label:metricLabel(c.label)+' · 升序'},
+                  {value:'desc:'+c.key,label:metricLabel(c.label)+' · 降序'},
+                ])]} onChange={v=>{
+                  setSortKey(v?v.slice(v.indexOf(':')+1):null);
+                  setSortDir(v.startsWith('desc:')?'desc':'asc');
+                }}/>
+            </div>}
+            {(steps.length > 0 || selectedStep != null) && <SelectField
+              label="评测点" value={String(selectedStep ?? '')} onChange={value=>setSelectedStep(value ? Number(value) : null)}
+              options={[{value:'',label:'最新评测点'},
+                ...(selectedStep != null && !steps.includes(selectedStep) ? [{value:String(selectedStep),label:'Step '+selectedStep+' · 暂无数据'}] : []),
+                ...steps.map(st=>({value:String(st),label:'Step '+st}))]}/>}
+            {!!curves?.series.length &&
+              <Button variant="outline" size="sm" onClick={onOpenCharts}><ChartNoAxesCombined size={14}/>查看曲线</Button>}
           </div>
         </div>
-
+        <details className="group/summary mb-4 text-copy-13" open={!rawRows.length && !node.metrics_source}>
+          <summary className="flex min-w-0 list-none items-center gap-3 text-ink-2 [&::-webkit-details-marker]:hidden">
+            <StatusPill className="shrink-0" tone={sig.tone}>{['已通过','未通过'].includes(sig.label)?'版本':''}{sig.label}</StatusPill>
+            <span className="min-w-0 truncate" title={node.title}>{[node.benchmark,node.model].filter(Boolean).join(' · ') || node.title}</span>
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1">版本详情<ChevronDown size={14} className="transition-transform group-open/summary:rotate-180"/></span>
+          </summary>
+          <div className="mt-3 grid gap-3 rounded-lg border border-line bg-surface p-4 leading-relaxed text-ink-2">
+            <h3 className="font-medium text-ink">{node.title}</h3>
+            {node.verdict && !showRecord && <p className="max-w-[82ch] whitespace-pre-wrap break-words">{node.verdict}</p>}
+            {node.bet && node.bet!==node.verdict && <div><div className="mb-1 font-medium text-ink">实验假设</div><p className="max-w-[82ch]">{node.bet}</p></div>}
+            {node.pass_criteria && <div><div className="mb-1 font-medium text-ink">通过条件</div><p className="max-w-[82ch]">{node.pass_criteria}</p></div>}
+          </div>
+        </details>
         {rawRows.length > 0 ? (
           <div className="table-border">
             <table
               aria-label="实验列表"
               className="runs"
-              style={{ '--metric-count': Math.max(2, columns.length) } as CSSProperties}
+              style={{ '--metric-count': Math.max(2, totalCols-2) } as CSSProperties}
             >
               <thead className="border-b border-[#E5E8EB] text-[13px] text-[#555555]">
                 <tr>
@@ -535,7 +490,7 @@ export function SwanOverview({
                       {renderSortIcon('__status')}
                     </button>
                   </th>
-                  {columns.map((col) => (
+                  {onlyTraces ? progressHeaders.map(label=><th key={label} scope="col">{label}</th>) : columns.map((col) => (
                     <th key={col.key} className="py-3 pr-4 font-medium text-right whitespace-nowrap">
                       <button
                         type="button"
@@ -543,7 +498,7 @@ export function SwanOverview({
                         className="group inline-flex items-center justify-end gap-1 hover:text-[#111827] cursor-pointer"
                       >
                         {renderSortIcon(col.key)}
-                        <span>{col.label}</span>
+                        <span title={col.label}>{metricLabel(col.label)}</span>
                       </button>
                     </th>
                   ))}
@@ -555,6 +510,10 @@ export function SwanOverview({
                 const running = rows.filter((row) => row.runState === 'running').length;
                 const body = collapsed ? null : rows.map((row) => {
                   const isExpanded = expandedKey === row.key;
+                  const readings = onlyTraces && row.series ? measuredTraces(row.series, curves.available_metrics) : [];
+                  const lastStep = onlyTraces
+                    ? Math.max(-1, ...readings.map(t => t.last.step), ...row.seedRuns.map(r => r.last_step))
+                    : -1;
 
                   return (
                     <Fragment key={row.key}>
@@ -589,6 +548,8 @@ export function SwanOverview({
                               <span className="font-medium text-ink">{row.worker.step ?? '?'}/{row.worker.total_steps} 步</span>
                               {row.eta && <span className="text-ink-2">· {row.eta}</span>}
                             </div>
+                          ) : row.runState === 'curve' ? (
+                            <span className="text-ink-2" title="已记录过程数据，尚无评测汇总">已记录</span>
                           ) : row.runState === 'done' ? (
                             <span className="flex items-center gap-1 text-ink-2" title={`已完成 ${row.doneSeeds}/${row.totalSeeds} 个 Seed`}>
                               <CircleCheck className="size-4 text-green" />
@@ -600,7 +561,11 @@ export function SwanOverview({
                             </span>
                           )}
                         </td>
-                        {columns.map((col, ci) => {
+                        {onlyTraces ? <>
+                          <td data-metric={progressHeaders[0]}>{lastStep>=0?lastStep:'—'}</td>
+                          <td data-metric={progressHeaders[1]}>{row.totalSeeds||'—'}</td>
+                          <td data-metric={progressHeaders[2]} className="text-ink-2">{row.seedRuns.map(r=>r.updated_at).sort().at(-1)||'—'}</td>
+                        </> : columns.map((col, ci) => {
                           const val = row.values[col.key];
                           let liveVal: number | null = null;
                           if (selectedStep == null && val == null && row.worker) {
@@ -609,10 +574,10 @@ export function SwanOverview({
                             else if (col === secondaryCol) liveVal = row.worker.eval_hack ?? null;
                           }
                           const best = bestByCol.get(col.key);
-                          const isBest = best != null && val != null && Math.abs(val - best) < 1e-6;
+                          const isBest = !row.curveOnly && best != null && val != null && Math.abs(val - best) < 1e-6;
                           return (
                             <td
-                              key={col.key} data-metric={col.label}
+                              key={col.key} data-metric={metricLabel(col.label)}
                               className={cn(
                                 'py-3 pr-4 text-right whitespace-nowrap',
                                 ci === 0 ? 'font-medium text-[#111827]' : 'text-[#374151]',
@@ -642,13 +607,14 @@ export function SwanOverview({
                       </tr>
 
                       {isExpanded && (
+                        <tr className="opened"><td colSpan={totalCols}>
                         <ExperimentDetails
                           row={row}
                           differingHparamKeys={differingHparamKeys}
                           diffOnlyHparams={diffOnlyHparams}
                           setDiffOnlyHparams={setDiffOnlyHparams}
-                          columns={columns}
-                          totalCols={totalCols}
+                          columns={onlyTraces?[]:columns}
+                          readings={readings}
                           selectedStep={selectedStep}
                           onStepChange={setSelectedStep}
                           curveIds={curveIds}
@@ -656,6 +622,7 @@ export function SwanOverview({
                           agentText={() => agentText(row)}
                           runSeries={curves?.run_series}
                         />
+                        </td></tr>
                       )}
                     </Fragment>
                   );
@@ -688,14 +655,28 @@ export function SwanOverview({
               })}
             </table>
           </div>
+        ) : showRecord ? (
+          <section className="overflow-hidden rounded-[10px] border border-line bg-surface">
+            {node.verdict && <div className="grid gap-2 px-5 py-4">
+              <header className="flex flex-wrap items-baseline gap-x-3">
+                <h3 className="font-medium">最新版本记录</h3>
+                {recordTime(node)&&<time className="text-xs text-ink-3" title={node.updated_at}>{recordTime(node)}</time>}
+              </header>
+              <p className="max-w-[80ch] whitespace-pre-wrap break-words text-copy-13 leading-relaxed text-ink-2">{node.verdict}</p>
+            </div>}
+            <div className={cn("flex flex-wrap items-center gap-2 px-5 py-3 text-copy-13 text-ink-2",node.verdict&&"border-t border-line bg-inset")}>
+              <ChartNoAxesCombined size={15}/>
+              <span role="status" className="me-auto">{loading||refreshing?'正在读取实验记录…':
+                !curves ? '未能读取实验记录。' : curves.series.length?'此版本有曲线，尚无评测汇总。':'指标目录中暂无曲线数据。'}</span>
+              <Button variant="outline" size="sm" disabled={loading||refreshing} onClick={async()=>{
+                setRefreshing(true);
+                try{await onRefresh()}finally{setRefreshing(false)}
+              }}><RefreshCw size={13} className={cn(refreshing&&'animate-spin')}/>重新读取</Button>
+            </div>
+          </section>
         ) : (
-          <div className="rounded-lg border border-dashed border-[#E5E8EB] bg-[#FAFAFB] px-6 py-10 text-center text-[14px] text-[#6B7280]">
-            当前版本尚未产出实验结果
-            {columns.length > 0 && (
-              <div className="mt-2 text-[13px] text-[#8C939D]">
-                计划追踪指标：{columns.map((c) => c.label).join(' · ')}
-              </div>
-            )}
+          <div role="status" className="rounded-lg border border-dashed border-line px-6 py-10 text-center text-copy-13 text-ink-2">
+            暂无实验记录
           </div>
         )}
       </section>
@@ -715,12 +696,12 @@ interface ExperimentDetailsProps {
   onFocusCurves: SwanOverviewProps['onFocusCurves'];
   agentText: () => string;
   runSeries?: CurveSeries[];
-  totalCols: number;
+  readings:ReturnType<typeof measuredTraces>;
 }
 
 function ExperimentDetails({
   differingHparamKeys, diffOnlyHparams, setDiffOnlyHparams,
-  row, columns, selectedStep, onStepChange, curveIds, onFocusCurves, agentText, runSeries, totalCols,
+  row, columns, selectedStep, onStepChange, curveIds, onFocusCurves, agentText, runSeries, readings,
 }: ExperimentDetailsProps) {
   const [showCommand, setShowCommand] = useState(false);
   const [copied, setCopied] = useState('');
@@ -766,8 +747,6 @@ function ExperimentDetails({
   }
   const metricHeaders = columns.map(c => <th scope="col" key={c.key}>{c.label}</th>);
   return (
-    <tr className="opened">
-      <td colSpan={totalCols}>
         <div className="interior">
           <div className="specs">
             <section>
@@ -897,7 +876,16 @@ function ExperimentDetails({
             <code>{row.command}</code>
             <button onClick={() => copy('cmd',row.command)}>{copied === 'cmd' ? '已复制' : '复制命令'}</button>
           </div>}
-          {(history.length > 0 || seeds.length > 0) && (
+          {readings.length>0&&<div className="results border-t border-line py-3">
+            <table aria-label="过程指标最新值">
+              <thead><tr><th>过程指标</th><th>记录步数</th><th>最新值</th></tr></thead>
+              <tbody>{readings.map(({spec,last})=><tr key={spec.key}>
+                <th scope="row">{metricLabel(spec.label)}</th><td>{last.step}</td>
+                <td>{last.value.toLocaleString('en-US',{maximumSignificantDigits:6})}{spec.unit}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
+          {columns.length>0 && (history.length > 0 || seeds.length > 0) && (
             <div className="readings">
               {history.length > 0 && (
                 <section className="checkpoints">
@@ -957,7 +945,5 @@ function ExperimentDetails({
             {copied === 'error' ? '复制失败，请允许浏览器访问剪贴板。' : copied ? '已复制' : ''}
           </span>
         </div>
-      </td>
-    </tr>
   );
 }

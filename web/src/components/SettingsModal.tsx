@@ -400,7 +400,7 @@ export function ProjectSettings({ tab, prefs, onChangePrefs, onClose, onSaved }:
                     label="默认打开视图"
                     size="sm"
                     options={[
-                      { value: 'pulse', label: '简报' },
+                      { value: 'pulse', label: '项目总览' },
                       { value: 'explore', label: '演化树' },
                       { value: 'overview', label: '实验' },
                       { value: 'charts', label: '曲线' },

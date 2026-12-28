@@ -1,3 +1,4 @@
+import type { ChartView } from '../types';
 import type { NavView, SeriesMode } from '../components/Sidebar';
 import { toProjectSlug } from './router';
 
@@ -5,6 +6,7 @@ export interface ProjectUiState {
   lastTab?: NavView;
   lastNodeId?: string;
   seriesMode?: SeriesMode;
+  seriesPanelOpen?: boolean;
   scaleMode?: 'linear' | 'log';
   smoothing?: number;
   collapsedGroups?: string[];
@@ -65,15 +67,6 @@ export function loadCustomSeriesColors(projectId: string): Record<string, string
   }
 }
 
-export function saveCustomSeriesColors(projectId: string, colors: Record<string, string>): void {
-  if (!projectId) return;
-  try {
-    window.localStorage.setItem(customColorsKey(projectId), JSON.stringify(colors));
-  } catch {
-    // ignore
-  }
-}
-
 export function loadSidebarOpen(): boolean {
   try {
     const raw = window.localStorage.getItem(GLOBAL_SIDEBAR_KEY);
@@ -131,16 +124,23 @@ export function loadHiddenSeries(
   }
 }
 
-export function saveHiddenSeries(
-  projectId: string,
-  nodeId: string,
-  mode: SeriesMode,
-  hidden: Set<string>,
-): void {
-  if (!projectId || !nodeId) return;
+function chartOrderKey(projectName: string) {
+  return `labtree:chart-order:v1:${projectName || 'default'}`;
+}
+
+function loadChartOrders(projectName: string): Record<string, string[]> {
   try {
-    window.localStorage.setItem(hiddenKey(projectId, nodeId, mode), JSON.stringify(Array.from(hidden)));
+    const raw = window.localStorage.getItem(chartOrderKey(projectName));
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, string[]>;
   } catch {
-    // ignore
+    return {};
   }
+}
+
+// Read pre-disk preferences once as a fallback for projects opened in an older client.
+export function legacyChartView(key: string): ChartView {
+  const { seriesMode, seriesPanelOpen, smoothing, scaleMode, collapsedGroups } = loadProjectUiState(key);
+  return { seriesMode, seriesPanelOpen, smoothing, scaleMode, collapsedGroups,
+    customColors: loadCustomSeriesColors(key), orders: loadChartOrders(key) };
 }

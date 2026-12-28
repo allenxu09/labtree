@@ -13,6 +13,8 @@ export function waveGoal(wave: string, aliases?: AliasGlossary): string {
   return aliases?.waves?.[wave] || '';
 }
 
+export const workerSeedSuffix = /_(?:s(?:eed)?)?(\d+)$/i;
+
 export function workerLabel(
   rawName: string,
   aliases?: AliasGlossary,
@@ -27,7 +29,7 @@ export function workerLabel(
   const matchedRegimeKey = Object.keys(regimes)
     .sort((a, b) => b.length - a.length)
     .find((k) => rawName.includes(k));
-  const seedMatch = rawName.match(/_(\d{2,3})$/);
+  const seedMatch = rawName.match(workerSeedSuffix);
 
   if (!matchedArmKey && !matchedRegimeKey) {
     return { title: rawName, subtitle: '' };

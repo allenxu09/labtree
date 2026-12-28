@@ -15,6 +15,7 @@ import click
 
 from . import goal_chat, native_chat, scheduler
 from .schema import Lead
+from .service import CHAT_ONLY
 from .storage import atomic, database, home, key, mission
 
 
@@ -80,12 +81,12 @@ def updates(store, mid, ident, cursor):
         provider = goal_chat.check(store, mid, spec, ident)
         messages = db.execute(
             """SELECT j.seq, j.id, j.kind, json_extract(j.body,'$.text') AS text,
-                      json_extract(j.body,'$.target') AS target
+                      json_extract(j.body,'$.target') AS target,json_extract(j.body,'$.provider') AS provider
                FROM journal j LEFT JOIN journal question
                  ON j.kind='lead_reply' AND question.id=json_extract(j.body,'$.target')
                     AND question.mission=j.mission AND question.kind='lead'
-               WHERE j.mission=? AND j.seq>? AND j.kind IN ('lead','lead_reply')
-                 AND json_extract(coalesce(question.body,j.body),'$.chat_id')=?
+               WHERE j.mission=? AND j.seq>? AND (j.kind='delivery' OR (j.kind IN ('lead','lead_reply')
+                 AND json_extract(coalesce(question.body,j.body),'$.chat_id')=?))
                ORDER BY j.seq""",
             (mid, cursor, ident),
         ).fetchall()
@@ -134,6 +135,8 @@ def run(store, mid, ident=None, *, native=False):
                     click.echo()
                     prompt = False
                 author = "你" if item["kind"] == "lead" else name
+                if item["kind"] == "delivery":
+                    author = item["provider"] or "LabTree"
                 click.secho(author, bold=True, fg="cyan" if author == name else None)
                 click.echo(clean(item["text"]) + "\n")
                 if waiting and item["target"] == waiting:
@@ -173,7 +176,7 @@ def run(store, mid, ident=None, *, native=False):
                     intent="discuss",
                     text=text,
                     chat_id=ident,
-                    after_completion=state in ("discussion", "completed"),
+                    after_completion=state in CHAT_ONLY,
                 )
                 waiting = scheduler.submit_action(store, mid, action, key("terminal"))
                 click.secho(f"{name} 正在回复…", dim=True)

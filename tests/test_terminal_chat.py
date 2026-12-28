@@ -112,6 +112,45 @@ class TerminalChatTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail("CLI fixture did not finish")
 
+    def test_native_project_chat_reads_live_versions_and_reuses_the_right_session(self):
+        authorize(self.store, Access(providers=["agy"], native_agent=True))
+        self.mid = self.client.post("/api/autonomy/project/chat").json()["id"]
+        self.assertEqual(self.client.post("/api/autonomy/project/chat").json()["id"], self.mid)
+        self.assertEqual(self.client.get("/api/autonomy").json()["missions"], [])
+        ident = self.client.post(self.url + "/chat/agy?enabled=true").json()["id"]
+        fixture = AGY.replace('"--sandbox" in sys.argv', '"--sandbox" not in sys.argv and "--dangerously-skip-permissions" in sys.argv')
+        fixture = fixture.replace('"currentValue":"plan"', '"currentValue":"accept-edits"')
+        fixture = fixture.replace('assert ("Try another mechanism" in p["prompt"][0]["text"]) != loaded', """
+        import subprocess, os
+        assert Path.cwd() == Path(os.environ['LABTREE_REPO'])
+        assert ('Use your native tools' in p["prompt"][0]["text"]) != loaded
+        version = "v2" if loaded else "v1"
+        assert version in p["prompt"][0]["text"]
+        overview = json.loads(subprocess.check_output(['labtree', 'progress']))
+        assert overview['versions'][0]['id'] == version and overview['focus'] == 'project'
+        send(method="session/update",params={"sessionId":"native-1","update":{
+            "sessionUpdate":"usage_update","used":123,"size":1000}})
+        """)
+        (self.bin / "agy").write_text("#!" + sys.executable + "\n" + fixture)
+        for version in ("v1", "v2"):
+            fork = self.client.post(self.url + "/actions", json={"op":"fork", "node":version, "title":version})
+            self.assertEqual(fork.status_code, 200, fork.text)
+            response = self.client.post(self.url + "/actions", json={"op":"lead", "intent":"discuss",
+                "chat_id":ident, "after_completion":True, "text":"进度"})
+            self.assertEqual(response.status_code, 200, response.text)
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                job = self.state()["tasks"][-1]
+                if job["state"] in ("done","failed"):
+                    break
+                time.sleep(.05)
+            self.assertEqual(job["state"], "done", job["summary"])
+            self.assertEqual(job["summary"], "new" if version=="v1" else "continued")
+            self.assertEqual(job["usage"]["context_tokens"],123)
+        self.assertEqual([e["body"]["name"] for e in self.state()["events"] if e["kind"]=="tool"],
+                         ["labtree progress", "labtree progress"])
+        self.assertEqual(self.state()["mission"]["state"], "discussion")
+
     def test_web_and_terminal_continue_one_conversation_per_goal(self):
         for provider in ("claude", "agy"):
             with self.subTest(provider=provider):
@@ -127,6 +166,63 @@ class TerminalChatTest(unittest.TestCase):
                 self.assertNotIn("native-1", self.client.get(self.url).text)
                 if provider == "claude":
                     self.assertIn("actions", first["summary"])
+
+    def test_unlinked_trusted_lead_uses_cli_in_project_even_after_stop(self):
+        from labtree.autonomy.storage import database, set_state
+
+        authorize(self.store, Access(providers=["claude"], native_agent=True))
+        self.start(providers=["claude"])
+        with database(self.store) as db:
+            set_state(db, self.mid, "stopped", "operator")
+        fixture = r"""
+import json,os,sys,subprocess
+from pathlib import Path
+assert "--tools" not in sys.argv
+assert sys.argv[sys.argv.index("--permission-mode")+1]=="bypassPermissions"
+assert Path.cwd()==Path(os.environ["LABTREE_REPO"])
+assert "Try another mechanism" in sys.stdin.read()
+info=json.loads(subprocess.check_output(["labtree","progress"]))
+assert info["focus"]=="Try another mechanism"
+print(json.dumps({"type":"result","result":"ready","session_id":"demo"}))
+"""
+        (self.bin / "claude").write_text("#!" + sys.executable + "\n" + fixture)
+        result=self.client.post(self.url + "/actions",
+            json={"op":"lead","intent":"discuss","after_completion":True,"text":"进度"})
+        self.assertEqual(result.status_code, 200, result.text)
+        until=time.monotonic()+10
+        while time.monotonic()<until:
+            task=self.state()["tasks"][0]
+            if task["state"] in ("done","failed"):
+                break
+            time.sleep(.05)
+        self.assertEqual(task["summary"],"ready")
+        self.assertEqual(self.state()["mission"]["state"],"stopped")
+        self.assertEqual(self.state()["usage"]["round_tasks"],{"turns":0,"runs":0})
+
+    def test_in_flight_question_can_queue_and_cancel_without_replaying(self):
+        self.mid = self.client.post("/api/autonomy/project/chat").json()["id"]
+        ident = self.client.post(self.url + "/chat/claude?enabled=true").json()["id"]
+        script = CLAUDE.replace("Try another mechanism", "Preview").replace(
+            'p.write_text(sid)', 'p.write_text(sid)\n    import time\n    time.sleep(.35)')
+        (self.bin / "claude").write_text("#!" + sys.executable + "\n" + script)
+        for text in ("first", "second", "third", "second"):
+            result = self.client.post(self.url + "/actions", headers={"Idempotency-Key":text},
+                json={"op":"lead", "intent":"discuss", "chat_id":ident, "after_completion":True, "text":text})
+            self.assertEqual(result.status_code,200,result.text)
+        jobs = self.state()["tasks"]
+        self.assertEqual([t["state"] for t in jobs[1:]], ["queued","queued"])
+        result = self.client.post(self.url + "/actions",
+            json={"op":"control", "action":"stop", "task":jobs[2]["id"]})
+        self.assertEqual(result.status_code,200,result.text)
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            jobs = self.state()["tasks"]
+            if jobs[1]["state"] in ("done","failed"):
+                break
+            time.sleep(.05)
+        self.assertEqual([t["state"] for t in jobs],["done","done","cancelled"])
+        self.assertEqual(jobs[1]["summary"], "continued")
+        self.assertGreaterEqual(jobs[1]["started"],jobs[0]["ended"])
 
     def test_pause_wrong_goals_and_replaced_provider_fail_closed(self):
         first = self.bind("agy")

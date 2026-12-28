@@ -66,7 +66,7 @@ export function CheckpointForm({ snapshot, nodes, onExecute, onClose, onCreated 
     }
   }
 
-  return <Surface sheet open title="登记输入版本" initialFocus={blocked ? undefined : nameInput} onClose={() => { if (!busy) onClose(); }}>
+  return <Surface sheet open title="登记评测输入" initialFocus={blocked ? undefined : nameInput} onClose={() => { if (!busy) onClose(); }}>
     {blocked ? <p role="status" className="p-4 text-copy-13 text-ink-2">{blocked}</p> :
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={submit} onInput={() => setError('')}>
         <fieldset disabled={busy} className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
@@ -100,7 +100,7 @@ export function CheckpointForm({ snapshot, nodes, onExecute, onClose, onCreated 
         <div className="flex flex-wrap justify-end gap-2 border-t border-line p-4">
           {error && <p role="alert" className="w-full break-words text-copy-13 text-red">{error}</p>}
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
-          <Button disabled={busy} type="submit">{busy ? '保存中…' : '登记输入版本'}</Button>
+          <Button disabled={busy} type="submit">{busy ? '保存中…' : '登记评测输入'}</Button>
         </div>
       </form>}
   </Surface>;

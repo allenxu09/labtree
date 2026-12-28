@@ -3,8 +3,11 @@
 For a consequential decision (new hypothesis, surprising result, expensive run,
 paper claim), state the question, comparison and what would change the decision.
 Match the split, metric and budget. Choose only relevant roles. Handle small
-checks directly. One lead owns the conclusion and experiment writes. One
-assignee owns each role per round.
+checks directly. Keep one owner for each work item and one writer on a version. The same goal
+can have independent conversations. For managed assignments use `delegate` or a
+structured dispatch. LabTree registers the assignment and its return address.
+Use only the tools named by the user. The manual rounds below are useful when
+the work is coordinated outside the scheduler.
 
 1. Check existing rounds first. Choose a new short key for a new question. Open the round and record each assignment
    before dispatch. A new update replaces only that role’s visible status.

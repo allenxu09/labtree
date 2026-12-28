@@ -42,6 +42,7 @@ class Target(Model):
 
 
 class Access(Model):
+    native_agent: bool = False
     handoff_edits: bool = False
     providers: list[Provider] = []
     targets: dict[ID, Target] = {"local": Target()}
@@ -101,7 +102,23 @@ def check_effort(provider, effort):
         raise ValueError(f"{provider} does not support effort {effort}")
 
 
+Role = Literal["any", "explore", "review", "rebut", "verify", "implement", "recover"]
+
+
+class Route(Model):
+    provider: Provider
+    model: str = Field(default="", max_length=200)
+    effort: Effort = ""
+    locked: bool = False
+
+    @model_validator(mode="after")
+    def check(self):
+        check_effort(self.provider, self.effort)
+        return self
+
+
 class Subagent(Model):
+    rules: dict[Role, Route] = {}
     provider: Provider | None = None
     model: str = ""
     effort: Effort = ""
@@ -134,7 +151,52 @@ class Idea(Model):
     status: Literal["open", "testing", "parked", "promoted", "rejected"] = "open"
 
 
+class Regroup(Model):
+    """Correct a mechanism label without merging or deleting the underlying proposals."""
+
+    op: Literal["regroup"] = "regroup"
+    ideas: list[ID] = Field(min_length=1, max_length=128)
+    mechanism: Text
+    reason: Text
+
+
+class Argument(Model):
+    op: Literal["argument"] = "argument"
+    kind: Literal["claim", "challenge", "response", "recheck", "dissent", "conclusion"]
+    text: Text
+    target: ID | None = None
+    node: ID | None = None
+    protocol: ID | None = None
+    evidence: list[ID] = []
+    prediction: str = ""
+    probe: str = ""
+
+
+Outcome = Literal["testing", "deferred", "insufficient", "implementation_failed", "refuted", "verified"]
+
+
+class Verification(Model):
+    """Link competing predictions to the same observation. A failed implementation is not a refutation."""
+
+    op: Literal["verification"] = "verification"
+    predictions: dict[ID, Text] = Field(min_length=1)
+    outcomes: dict[ID, Outcome]
+    text: Text
+    run: ID | None = None
+    node: ID | None = None
+    protocol: ID | None = None
+    evidence: list[ID] = []
+    target: ID | None = None
+
+    @model_validator(mode="after")
+    def align(self):
+        if self.predictions.keys() != self.outcomes.keys():
+            raise ValueError("每个想法都需要自己的预测和验证状态。")
+        return self
+
+
 class Fork(Model):
+    combine: list[ID] = Field(default=[], max_length=2)
     op: Literal["fork"] = "fork"
     title: Text
     node: ID
@@ -161,6 +223,8 @@ class Memory(Model):
 
 
 class Dispatch(Model):
+    role: Role = "any"
+    constraints: list[Text] = []
     op: Literal["dispatch"] = "dispatch"
     kind: Literal["agent", "run"]
     instruction: Text
@@ -186,6 +250,9 @@ class Sample(Model):
     """Queue independent attempts. The caller chooses how many and which perspectives."""
 
     op: Literal["sample"] = "sample"
+    role: Role = "explore"
+    constraints: list[Text] = []
+    method: str = Field(default="", max_length=120)
     instruction: Text
     count: int = Field(default=3, ge=1, le=64)
     perspectives: list[Text] = []
@@ -334,6 +401,7 @@ class Reply(Model):
 class Change(Model):
     op: Literal["change"] = "change"
     reason: Text
+    scope: Scope | None = None
     goal: Text | None = None
     strategy: Text | None = None
     mode: Literal["manual", "assisted", "autonomous"] | None = None
@@ -360,7 +428,37 @@ class NextRound(Model):
     limits: Budget
 
 
+class NativeResult(Model):
+    """Voluntary public report for a child managed by the native client."""
+
+    op: Literal["native_result"] = "native_result"
+    role: Role
+    provider: Provider
+    model: str = Field(default="", max_length=200)
+    effort: Effort = ""
+    text: Text
+    evidence: list[ID] = []
+
+
+class Assign(Model):
+    """Answer one pending routing request. No work is launched without a selection."""
+
+    op: Literal["assign"] = "assign"
+    decision: ID
+    route: Route | None = None
+    remember: bool = False
+
+
+class Takeover(Model):
+    op: Literal["takeover"] = "takeover"
+    work: ID
+    previous: ID
+    thread: ID
+
+
 class Lead(Model):
+    thread: ID | None = None
+    focus: ID | None = None
     op: Literal["lead"] = "lead"
     chat_id: ID | None = None
     after_completion: bool = False
@@ -387,10 +485,16 @@ class Verdict(Model):
 Command = Annotated[
     Idea
     | Fork
+    | Argument
+    | Verification
+    | Regroup
     | Memory
     | Dispatch
     | Sample
     | Handoff
+    | Assign
+    | NativeResult
+    | Takeover
     | Protocol
     | Checkpoint
     | Batch

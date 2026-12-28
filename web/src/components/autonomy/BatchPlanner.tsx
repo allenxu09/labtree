@@ -251,10 +251,10 @@ export function BatchPlanner({ snapshot, index, nodes, client, initial, onExecut
           <div className="grid min-w-0 items-start gap-5 sm:grid-cols-2">
             <div className="min-w-0 space-y-3">
               <SegmentedControl label="输入来源" value={form.source} onChange={source => update({ source })}
-                options={[{ value: 'checkpoints', label: '输入版本' }, { value: 'nodes', label: '方案' }]}/>
+                options={[{ value: 'checkpoints', label: '评测输入' }, { value: 'nodes', label: '方案' }]}/>
               <Choices label={form.source === 'checkpoints' ? '已登记版本' : '目标下的方案'} options={sources}
                 selected={form[form.source]} onChange={ids => update({ [form.source]: ids })}
-                empty={form.source === 'checkpoints' ? '尚无输入版本，可改选方案或先登记一个版本。' : '当前目标还没有方案。'}/>
+                empty={form.source === 'checkpoints' ? '尚无评测输入，可改选方案或先登记评测输入。' : '当前目标还没有方案。'}/>
             </div>
             <div className="min-w-0 space-y-3">
               <SegmentedControl label="执行方式" value={form.operation} onChange={operation => update({ operation })}

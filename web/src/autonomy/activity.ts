@@ -88,6 +88,17 @@ export function readable(text: string) {
 }
 
 const automatic = 'Assess progress and decide the next step.';
+// A later chat binding changes the route for discussion, not the outcome of past jobs.
+export function changedChatLogin(snapshot: MissionSnapshot, task: TaskRow) {
+  const chat = snapshot.agent_chat;
+  if (!chat?.enabled || chat.provider!==task.provider || task.state!=='failed' || task.kind!=='lead') return false;
+  const blocked = snapshot.events.find(e=>e.kind==='provider_blocked' && e.body.task===task.id &&
+    e.body.provider===chat.provider && e.body.reason==='authentication');
+  if (!blocked || !snapshot.events.some(e=>e.kind==='lead' && e.id===task.origin &&
+    (e.body.intent==='discuss' || e.body.intent==='suggest'))) return false;
+  return snapshot.events.some(e=>e.seq>blocked.seq && e.kind==='chat_link' && e.body.enabled && e.body.provider===chat.provider);
+}
+
 export function taskInstruction(task: TaskRow) {
   const text = String(task.request.instruction || '');
   return task.kind === 'lead' && text === automatic ? '根据当前结果决定下一步' : text;

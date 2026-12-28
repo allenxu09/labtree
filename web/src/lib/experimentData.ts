@@ -1,4 +1,10 @@
-import type { CurveSeries, GpuEvalSnapshot, GpuWorker, MetricSpec } from '../types';
+import type { CurveSeries, GpuEvalSnapshot, GpuWorker, MetricSpec, MetricRow } from '../types';
+
+// Keep the direction when a short English alias repeats a Chinese metric name.
+export function metricLabel(label: string) {
+  const parts = label.match(/^([^·]*[\u3400-\u9fff][^·]*)\s*·\s*[A-Za-z][\w.-]*\s*([↑↓]?)$/);
+  return parts ? [parts[1].trim(), parts[2]].filter(Boolean).join(' ') : label;
+}
 
 type Method = { arm: string; regime: string };
 export type Evaluation = { step: number; values: Record<string, number> };
@@ -27,6 +33,35 @@ export function methodMatcher(methods: Method[]) {
     if (a.regime && b.regime) return a.regime === b.regime;
     return (regimes.get(a.arm)?.size ?? 0) <= 1;
   };
+}
+
+// Keep the recorded summary authoritative. When only a trace exists, show
+// one real evaluation step without filling gaps from a different step.
+export function experimentRows(
+  recorded: MetricRow[], series: CurveSeries[], columns: MetricSpec[],
+  matches: (a: Method, b: Method) => boolean, includeTraces: boolean,
+) {
+  const rows = recorded.map(row => ({ row, curveOnly: false, series: series.find(s => matches(row,s)) }));
+  if (!includeTraces) return rows;
+  for (const s of series) {
+    if (recorded.some(r => matches(r,s))) continue;
+    const last = evaluations(columns, s).at(-1);
+    rows.push({
+      row: { arm: s.arm, regime: s.regime, values: last?.values ?? {} },
+      curveOnly: true,
+      series: s,
+    });
+  }
+  return rows;
+}
+
+// The newest reading belongs to that metric alone. Missing evaluation columns are never inferred.
+export function measuredTraces(series: CurveSeries, metrics: MetricSpec[]) {
+  return metrics.flatMap(spec => {
+    const points = series.metrics[spec.key] ?? [];
+    const last = points.at(-1);
+    return last ? [{spec,points,last}] : [];
+  });
 }
 
 export function probeColumns(columns: MetricSpec[]) {

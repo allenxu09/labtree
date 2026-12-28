@@ -1,6 +1,9 @@
 import type {
   AutonomyCommand,
   AutonomyIndexResponse,
+  ConversationChange,
+  Conversation,
+  WorkerRules,
   BatchCommand,
   BatchPlan,
   BudgetPreviewResponse,
@@ -22,6 +25,12 @@ export class AutonomyApiError extends Error {
     this.status = status;
     this.detail = detail || `Request failed (${status})`;
   }
+}
+
+export interface ModelCatalog {
+  levels: Record<string, string[]>;
+  names?: Record<string, string>;
+  source?: 'runtime' | 'local' | 'unavailable';
 }
 
 export interface AutonomyClientConfig {
@@ -82,14 +91,24 @@ export class AutonomyClient {
 
   get preview() { return !this.token; }
 
-  private catalogs = new Map<Provider, Promise<Record<string, string[]>>>();
+  private catalogs = new Map<Provider, Promise<ModelCatalog>>();
 
-  modelOptions(provider: Provider) {
+  modelOptions(provider: Provider): Promise<ModelCatalog> {
     const cached = this.catalogs.get(provider);
     if (cached) return cached;
-    const options = fetch(this.baseUrl + '/models/' + provider, {
+    const path = '/models/' + provider + (provider === 'agy' ? '?details=true' : '');
+    const options = fetch(this.baseUrl + path, {
       headers: buildHeaders(this.token), cache: 'no-store',
-    }).then(res => res.ok ? res.json() : {}).catch(() => ({}));
+    }).then(async res => {
+      if (!res.ok) throw await parseError(res);
+      const data = await res.json();
+      const catalog: ModelCatalog = data.names && data.levels ? data : { levels: data };
+      if (provider === 'agy' || !Object.keys(catalog.levels).length) this.catalogs.delete(provider);
+      return catalog;
+    }).catch(() => {
+      this.catalogs.delete(provider);
+      return { levels: {} };
+    });
     this.catalogs.set(provider, options);
     return options;
   }
@@ -102,6 +121,45 @@ export class AutonomyClient {
 
   async disconnect(): Promise<void> {
     await fetch(this.baseUrl + '/session', { method: 'DELETE', headers: buildHeaders(this.token) });
+  }
+
+  async conversation(id:string):Promise<MissionSnapshot>{
+    const res=await fetch(this.baseUrl+'/conversations/'+encodeURIComponent(id),{
+      headers:buildHeaders(this.token),cache:'no-store',
+    });
+    if(!res.ok)throw await parseError(res);
+    return res.json();
+  }
+
+  async changeConversation(id:string|undefined,change:ConversationChange):Promise<{id:string;channel:string}>{
+    const suffix=id?'?thread='+encodeURIComponent(id):'';
+    const res=await fetch(this.baseUrl+'/conversations'+suffix,{
+      method:'POST',headers:buildHeaders(this.token,{'Content-Type':'application/json','Idempotency-Key':createIdempotencyKey('thread')}),
+      body:JSON.stringify(change),
+    });
+    if(!res.ok)throw await parseError(res);
+    return res.json();
+  }
+
+  async previewDraw(command:Extract<AutonomyCommand,{op:'sample'}>):Promise<{provider:Provider;perspective:string;prompt:string}[]>{
+    const res=await fetch(this.baseUrl+'/sample/preview',{
+      method:'POST',headers:buildHeaders(this.token,{'Content-Type':'application/json'}),body:JSON.stringify(command),
+    });
+    if(!res.ok)throw await parseError(res);
+    return res.json();
+  }
+
+  async setRules(rules:WorkerRules):Promise<void>{
+    const res=await fetch(this.baseUrl+'/routing',{
+      method:'PUT',headers:buildHeaders(this.token,{'Content-Type':'application/json'}),body:JSON.stringify(rules),
+    });
+    if(!res.ok)throw await parseError(res);
+  }
+
+  async projectChat(): Promise<{id:string}> {
+    const res = await fetch(this.baseUrl+'/project/chat',{method:'POST',headers:buildHeaders(this.token)});
+    if (!res.ok) throw await parseError(res);
+    return res.json();
   }
 
   async getIndex(): Promise<AutonomyIndexResponse> {
@@ -160,10 +218,12 @@ export class AutonomyClient {
     mid: string,
     command: AutonomyCommand,
     idempotencyKey?: string,
+    receiver?:Conversation,
   ): Promise<{ id: string }> {
     const extra: Record<string, string> = { 'Content-Type': 'application/json' };
     if (idempotencyKey) extra['Idempotency-Key'] = idempotencyKey;
-    const res = await fetch(`${this.baseUrl}/missions/${encodeURIComponent(mid)}/actions`, {
+    const suffix=receiver?'?'+new URLSearchParams({return_thread:receiver.id,return_channel:receiver.channel}):'';
+    const res = await fetch(this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/actions'+suffix, {
       method: 'POST',
       headers: buildHeaders(this.token, extra),
       body: JSON.stringify(command),
@@ -259,6 +319,7 @@ export class AutonomyClient {
    */
   subscribeEvents(opts: {
     initialAfter: number;
+    onFiles?: (change: 'state' | 'curves') => void;
     signal: AbortSignal;
     onEvent: (ev: { seq: number; id: string; mission: string; kind: string }) => void;
     onStatus?: (status: 'connecting' | 'connected' | 'reconnecting' | 'unauthorized' | 'error', detail?: string) => void;
@@ -270,7 +331,7 @@ export class AutonomyClient {
       while (!opts.signal.aborted) {
         opts.onStatus?.(attempt === 0 ? 'connecting' : 'reconnecting');
         try {
-          const res = await fetch(`${this.baseUrl}/events?after=${cursor}`, {
+          const res = await fetch(`${this.baseUrl}/events?after=${cursor}&files=1`, {
             headers: buildHeaders(this.token, { Accept: 'text/event-stream' }),
             signal: opts.signal,
             cache: 'no-store',
@@ -304,6 +365,7 @@ export class AutonomyClient {
               if (!dataStr) continue;
               try {
                 const parsed = JSON.parse(dataStr);
+                if (parsed?.files === 'state' || parsed?.files === 'curves') opts.onFiles?.(parsed.files);
                 if (typeof parsed?.seq === 'number') {
                   if (parsed.seq > cursor) cursor = parsed.seq;
                   opts.onEvent(parsed);

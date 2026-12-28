@@ -1,4 +1,4 @@
-"""One sandboxed Antigravity ACP v1 stdio server per supervised assignment."""
+"""One Antigravity ACP v1 stdio server per supervised assignment."""
 
 from __future__ import annotations
 
@@ -189,8 +189,11 @@ class ACP:
 def main():
     mode, model, effort, previous = sys.argv[1:5]
     text = sys.stdin.read()
+    command = COMMAND
+    if "--native-workspace" in sys.argv[5:]:
+        command = ["--dangerously-skip-permissions" if flag == "--sandbox" else flag for flag in COMMAND]
     server = subprocess.Popen(
-        COMMAND,
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,

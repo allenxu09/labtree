@@ -5,7 +5,16 @@ from __future__ import annotations
 import json
 import time
 
-from . import batches, budget, evaluation, goal_chat
+from . import (
+    batches,
+    budget,
+    cooperation,
+    dialogues,
+    evaluation,
+    exploration,
+    goal_chat,
+    routing,
+)
 from . import schema as s
 from .evidence import allocated_count, attach, evaluator_version, score
 from .resources import gpu_budget, price_block, release
@@ -18,12 +27,14 @@ from .storage import (
     home,
     key,
     mission,
+    operator,
     record,
     set_state,
     tasks,
 )
 
 TERMINAL = ("completed", "stopped")
+CHAT_ONLY = ("discussion", "paused", *TERMINAL)
 LIVE = ("starting", "running", "stopping", "killing")
 OPEN = (*LIVE, "queued", "held", "unknown")
 
@@ -34,6 +45,7 @@ def validate_spec(store, spec):
         raise ValueError("Provider not in the local allowlist")
     if spec.mode == "autonomous" and not spec.providers:
         raise ValueError("Autonomous mode needs an authorized provider")
+    routing.check_rules(spec.subagent.rules, spec.providers)
     if spec.subagent.provider and spec.subagent.provider not in spec.providers:
         raise ValueError("Select the subagent harness in the mission's permitted providers")
     for provider in spec.providers:
@@ -53,10 +65,28 @@ def check_scope(store, db, scope):
         project_idea(db, idea)
 
 
-def start(store, db, spec, *, discussion=False):
+def project_chat(store, db, spec=None):
+    """A project conversation shares persistence and transport, never a goal's budget."""
+    from .progress import project_chat_id
+
+    mid = project_chat_id(store)
+    if not db.execute("SELECT 1 FROM missions WHERE id=?", (mid,)).fetchone():
+        if not spec:
+            providers = access_for(store).providers
+            if not providers:
+                raise ValueError("请先为项目配置 Lead")
+            spec = s.Start(goal=store.load_config().name, providers=providers[:1], limits=s.Budget(runs=0))
+        start(store, db, spec, discussion=True, project=True)
+    return mid
+
+
+def start(store, db, spec, *, discussion=False, project=False, dialogue=False):
     if discussion and (spec.draft or spec.mode == "manual" or not spec.providers):
         raise ValueError("创建对话目标需要选择 Lead。")
-    mid, now = key("mission"), time.time()
+    from .progress import project_chat_id
+
+    mid = project_chat_id(store) if project else key("mission-chat" if dialogue else "mission")
+    now = time.time()
     if spec.budget_text:
         resolved = budget.resolve(spec.budget_text, spec.limits, now=now)
         spec = spec.model_copy(update={"limits": resolved})
@@ -108,7 +138,28 @@ def project_idea(db, ident):
         raise ValueError("Expected an idea from this project")
 
 
-def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=False):
+def local_args_path(store, ident):
+    return operator(store) / "commands" / (ident + ".json")
+
+
+def run_permitted(store, access, req, ident):
+    target = access.targets.get(req.target)
+    if not target:
+        return False
+    if req.command:
+        return req.command in target.commands
+    return access.native_agent and req.target == "local" and local_args_path(store, ident).is_file()
+
+
+def providers_for(mid, spec, access, kind):
+    if kind == "agent" and dialogues.hidden(mid):
+        return access.providers
+    return spec.providers
+
+
+def queue(
+    store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=False, local_args=None, group=None
+):
     m, spec = mission(db, mid)
     allowed = ("active", "waiting") if lead else ("active",)
     if recovery:
@@ -116,10 +167,13 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
     if follow_up:
         if not lead or cmd.edit or cmd.resume or cmd.kind != "agent":
             raise ValueError("Only a read-only Lead response is available after completion")
-        allowed = ("completed","discussion")
+        allowed = CHAT_ONLY
+    discussion = m["state"] == "discussion" and not lead and group and cmd.kind == "agent" and not cmd.edit
+    if discussion:
+        allowed = ("discussion",)
     if m["state"] not in allowed or spec.mode == "manual":
         raise ValueError("Activate assisted or autonomous mode before dispatch")
-    if not follow_up and time.time() >= spec.limits.deadline(m["round_started"]):
+    if not (follow_up or discussion) and time.time() >= spec.limits.deadline(m["round_started"]):
         raise ValueError("Mission deadline passed")
     access = access_for(store)
     kind = "lead" if lead else cmd.kind
@@ -140,12 +194,18 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
         raise ValueError(
             "A compute run needs its own workspace, without agent settings"
         )
-    if cmd.context == "fresh" and (cmd.inputs or cmd.edit or cmd.resume):
+    if cmd.context == "fresh" and (cmd.inputs or cmd.edit or cmd.resume or cmd.idea):
         raise ValueError("Fresh tasks have no inherited context or editing access")
     if cmd.context == "review" and cmd.edit:
         raise ValueError("Review tasks are read-only")
     for ref in cmd.inputs:
-        scoped(db, mid, ref)
+        body = scoped(db, mid, ref)
+        if not lead and (
+            find(db, "journal", ref)["kind"] in ("conversation", "lead", "lead_reply", "direction", "routing")
+            or (body.get("op") == "message" and body.get("targets"))
+            or body.get("assignment")
+        ):
+            raise ValueError("只能向子任务传递公开证据。")
     for ident in cmd.after:
         if find(db, "tasks", ident)["mission"] != mid:
             raise ValueError("Invalid dependency")
@@ -154,7 +214,10 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
     if kind == "run":
         cmd.target = cmd.target or access.primary
         target = access.targets.get(cmd.target)
-        if not target or cmd.command not in target.commands:
+        if local_args:
+            if not access.native_agent or not target or cmd.target != "local" or cmd.command:
+                raise ValueError("本机命令需要当前项目的完整 Agent 权限和本地执行目标。")
+        elif not target or cmd.command not in target.commands:
             raise ValueError("Choose a command from the selected target's operator allowlist")
         if cmd.gpus > min(spec.limits.gpus, len(target.schedulable)):
             raise ValueError("Insufficient allocated GPUs")
@@ -165,15 +228,22 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
             if protocol["evaluator"] and protocol["evaluator"] not in target.evaluators:
                 raise ValueError("Evaluator not configured")
     else:
-        preferred = spec.subagent.provider or next(iter(spec.providers), None)
-        cmd.provider = cmd.provider or (next(iter(spec.providers), None) if lead else preferred)
-        if cmd.provider not in spec.providers or cmd.provider not in access.providers:
-            raise ValueError("Choose an authorized provider")
+        preferred = spec.subagent.provider
+        if lead:
+            cmd.provider = cmd.provider or next(iter(spec.providers), None)
+        if cmd.provider not in providers_for(mid, spec, access, kind) or cmd.provider not in access.providers:
+            raise ValueError(f"{cmd.provider or '所选工具'} 未获本项目或目标授权，请检查子任务分工。")
+        default_model = spec.models.get(cmd.provider, "")
+        # agy publishes different thought levels for each model. An explicit
+        # switch to a different family must not carry over the previous level.
         if not lead and cmd.provider == preferred:
-            cmd.model = cmd.model or spec.subagent.model
-            cmd.effort = cmd.effort or spec.subagent.effort
-        cmd.model = cmd.model or spec.models.get(cmd.provider, "")
-        cmd.effort = cmd.effort or spec.efforts.get(cmd.provider, "")
+            child_model = spec.subagent.model or default_model
+            cmd.model = cmd.model or child_model
+            if cmd.provider != "agy" or cmd.model == child_model:
+                cmd.effort = cmd.effort or spec.subagent.effort
+        cmd.model = cmd.model or default_model
+        if cmd.provider != "agy" or cmd.model == default_model:
+            cmd.effort = cmd.effort or spec.efforts.get(cmd.provider, "")
         s.check_effort(cmd.provider, cmd.effort)
         if cmd.gpus or cmd.target or cmd.command:
             raise ValueError("Schedule compute as a separate run")
@@ -198,53 +268,144 @@ def queue(store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=
     if not follow_up and cap is not None and allocated >= cap:
         raise ValueError("Run or turn budget exhausted")
     ident = key(kind)
+    if is_run and local_args:
+        # Arguments come only from the local CLI. Keep them out of the workspace, API and journal.
+        atomic(local_args_path(store, ident), encode(local_args))
     db.execute(
         "INSERT INTO tasks(id,mission,kind,state,request,origin,node,created) VALUES(?,?,?,'queued',?,?,?,?)",
         (ident, mid, kind, cmd.model_dump_json(), source, cmd.node, time.time()),
     )
     record(db, mid, "queued", {"task": ident, "node": cmd.node, "kind": kind}, source)
+    if not lead:
+        cooperation.register(db, mid, ident, cmd, source, group)
     return ident
 
 
-def sample(store, db, mid, cmd, source):
+def draws(cmd):
+    if not cmd.providers:
+        raise ValueError("请选择采样工具。")
+    if len(cmd.perspectives) > cmd.count or len(set(cmd.providers)) > cmd.count:
+        raise ValueError("采样数量不足，无法覆盖所选视角和工具。")
+    for i in range(cmd.count):
+        lens = cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else ""
+        prompt = cmd.instruction + ("\nPerspective: " + lens if lens else "")
+        req = s.Dispatch(
+            kind="agent",
+            instruction=prompt,
+            role=cmd.role,
+            constraints=cmd.constraints,
+            node=cmd.node,
+            context=cmd.context,
+            provider=cmd.providers[i % len(cmd.providers)],
+            model=cmd.model,
+            effort=cmd.effort,
+            inputs=cmd.inputs,
+        )
+        yield lens, req
+
+
+def sample(store, db, mid, cmd, source, group):
     _, spec = mission(db, mid)
-    preferred = spec.subagent.provider
-    if not preferred and (spec.subagent.model or spec.subagent.effort) and spec.providers:
-        preferred = spec.providers[0]
-    providers = cmd.providers or ([preferred] if preferred else spec.providers)
-    if cmd.model and len(set(providers)) > 1:
+    providers = cmd.providers
+    if (cmd.model or cmd.effort) and len(set(providers)) > 1:
         raise ValueError("Choose a single sampling harness when specifying a model")
-    if not providers or not set(providers) <= set(spec.providers):
+    if not providers or not set(providers) <= set(providers_for(mid, spec, access_for(store), "agent")):
         raise ValueError("Select permitted sampling providers")
-    if len(cmd.perspectives) > cmd.count:
-        raise ValueError("Increase sample count to cover all requested perspectives")
     if spec.limits.turns is not None and allocated_count(db, mid, False) + cmd.count > spec.limits.turns:
         raise ValueError("Not enough remaining agent turns for this batch")
     # A lead may submit multiple actions. Never leave half a batch on validation failure.
     members = []
     db.execute("SAVEPOINT samples")
     try:
-        for i in range(cmd.count):
-            lens = cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else ""
-            prompt = cmd.instruction + ("\nPerspective: " + lens if lens else "")
-            req = s.Dispatch(
-                kind="agent",
-                instruction=prompt,
-                node=cmd.node,
-                context=cmd.context,
-                provider=providers[i % len(providers)],
-                model=cmd.model,
-                effort=cmd.effort,
-                inputs=cmd.inputs,
-            )
-            task = queue(store, db, mid, req, source)
-            members.append({"task": task, "perspective": lens})
+        for lens, req in draws(cmd):
+            task = queue(store, db, mid, req, source, group=group)
+            members.append({"task": task, "perspective": lens, "provider": req.provider, "model": req.model})
     except ValueError:
         db.execute("ROLLBACK TO samples")
         raise
     finally:
         db.execute("RELEASE samples")
-    return record(db, mid, "sample", cmd.model_dump() | {"members": members}, source)
+    meta = {"work": group["work"], "batch": group["batch"]}
+    ident = record(db, mid, "sample", cmd.model_dump() | {"members": members, **meta}, source)
+    if group["channel"] != mid:
+        record(
+            db,
+            group["channel"],
+            "sample_card",
+            {**meta, "goal": mid, "sample": ident, "instruction": cmd.instruction},
+            source,
+        )
+    return ident
+
+
+def dispatch(store, db, mid, cmd, source, *, channel=None, operator=False):
+    _, spec = mission(db, mid)
+    group = cooperation.plan(db, mid, source, channel, batch=cmd.op == "sample")
+    if isinstance(cmd, s.Dispatch) and cmd.resume:
+        prior = cooperation.assignment(db, cmd.resume)
+        if prior:
+            if cooperation.owner(db, prior["work"])[1] != group["channel"]:
+                raise ValueError("任务已移交，请从接手的对话发起追问。")
+            group.update(work=prior["work"], depth=prior["depth"], parent=cmd.resume)
+    if cmd.op == "sample" or cmd.kind == "agent":
+        once = routing.request(db, group["turn"])
+        thread = dialogues.by_channel(db, mid)
+        assigned = spec
+        if dialogues.hidden(mid) and thread and len(thread["goals"]) == 1:
+            assigned = mission(db, thread["goals"][0])[1]
+        rules = routing.policy(db, assigned, group["channel"], once)
+        if not routing.resolve(cmd, rules, operator=source == "human" or operator):
+            return routing.pending(db, mid, cmd, source, group["channel"])
+    if cmd.op == "sample":
+        return sample(store, db, mid, cmd, source, group)
+    return queue(store, db, mid, cmd, source, group=group)
+
+
+def assign(store, db, mid, cmd):
+    body = scoped(db, mid, cmd.decision, "decision")
+    if (
+        not body.get("assignment")
+        or db.execute(
+            "SELECT 1 FROM journal WHERE kind='reply' AND json_extract(body,'$.target')=?", (cmd.decision,)
+        ).fetchone()
+    ):
+        raise ValueError("这项分工已经处理或不存在。")
+    task = None
+    state = mission(db, mid)[0]
+    if state["state"] == "waiting" and state["reason"] == "等待指定子任务工具":
+        set_state(db, mid, "active", "已处理分工")
+    if cmd.route:
+        req = s.parse_command.validate_python(body["assignment"])
+        if req.op == "sample":
+            req.providers = [cmd.route.provider]
+        else:
+            req.provider = cmd.route.provider
+        req.model = cmd.route.model
+        req.effort = cmd.route.effort
+        parent = find(db, "journal", cmd.decision)["source"]
+        task = dispatch(store, db, mid, req, parent, channel=body["channel"], operator=True)
+        if cmd.remember:
+            record(db, body["channel"], "direction", {body["role"]: cmd.route.model_dump(exclude={"locked"})})
+    reply = record(
+        db,
+        mid,
+        "reply",
+        s.Reply(
+            target=cmd.decision,
+            state="accepted" if task else "deferred",
+            text="已指派" if task else "暂不派发",
+            results=[task] if task else [],
+        ).model_dump(),
+    )
+    if (
+        state["state"] == "waiting"
+        and state["reason"] == "等待指定子任务工具"
+        and (task or routing.outstanding(db, mid=mid))
+    ):
+        set_state(
+            db, mid, "waiting", "等待指定子任务工具" if routing.outstanding(db, mid=mid) else "等待任务完成"
+        )
+    return task or reply
 
 
 def handoff(store, db, mid, cmd, *, automatic=False):
@@ -272,10 +433,18 @@ def handoff(store, db, mid, cmd, *, automatic=False):
     req.model = cmd.model
     req.effort = cmd.effort
     req.instruction = cmd.instruction
+    if not lead:
+        routing.resolve(req, routing.policy(db, spec, mid), operator=True)
+    if db.execute(
+        "SELECT 1 FROM journal WHERE kind='handoff' AND json_extract(body,'$.previous')=?", (cmd.task,)
+    ).fetchone():
+        raise ValueError("这个任务已移交，请查看接手任务。")
     new_id = queue(store, db, mid, req, previous["id"], lead=lead, recovery=True)
     if lead:
         spec.providers = [cmd.provider] + [p for p in spec.providers if p != cmd.provider]
         if cmd.model:
+            if cmd.provider == "agy" and cmd.model != spec.models.get(cmd.provider):
+                spec.efforts.pop(cmd.provider, None)
             spec.models[cmd.provider] = cmd.model
         if cmd.effort:
             spec.efforts[cmd.provider] = cmd.effort
@@ -301,7 +470,8 @@ def control(db, mid, cmd, source):
     m, _ = mission(db, mid)
     if m["state"] == "draft":
         raise ValueError("Drafts cannot be controlled before activation")
-    if m["state"] in TERMINAL or (
+    stop_reply = cmd.task and cmd.action in ("stop", "emergency") and m["state"] in TERMINAL
+    if (m["state"] in TERMINAL and not stop_reply) or (
         m["state"] == "stopping" and cmd.action not in ("reconcile", "emergency", "stop")
     ):
         raise ValueError("Cannot restart a terminated mission")
@@ -329,6 +499,10 @@ def control(db, mid, cmd, source):
         if not db.execute("SELECT 1 FROM tasks WHERE " + where, args).fetchone():
             raise ValueError("Unknown scope")
     if cmd.action in ("stop", "emergency"):
+        for job in db.execute(
+            "SELECT * FROM tasks WHERE " + where + " AND state IN ('queued','held')", args
+        ).fetchall():
+            cooperation.deliver(db, job, "cancelled", "任务已取消")
         db.execute(
             "UPDATE tasks SET state='cancelled',ended=? WHERE " + where + " AND state IN ('queued','held')",
             [time.time(), *args],
@@ -364,6 +538,8 @@ def control(db, mid, cmd, source):
 
 
 def ask_lead(store, db, mid, cmd):
+    if cmd.focus and not store.get_node(cmd.focus):
+        raise ValueError("Unknown project version")
     if cmd.chat_id and cmd.intent not in ("discuss", "suggest"):
         raise ValueError("专属对话只支持讨论和建议。")
     if cmd.intent == "evaluate":
@@ -383,13 +559,8 @@ def ask_lead(store, db, mid, cmd):
             raise ValueError("请等当前 Lead 任务结束再提交评测要求。")
     if cmd.after_completion:
         m, spec = mission(db, mid)
-        if m["state"] not in ("completed","discussion") or cmd.intent == "execute" or not spec.providers:
+        if m["state"] not in CHAT_ONLY or cmd.intent == "execute" or not spec.providers:
             raise ValueError("已完成的探索仅支持使用原模型工具讨论和征求建议。")
-        if db.execute(
-            "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN ('queued','starting','running','unknown')",
-            (mid,),
-        ).fetchone():
-            raise ValueError("请等待上一条追问结束。")
     if cmd.intent == "execute" and any(not item["node"] for item in pending_blockers(db, mid)):
         raise ValueError("Resolve blocking decisions before asking the Lead to execute")
     if cmd.targets:
@@ -406,22 +577,50 @@ def ask_lead(store, db, mid, cmd):
     body = cmd.model_dump(exclude_none=True)
     if cmd.intent in ("discuss", "suggest"):
         _, spec = mission(db, mid)
+        if db.execute("SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state='unknown'", (mid,)).fetchone():
+            raise ValueError("上一条消息的执行状态未知，请先核对任务记录。")
+        channel = dialogues.by_channel(db, mid)
+        if channel and channel["archived"]:
+            raise ValueError("先恢复对话再发消息。")
+        if cmd.thread:
+            thread = dialogues.get(db, cmd.thread)
+            if thread["channel"] != mid or thread["archived"]:
+                raise ValueError("这段对话已变更，请重新选择后再发送。")
         chat = goal_chat.status(store, mid, spec)
         if cmd.chat_id:
             goal_chat.check(store, mid, spec, cmd.chat_id)
         if chat and chat["enabled"]:
             if chat.get("native"):
                 raise ValueError("原生终端正在使用此会话。退出原生界面后可从工作台继续。")
-            if db.execute(
-                "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "
-                "('queued','held','starting','running','stopping','killing','unknown')", (mid,)
-            ).fetchone():
-                raise ValueError("请等当前 Lead 任务结束再发送。")
             if chat["provider"] == "codex":
                 body["codex_chat"] = True
             else:
                 body.update(chat_id=chat["id"], chat_provider=chat["provider"])
+    dialogues.note_references(store, db, mid, cmd.thread, cmd)
+    invite = routing.INVITE.match(cmd.text) if cmd.intent == "discuss" else None
+    if not invite:
+        if directions := routing.remember(db, mid, cmd.text):
+            body["routes"] = directions
+    else:
+        body["invite"] = invite[1]
     ident = record(db, mid, "lead", body)
+    if invite:
+        tool = routing.provider(invite[1])
+        req = s.Dispatch(kind="agent", role=routing.role(invite[2]), instruction=invite[2], node=cmd.focus)
+        if tool.startswith("agent-"):
+            old = find(db, "tasks", tool)
+            if old["mission"] != mid or old["kind"] != "agent" or old["state"] != "done":
+                raise ValueError("请 @ 当前对话中已完成的子任务。")
+            prior = s.Dispatch.model_validate_json(old["request"])
+            if prior.edit or prior.context == "fresh":
+                raise ValueError("独立采样或编辑任务不能通过 @ 恢复。请新建对话后接手。")
+            req = prior.model_copy(
+                update={"instruction": invite[2], "resume": tool, "inputs": [], "after": []}
+            )
+        else:
+            req.provider = tool
+        dispatch(store, db, mid, req, ident, channel=mid, operator=True)
+        return ident
     request = s.Dispatch(kind="agent", instruction=cmd.text, inputs=[ident])
     queue(store, db, mid, request, ident, lead=True, follow_up=cmd.after_completion)
     return ident
@@ -481,12 +680,29 @@ def apply_evaluation(store, db, mid, source, request, answer):
     return "评测未执行。" + str(answer.get("summary") or "需要补充评测要求。")[:1200]
 
 
-def apply(store, db, mid, cmd, source="human", request_id=None):
+def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None):
     raw = cmd.model_dump()
+    if isinstance(cmd, (s.Dispatch, s.Sample)):
+        for field in ("role", "constraints", "method"):
+            if field not in cmd.model_fields_set:
+                raw.pop(field, None)
+    if channel:
+        raw["return_to"] = channel
+    if isinstance(cmd, s.Fork) and not cmd.combine:
+        raw.pop("combine")
+    if isinstance(cmd, s.Lead) and not cmd.thread:
+        raw.pop("thread")
+    if isinstance(cmd, s.Lead) and not cmd.focus:
+        raw.pop("focus")
     if isinstance(cmd, s.Lead) and not cmd.chat_id:
         raw.pop("chat_id")
-    if isinstance(cmd, s.Change) and cmd.limits:
-        raw["limits"] = cmd.limits.model_dump(exclude_unset=True)
+    if isinstance(cmd, s.Change):
+        if cmd.limits:
+            raw["limits"] = cmd.limits.model_dump(exclude_unset=True)
+        if cmd.scope is None:
+            raw.pop("scope")
+        else:
+            raw["scope"] = cmd.scope.model_dump(exclude_unset=True)
     original = encode(raw)
     if request_id:
         saved = db.execute(
@@ -497,29 +713,119 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
                 raise ValueError("Request ID already used for a different action")
             return saved["result"]
     m, spec = mission(db, mid)
-    if (m["state"] == "discussion"
-            and cmd.op not in ("change", "lead", "message", "protocol", "next_round")
-            and not (source == "human" and cmd.op in ("fork", "checkpoint"))):
+    if dialogues.hidden(mid) and (
+        isinstance(cmd, s.NextRound)
+        or (
+            isinstance(cmd, s.Change)
+            and (
+                not cmd.model_fields_set <= {"op", "reason", "providers", "models", "efforts"}
+                or cmd.providers == []
+            )
+        )
+    ):
+        raise ValueError("项目对话只设置 Lead。请在具体目标中设置预算和派发任务。")
+    if (
+        m["state"] == "discussion"
+        and not (isinstance(cmd, s.Control) and cmd.task and cmd.action in ("stop", "emergency"))
+        and cmd.op
+        not in (
+            "change",
+            "lead",
+            "message",
+            "protocol",
+            "next_round",
+            "assign",
+            "takeover",
+            "argument",
+            "verification",
+            "regroup",
+            "native_result",
+        )
+        and not (cmd.op in ("dispatch", "sample", "idea", "decision") and source != "human")
+        and not (
+            isinstance(cmd, s.Sample)
+            or (isinstance(cmd, s.Dispatch) and cmd.kind == "agent" and not cmd.edit)
+        )
+        and not (source == "human" and cmd.op in ("fork", "checkpoint", "idea", "memory", "feedback"))
+    ):
         raise ValueError("请先启动一轮运行。")
     if m["state"] == "draft" and cmd.op != "change":
         raise ValueError("Start the draft before submitting work")
-    if source == "coding-agent":
+    if source == "native":
+        if cmd.op not in (
+            "message",
+            "idea",
+            "argument",
+            "verification",
+            "regroup",
+            "native_result",
+            "dispatch",
+            "sample",
+        ):
+            raise ValueError("此命令需要操作者直接执行。")
+    elif source == "coding-agent":
         if not isinstance(cmd, s.Message):
             raise ValueError("External discussion accepts notes only")
     elif source != "human":
         task = find(db, "tasks", source)
-        valid = {"idea", "memory", "message", "decision", "score"}
+        valid = {
+            "idea",
+            "memory",
+            "message",
+            "decision",
+            "score",
+            "argument",
+            "verification",
+            "regroup",
+            "native_result",
+        }
         if task["kind"] == "lead":
             valid |= {"dispatch", "sample", "fork", "reply", "verdict"}
+        elif task["kind"] == "agent" and cooperation.assignment(db, source):
+            req = s.Dispatch.model_validate_json(task["request"])
+            if req.context != "fresh":
+                valid |= {"dispatch", "sample"}
+            if isinstance(cmd, s.Dispatch) and (cmd.kind == "run" or (cmd.edit and not req.edit)):
+                raise ValueError("子任务不能扩大执行权限。")
         if spec.ideas_only:
             valid.discard("verdict")
-        if cmd.op not in valid or task["mission"] != mid:
+        linked = (
+            channel
+            and task["mission"] == channel
+            and dialogues.hidden(channel)
+            and task["kind"] == "lead"
+            and cmd.op in ("dispatch", "sample")
+        )
+        if cmd.op not in valid or (task["mission"] != mid and not linked):
             raise ValueError("Out of scope for this agent")
         if isinstance(cmd, s.Memory) and (cmd.scope == "global" or cmd.kind == "constraint" or cmd.replaces):
             raise ValueError("Only the operator can set constraints or revise existing memory")
     node = getattr(cmd, "node", None)
     if node and cmd.op != "fork" and not store.get_node(node):
         raise ValueError("Unknown node")
+    if isinstance(cmd, s.Message):
+        for target in cmd.targets:
+            if target.startswith(("agent-", "run-", "lead-")):
+                job = db.execute("SELECT mission FROM tasks WHERE id=?", (target,)).fetchone()
+                if job and job["mission"] != mid:
+                    raise ValueError("不能向其他目标的任务留言。")
+    if isinstance(cmd, s.Idea) and cmd.sources:
+        for ref in cmd.sources:
+            original = find(db, "journal", ref)
+            if original["kind"] not in (
+                "idea",
+                "argument",
+                "verification",
+                "artifact",
+                "score",
+                "verdict",
+                "memory",
+                "feedback",
+                "checkpoint",
+                "fork",
+                "protocol",
+            ):
+                raise ValueError("想法来源只能引用公开证据。")
     if isinstance(cmd, s.NextRound):
         if (
             m["state"] not in ("completed", "stopped", "discussion")
@@ -550,16 +856,26 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
             ask_lead(store, db, mid, s.Lead(intent="execute", text=cmd.instruction))
     elif isinstance(cmd, s.Lead):
         ident = ask_lead(store, db, mid, cmd)
+    elif isinstance(cmd, s.NativeResult):
+        for ref in cmd.evidence:
+            exploration.entry(
+                db, mid, ref, "score", "artifact", "verification", "idea", "argument", "fork", "verdict"
+            )
+        ident = record(db, mid, cmd.op, raw | {"mode": "native", "self_reported": True}, source)
+    elif isinstance(cmd, (s.Argument, s.Verification, s.Regroup)):
+        ident = exploration.register(store, db, mid, cmd, source)
     elif isinstance(cmd, s.Checkpoint):
         ident = batches.register(store, db, mid, cmd, source)
     elif isinstance(cmd, s.Batch):
         ident = batches.submit(store, db, mid, cmd, source, queue)
-    elif isinstance(cmd, s.Dispatch):
-        ident = queue(store, db, mid, cmd, source)
+    elif isinstance(cmd, (s.Dispatch, s.Sample)):
+        ident = dispatch(store, db, mid, cmd, source, channel=channel)
+    elif isinstance(cmd, s.Assign):
+        ident = assign(store, db, mid, cmd)
+    elif isinstance(cmd, s.Takeover):
+        ident = cooperation.takeover(db, mid, cmd)
     elif isinstance(cmd, s.Handoff):
         ident = handoff(store, db, mid, cmd)
-    elif isinstance(cmd, s.Sample):
-        ident = sample(store, db, mid, cmd, source)
     elif isinstance(cmd, s.Control):
         ident = control(db, mid, cmd, source)
     elif isinstance(cmd, s.Change):
@@ -575,7 +891,11 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
             delta["limits"] = spec.limits.model_dump() | cmd.limits.model_dump(exclude_unset=True)
             delta["budget_text"] = None
             raw["limits"] = delta["limits"]
+        if cmd.scope is not None:
+            delta["scope"] = spec.scope.model_dump() | raw["scope"]
         updated = s.Start.model_validate(spec.model_dump() | delta)
+        if cmd.scope is not None:
+            check_scope(store, db, updated.scope)
         if "limits" in delta:
             for is_run, cap in ((True, updated.limits.runs), (False, updated.limits.turns)):
                 used = allocated_count(db, mid, is_run)
@@ -633,6 +953,10 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
             base = find(db, "tasks", cmd.revision)
             if base["node"] != cmd.parent or not base["final_revision"]:
                 raise ValueError("Expected a saved parent run")
+        if cmd.combine:
+            from .workspace import combine
+
+            raw["combined_revision"] = combine(store, db, mid, cmd)
         store.add_node(
             node_id=node,
             title=cmd.title,
@@ -675,6 +999,8 @@ def apply(store, db, mid, cmd, source="human", request_id=None):
             raw["provisional"] = True
         if isinstance(cmd, s.Reply):
             body = scoped(db, mid, cmd.target)
+            if body.get("assignment"):
+                raise ValueError("请使用分工选项指派或暂缓这项任务。")
             if body.get("op") not in ("decision", "feedback", "message"):
                 raise ValueError("Invalid reply target")
             if body["op"] == "decision" and source != "human":

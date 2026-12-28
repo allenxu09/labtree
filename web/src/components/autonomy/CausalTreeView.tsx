@@ -1,5 +1,5 @@
 import { SelectField } from '../ui/controls';
-import { VersionForm, type VersionSource } from './VersionForm';
+import type { VersionSource } from './VersionForm';
 import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
 import { RunTimeline } from './RunTimeline';
 import { useEffect, useMemo, useState } from 'react';
@@ -9,6 +9,7 @@ import {
   MarkerType,
   Position,
   ReactFlow,
+  useReactFlow, useViewportStore,
   type Edge,
   type Node,
   type NodeProps,
@@ -50,10 +51,17 @@ import { Button } from '../ui/button';
 import { StatusPill, Switch } from '../ui/primitives';
 import type { OrchestratePreset } from './OrchestratePanel';
 import { MarkdownView } from './MarkdownView';
+import { CompareIdeas, EvidenceReview, outcomeName } from './EvidenceReview';
+import { providerName } from './ActionForm';
 import { ArtifactViewer } from './ArtifactViewer';
 
 interface CausalTreeViewProps {
+  ideas:boolean;
+  showIdeas:(value:boolean)=>void;
   nodes: AutonomyNode[];
+  imported: boolean;
+  onCreateVersion: (source: VersionSource)=>void;
+  onResearch?: (id:string, page:'charts'|'overview')=>void;
   snapshot: MissionSnapshot | null;
   client: AutonomyClient | null;
   isDemo: boolean;
@@ -71,6 +79,7 @@ interface CausalTreeViewProps {
 
 interface TreeNodeData extends Record<string, unknown> {
   summary: NodeSummary;
+  compact: boolean;
   selected: boolean;
   dimmed: boolean;
   causalHighlighted: boolean;
@@ -88,7 +97,8 @@ function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
   return (
     <div
       className={cn(
-        'w-[236px] rounded-md border bg-surface px-3 py-2.5 text-left transition-[border-color,opacity] duration-150',
+        'rounded-md border bg-surface px-3 py-2.5 text-left transition-[border-color,opacity] duration-150',
+        data.compact ? 'flex h-11 w-[360px] items-center gap-2.5' : 'w-[236px]',
         selected ? 'border-ink shadow-btn' : 'border-line',
         causalHighlighted && 'border-accent ring-2 ring-accent/20',
         shiftComparePicked && 'border-green ring-2 ring-green/20',
@@ -98,31 +108,36 @@ function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
       <Handle type="target" position={Position.Top} className="!size-2 !border-line-strong !bg-surface" />
       <Handle type="source" position={Position.Bottom} className="!size-2 !border-line-strong !bg-surface" />
 
-      <div className="flex items-center justify-between gap-2 text-[13px]">
-        <span className="min-w-0 truncate font-mono text-ink-3">{node.id}</span>
-        <StatusPill tone={statusMeta.tone}>{statusMeta.label}</StatusPill>
-      </div>
+      {data.compact ? <>
+        <StatusPill tone={statusMeta.tone}><span className="sr-only">{statusMeta.label}</span></StatusPill>
+        <span title={node.title} className="min-w-0 truncate text-copy-13 font-medium text-ink">{node.title}</span>
+      </> : <>
+        <div className="flex items-center justify-between gap-2 text-[13px]">
+          <span className="min-w-0 truncate font-mono text-ink-3">{node.id}</span>
+          <StatusPill tone={statusMeta.tone}>{statusMeta.label}</StatusPill>
+        </div>
 
-      <div className="mt-1 line-clamp-2 text-sm font-medium leading-snug text-ink">{node.title}</div>
+        <div className="mt-1 line-clamp-2 text-sm font-medium leading-snug text-ink">{node.title}</div>
 
-      <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-line-soft pt-1.5 text-[13px] tabular-nums">
-        {summary.scores.length>1 ? <span className="truncate text-ink-2">{scoreCoverage(summary.scores)}</span> : metricPairs.length > 0 ? (
-          <div className={cn('flex min-w-0 items-center gap-3', node.status === 'dead' && 'line-through text-ink-3')}>
-            {metricPairs.map(([k, v]) => (
-              <span key={k} className="truncate text-ink-2" title={k}>
-                {metricName(k)} <strong className="font-medium text-ink">{metricValue(k,v)}</strong>
-              </span>
-            ))}
-          </div>
-        ) : summary.runningCount > 0 ? (
-          <span className="font-medium text-green">{summary.runningCount} 运行中</span>
-        ) : summary.queuedCount > 0 ? (
-          <span className="text-ink-3">{summary.queuedCount} 排队中</span>
-        ) : (
-          <span className="text-ink-3">待评测</span>
-        )}
-        {contribCount > 0 && <span className="shrink-0 font-medium text-accent-ink">+{contribCount} 融合</span>}
-      </div>
+        <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-line-soft pt-1.5 text-[13px] tabular-nums">
+          {summary.scores.length>1 ? <span className="truncate text-ink-2">{scoreCoverage(summary.scores)}</span> : metricPairs.length > 0 ? (
+            <div className={cn('flex min-w-0 items-center gap-3', node.status === 'dead' && 'line-through text-ink-3')}>
+              {metricPairs.map(([k, v]) => (
+                <span key={k} className="truncate text-ink-2" title={k}>
+                  {metricName(k)} <strong className="font-medium text-ink">{metricValue(k,v)}</strong>
+                </span>
+              ))}
+            </div>
+          ) : summary.runningCount > 0 ? (
+            <span className="font-medium text-green">{summary.runningCount} 运行中</span>
+          ) : summary.queuedCount > 0 ? (
+            <span className="text-ink-3">{summary.queuedCount} 排队中</span>
+          ) : (
+            <span className="truncate text-ink-3">{node.metrics_source ? '实验曲线' : node.metrics?.length ? '已记录指标' : node.verdict ? '已有结论' : '待评测'}</span>
+          )}
+          {contribCount > 0 && <span className="shrink-0 font-medium text-accent-ink">+{contribCount} 融合</span>}
+        </div>
+      </>}
     </div>
   );
 }
@@ -133,6 +148,7 @@ function layoutGraph(
   nodes: AutonomyNode[],
   summaries: Map<string, NodeSummary>,
   opts: {
+    imported: boolean;
     selectedNodeId: string | null;
     sinceLens: boolean;
     causalNodes: Set<string> | null;
@@ -144,8 +160,11 @@ function layoutGraph(
   g.setGraph({ rankdir: 'TB', ranksep: 32, nodesep: 34 });
 
   const idSet = new Set(nodes.map((n) => n.id));
+  const compact = new Set<string>();
   for (const n of nodes) {
-    g.setNode(n.id, { width: 236, height: 104 });
+    const summary = summaries.get(n.id)!;
+    if (opts.imported && !summary.tasks.length && !summary.scores.length && !summary.artifacts.length) compact.add(n.id);
+    g.setNode(n.id, compact.has(n.id) ? { width: 360, height: 44 } : { width: 236, height: 104 });
   }
 
   const rfEdges: Edge[] = [];
@@ -189,7 +208,7 @@ function layoutGraph(
   dagre.layout(g);
 
   const rfNodes: Node<TreeNodeData>[] = nodes.map((n) => {
-    const pos = g.node(n.id) || { x: 0, y: 0 };
+    const pos = g.node(n.id);
     const summary = summaries.get(n.id)!;
     const isCausal = opts.causalNodes ? opts.causalNodes.has(n.id) : false;
     const dimmed =
@@ -198,9 +217,10 @@ function layoutGraph(
     return {
       id: n.id,
       type: 'causalNode',
-      position: { x: pos.x - 118, y: pos.y - 52 },
+      position: { x: pos.x - pos.width/2, y: pos.y - pos.height/2 },
       data: {
         summary,
+        compact: compact.has(n.id),
         selected: opts.selectedNodeId === n.id,
         dimmed,
         causalHighlighted: isCausal,
@@ -212,8 +232,19 @@ function layoutGraph(
   return { rfNodes, rfEdges };
 }
 
+function FitOnResize() {
+  const width=useViewportStore(state=>state.width);
+  const {fitView}=useReactFlow();
+  useEffect(()=>{
+    if(!width)return;
+    const frame=requestAnimationFrame(()=>void fitView({padding:0.08,maxZoom:1}));
+    return ()=>cancelAnimationFrame(frame);
+  },[width,fitView]);
+  return null;
+}
+
 export function CausalTreeView({
-  nodes,
+  nodes, imported, ideas, showIdeas, onResearch, onCreateVersion,
   snapshot,
   client,
   isDemo,
@@ -225,17 +256,20 @@ export function CausalTreeView({
   onJumpToCompare,
   onExecuteAction,
 }: CausalTreeViewProps) {
-  const [missionOnly,setMissionOnly] = useState(true);
+  const scopedNodes = useMemo(()=>nodesForGoal(nodes,snapshot),[nodes,snapshot]);
+  const outside = !!requestedNode && nodes.some(n=>n.id===requestedNode) && !scopedNodes.some(n=>n.id===requestedNode);
+  const [missionOnly,setMissionOnly] = useState(!imported && !outside);
+  useEffect(()=>{if (outside) setMissionOnly(false)},[outside]);
   const [sinceLens, setSinceLens] = useState(false);
   const [view, setView] = useState<'process' | 'graph' | 'list'>();
   const hasRuns = !!snapshot?.tasks.some(t => t.kind==='run' && t.node);
-  const display = highlightedFeedbackId ? 'graph' : view ?? (hasRuns ? 'process' : window.innerWidth < 768 ? 'list' : 'graph');
+  const display = highlightedFeedbackId ? 'graph' : view ?? (hasRuns && !outside && !imported ? 'process'
+    : window.innerWidth < (imported ? 1024 : 768) ? 'list' : 'graph');
   const process = display === 'process' && hasRuns;
-  const [rightTab, setRightTab] = useState<'inspector' | 'ideas'>('inspector');
+  const rightTab=ideas?'ideas':'inspector';
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
   const [comparePick, setComparePick] = useState<string | null>(null);
 
-  const [version, setVersion] = useState<VersionSource|null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
 
   const [verdictStatus, setVerdictStatus] = useState<AutonomyNodeStatus>('kept');
@@ -260,8 +294,11 @@ export function CausalTreeView({
     () => buildNodeSummaries(nodes, snapshot, lastVisitedSec),
     [nodes, snapshot, lastVisitedSec],
   );
-  const visibleNodes = useMemo(() => missionOnly ? nodesForGoal(nodes,snapshot) : nodes, [nodes,snapshot,missionOnly]);
-  const selectedNodeId = visibleNodes.find(n=>n.id===requestedNode)?.id ?? visibleNodes[0]?.id ?? null;
+  const visibleNodes = missionOnly ? scopedNodes : nodes;
+  const selectedNodeId = visibleNodes.find(n=>n.id===requestedNode)?.id ?? scopedNodes[0]?.id ?? visibleNodes.at(-1)?.id ?? null;
+  const parentId = selectedNodeId ? summaries.get(selectedNodeId)?.node.parent : null;
+  const selectedParent = parentId ? summaries.get(parentId)?.node : null;
+  const canSwitchScope = !isDemo && !!snapshot && scopedNodes.length !== nodes.length;
   const feedbackEvents = useMemo(
     () =>
       snapshot
@@ -281,12 +318,12 @@ export function CausalTreeView({
   const { rfNodes, rfEdges } = useMemo(
     () =>
       layoutGraph(visibleNodes, summaries, {
-        selectedNodeId,
+        imported, selectedNodeId,
         sinceLens,
         causalNodes: activeImpact ? activeImpact.affectedNodeIds : null,
         comparePick,
       }),
-    [visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick],
+    [imported, visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick],
   );
 
   const selectedSummary = selectedNodeId ? summaries.get(selectedNodeId) ?? null : null;
@@ -325,7 +362,7 @@ export function CausalTreeView({
     }
     setComparePick(null);
     onSelectNode(nodeId);
-    setRightTab('inspector');
+    showIdeas(false);
   };
 
   const handleAddIdea = async (e: React.FormEvent) => {
@@ -336,7 +373,7 @@ export function CausalTreeView({
       await onExecuteAction({
         op: 'idea',
         text: newIdeaText.trim(),
-        mechanism: newIdeaMech.trim() || '未分类',
+        mechanism: newIdeaMech.trim(),
         probe: newIdeaProbe.trim(),
       });
       setNewIdeaText('');
@@ -367,7 +404,7 @@ export function CausalTreeView({
       ...selectedSummary.artifacts.map((a) => a.id),
     ].slice(-2);
     if (evidenceIds.length === 0) {
-      setActionErr('提交节点判词必须引用至少一条评分或产物证据');
+      setActionErr('请为版本结论引用至少一条评分或成果。');
       return;
     }
     setVerdictBusy(true);
@@ -390,29 +427,36 @@ export function CausalTreeView({
 
   const canFork = !client?.preview && !!snapshot && snapshot.mission.state!=='draft' && !snapshot.mission.spec.ideas_only;
   const writable = !client?.preview && !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
-  const mechanisms = snapshot?.mechanisms || {};
+  const canCollect=!!snapshot&&!client?.preview&&snapshot.mission.state!=='draft';
+  const pool=snapshot?.exploration;
+  const mechanisms = pool?.mechanisms||snapshot?.mechanisms || {};
+  const authors=new Map(snapshot?.tasks.map(t=>[t.id,t.provider?providerName[t.provider]:null]));
   const totalIdeas = snapshot?.ideas.length || 0;
-  const mechCount = Object.keys(mechanisms).length;
+  const mechCount = Object.keys(mechanisms).filter(k=>k!=='未分类').length;
   const filteredIdeas = (snapshot?.ideas || []).filter(
-    (i) => mechFilter === '全部' || (i.body.mechanism || '未分类') === mechFilter,
+    (i) => mechFilter === '全部' || (pool?.ideas[i.id]?.mechanism || i.body.mechanism || '未分类') === mechFilter,
   );
 
-  if (!visibleNodes.length && !writable && !canFork) return (
+  if (!visibleNodes.length && !canCollect && !canFork && !canSwitchScope) return (
     <div className="flex h-full flex-col items-center justify-center gap-4">
-      <h1 className="text-heading-16">还没有实验节点</h1>
+      <h1 className="text-heading-16">还没有方案版本</h1>
       {snapshot ? <p className="text-ink-2">在简报中启动探索后，可以从这里分叉。</p> :
         <Button onClick={()=>onExplore({nodes:[],ideas:[]})}>新建目标</Button>}
     </div>
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-surface">
+    <div className="@container/tree flex h-full min-h-0 flex-col bg-surface">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-page px-4 py-2.5 text-[13px] sm:px-6">
         <h1 className="mr-auto text-sm font-medium">{process ? '运行过程' : visibleNodes.length + ' 个方案版本'}</h1>
+        {!process && canSwitchScope && <SelectField label="版本范围" value={missionOnly?'mission':'project'}
+          onChange={v=>{
+            setMissionOnly(v==='mission');
+            setComparePick(null);
+            if(v==='mission' && outside && scopedNodes.length) onSelectNode(scopedNodes[0].id);
+          }}
+          options={[{value:'project',label:'整个项目'},{value:'mission',label:'当前目标'}]}/>}
         {!process && writable && nodes.length>0 && <div className="flex items-center gap-2 max-lg:order-last max-lg:w-full">
-          {!isDemo&&<SelectField label="范围" value={missionOnly?'mission':'project'}
-            onChange={v=>setMissionOnly(v==='mission')}
-            options={[{value:'project',label:'整个项目'},{value:'mission',label:'当前目标'}]}/>}
           <button
             type="button"
             onClick={() => setSinceLens((v) => !v)}
@@ -444,7 +488,7 @@ export function CausalTreeView({
 
           {comparePick && (
             <span className="text-green font-medium">
-              已选 {comparePick} · 按住 Shift 再点另一节点进入对比
+              已选 {comparePick} · 按住 Shift 再选一个版本对照
             </span>
           )}
         </div>}
@@ -465,7 +509,7 @@ export function CausalTreeView({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-tint px-4 py-1.5 text-[13px] text-accent-ink">
           <span>
             因果链高亮 · <code className="font-mono">{activeImpact.feedbackId}</code> 影响{' '}
-            <strong className="font-mono">{activeImpact.affectedNodeIds.size}</strong> 个节点、
+            <strong className="font-mono">{activeImpact.affectedNodeIds.size}</strong> 个版本、
             <strong className="font-mono">{activeImpact.affectedTaskIds.size}</strong> 项任务（状态：{activeImpact.latestState}）
           </span>
           <button type="button" onClick={() => onHighlightFeedback(null)} className="font-medium underline cursor-pointer">
@@ -474,46 +518,47 @@ export function CausalTreeView({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-auto lg:flex-row lg:overflow-hidden">
-        <div className={cn('relative min-h-[174px] min-w-0 shrink-0 bg-page lg:h-full lg:flex-1', process ? 'max-lg:h-[56dvh]' : 'max-lg:h-[34dvh]')}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto @[640px]/tree:flex-row @[640px]/tree:overflow-hidden">
+        <div className={cn('relative min-h-[174px] min-w-0 shrink-0 bg-page @[640px]/tree:h-full @[640px]/tree:flex-1', process ? '@max-[640px]/tree:h-[56dvh]' : display==='list' ? '@max-[640px]/tree:max-h-[50dvh]' : imported ? '@max-[640px]/tree:h-[60dvh]' : '@max-[640px]/tree:h-[34dvh]')}>
           {visibleNodes.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-[13px] text-ink-2">
               <p>{canFork?'这个目标还没有方案版本。':'当前目标仅收集想法。'}</p>
-              {canFork&&<Button size="sm" onClick={() => setVersion({})}>
+              {canFork&&<Button size="sm" onClick={() => onCreateVersion({})}>
                 <Plus className="size-3.5" />
-                新建方案版本
+                新建版本
               </Button>}
             </div>
           ) : process && snapshot ? (
             <RunTimeline snapshot={snapshot} summaries={summaries} selectedId={selectedNodeId} select={handleNodeClick} conversation={onConversation}/>
           ) : display === 'list' ? (
-            <div className="h-full divide-y divide-line overflow-y-auto px-4">
-              {visibleNodes.map((n) => {
+            <div className="h-full @max-[640px]/tree:max-h-[50dvh] space-y-1 overflow-y-auto p-3">
+              {(imported ? visibleNodes.slice().reverse() : visibleNodes).map((n) => {
                 const isCausal = activeImpact ? activeImpact.affectedNodeIds.has(n.id) : false;
                 return (
                   <button
                     key={n.id}
                     type="button"
                     onClick={(e) => handleNodeClick(n.id, e.shiftKey)}
+                    aria-pressed={selectedNodeId===n.id}
+                    title={n.title}
                     className={cn(
-                      'flex w-full flex-col gap-1 py-3 text-left cursor-pointer hover:bg-inset px-2',
-                      selectedNodeId === n.id && 'bg-inset',
+                      'flex min-h-11 w-full items-center gap-3 rounded-md border px-3 py-2.5 text-left text-copy-13 transition-colors',
+                      selectedNodeId === n.id ? 'border-line bg-surface shadow-btn' : 'border-transparent hover:bg-hover',
                       isCausal && 'text-accent-ink',
                     )}
                   >
-                    <div className="flex items-center justify-between text-[13px]">
-                      <span className="font-mono text-ink-3">{n.id}</span>
-                      <StatusPill tone={summaries.get(n.id)?.status.tone || 'neutral'}>
-                        {summaries.get(n.id)?.status.label || n.status}
-                      </StatusPill>
-                    </div>
-                    <div className="text-[13px] font-medium text-ink">{n.title}</div>
+                    <GitBranch size={15} className="shrink-0 text-ink-3"/>
+                    <span className="min-w-0 flex-1 truncate font-medium">{n.title}</span>
+                    <StatusPill className="w-20 shrink-0" tone={summaries.get(n.id)?.status.tone || 'neutral'}>
+                      {summaries.get(n.id)?.status.label || n.status}
+                    </StatusPill>
                   </button>
                 );
               })}
             </div>
           ) : (
             <ReactFlow
+              key={missionOnly?'mission':'project'}
               nodes={rfNodes}
               edges={rfEdges}
               nodeTypes={NODE_TYPES}
@@ -524,31 +569,32 @@ export function CausalTreeView({
               onNodeClick={(evt, node) => handleNodeClick(node.id, evt.shiftKey)}
             >
 
+              <FitOnResize/>
               <Controls showInteractive={false} />
             </ReactFlow>
           )}
-          {display === 'graph' && visibleNodes.length > 0 && (
+          {display === 'graph' && visibleNodes.some(n=>Object.keys(n.contributions || {}).length) && (
             <div className="pointer-events-none absolute right-5 bottom-4 hidden text-xs text-ink-3 lg:block">
               实线表示继承，虚线表示组合。{hasRuns && '运行顺序见「运行过程」。'}
             </div>
           )}
         </div>
 
-        <aside className="flex w-full shrink-0 flex-col border-t border-line bg-surface lg:w-[334px] xl:w-[378px] lg:border-t-0 lg:border-l">
+        <aside className="flex w-full shrink-0 flex-col border-t border-line bg-surface @[640px]/tree:w-[304px] @[800px]/tree:w-[334px] @[1000px]/tree:w-[378px] @[640px]/tree:border-t-0 @[640px]/tree:border-l">
           <div className="flex border-b border-line px-5 text-[13px]">
             <button
               type="button"
-              onClick={() => setRightTab('inspector')}
+              onClick={() => showIdeas(false)}
               className={cn(
                 'border-b-2 py-3 mr-6 font-medium cursor-pointer',
                 rightTab === 'inspector' ? 'border-[#171717] text-ink' : 'border-transparent text-ink-3 hover:text-ink',
               )}
             >
-              节点详情
+              版本详情
             </button>
-            {writable && <button
+            {canCollect && <button
               type="button"
-              onClick={() => setRightTab('ideas')}
+              onClick={() => showIdeas(true)}
               className={cn(
                 'border-b-2 py-3 font-medium cursor-pointer',
                 rightTab === 'ideas' ? 'border-[#171717] text-ink' : 'border-transparent text-ink-3 hover:text-ink',
@@ -558,34 +604,40 @@ export function CausalTreeView({
             </button>}
           </div>
 
-          <div className="flex-1 px-4 py-4 text-sm lg:overflow-y-auto">
+          <div className="flex-1 px-4 py-4 text-sm @[640px]/tree:overflow-y-auto">
             {actionErr && (
               <div className="mb-3 rounded-[5px] border border-red/30 bg-red-tint px-2.5 py-1.5 text-red">
                 {actionErr}
               </div>
             )}
 
-            {!writable || rightTab === 'inspector' ? (
+            {!canCollect || rightTab === 'inspector' ? (
               !selectedSummary ? (
-                <div className="py-12 text-center text-ink-3">选择一个节点查看详情</div>
+                <div className="py-12 text-center text-ink-3">选择一个版本查看详情</div>
               ) : (
-                <div className="flex flex-col divide-y divide-line">
-                  <div className="flex flex-col gap-2 pb-4">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-ink-3">{selectedSummary.node.id}</span>
-                      <StatusPill tone={selectedSummary.status.tone || 'neutral'}>
+                <div key={selectedSummary.node.id} className="flex flex-col divide-y divide-line">
+                  <div className="flex flex-col gap-3 pb-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <h3 title={selectedSummary.node.id} className="text-heading-14 text-ink">{selectedSummary.node.title}</h3>
+                      <StatusPill className="shrink-0" tone={selectedSummary.status.tone || 'neutral'}>
                         {selectedSummary.status.label || selectedSummary.node.status}
                       </StatusPill>
                     </div>
-                    <h3 className="text-heading-14 text-ink">{selectedSummary.node.title}</h3>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-2">
-                      {selectedSummary.node.parent && <button className="hover:underline" onClick={() => handleNodeClick(selectedSummary.node.parent!,false)}>
-                        继承自 {selectedSummary.node.parent}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-2 empty:hidden">
+                      {selectedParent && <button title={selectedParent.title} className="truncate hover:underline" onClick={() => {
+                        if(!scopedNodes.includes(selectedParent))setMissionOnly(false);
+                        handleNodeClick(selectedParent.id,false);
+                      }}>
+                        继承自 {selectedParent.title.split(' · ')[0]}
                       </button>}
-                      <span className="font-medium tabular-nums">{scoreCoverage(selectedSummary.scores)}</span>
+                      {selectedSummary.scores.length>0 && <span className="font-medium tabular-nums">{scoreCoverage(selectedSummary.scores)}</span>}
                     </div>
                     {selectedSummary.node.bet && <details className="text-ink-2"><summary className="text-[13px]">实验假设</summary><MarkdownView text={selectedSummary.node.bet}/></details>}
-                    {selectedSummary.node.verdict && <MarkdownView text={selectedSummary.node.verdict}/>}
+                    {selectedSummary.node.verdict && <details className="text-ink-2"><summary className="text-[13px]">实验结论</summary><MarkdownView text={selectedSummary.node.verdict}/></details>}
+                    {onResearch && imported && <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'overview')}>实验记录</Button>
+                      {selectedSummary.node.metrics_source && <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'charts')}>查看曲线</Button>}
+                    </div>}
                     {Object.keys(selectedSummary.node.contributions || {}).length > 0 && (
                       <div className="flex flex-col gap-1 text-accent-ink">
                         {Object.entries(selectedSummary.node.contributions || {}).map(([src, desc]) => (
@@ -596,17 +648,17 @@ export function CausalTreeView({
                       </div>
                     )}
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {canFork&&<Button size="sm" onClick={() => setVersion({parent:selectedSummary.node.id})}>
-                        <GitBranch className="size-3"/>新建方案版本
+                      {canFork&&<Button size="sm" onClick={() => onCreateVersion({parent:selectedSummary.node.id})}>
+                        <GitBranch className="size-3"/>从此版本分支
                       </Button>}
                       {writable&&<Button size="sm" variant="outline" onClick={()=>onOrchestrate({kind:'run',node:selectedSummary.node.id})}>实验</Button>}
-                      {!client?.preview&&<Button size="sm" variant="outline" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>以此新建目标</Button>}
+                      {!client?.preview&&<Button size="sm" variant="outline" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>另建目标</Button>}
                       {visibleNodes.length >= 2 && (
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            const other = visibleNodes.find((n) => n.id !== selectedSummary.node.id);
+                            const other = visibleNodes.find(n=>n.id===selectedSummary.node.parent) ?? visibleNodes.find(n => n.id !== selectedSummary.node.id);
                             if (other) onJumpToCompare(selectedSummary.node.id, other.id, false);
                           }}
                         >
@@ -617,22 +669,19 @@ export function CausalTreeView({
                     </div>
                   </div>
 
-                  <div className="flex flex-col gap-3 py-4">
-                    {selectedSummary.artifacts.length>0 && <div className="flex items-center justify-between gap-2">
+                  {selectedSummary.artifacts.length>0 && <div className="flex flex-col gap-3 py-4">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-medium">产物</span>
                       {selectedSummary.artifacts.length>1&&<SelectField label="查看产物" className="max-w-[75%]"
                         value={activeInspectorArtifact?.id||''} onChange={setSelectedArtifactId}
                         options={selectedSummary.artifacts.map(a=>({value:a.id,label:a.body.label||a.body.name}))}/>}
-                    </div>}
+                    </div>
                     {activeInspectorArtifact&&<ArtifactViewer artifact={activeInspectorArtifact} client={client} isDemo={isDemo} frameless/>}
-                  </div>
+                  </div>}
                   {/* Runs */}
-                  <div className="flex flex-col gap-2 py-4">
+                  {selectedSummary.tasks.length>0 && <div className="flex flex-col gap-2 py-4">
                     <div className="font-medium text-ink">运行记录 ({selectedSummary.tasks.length})</div>
-                    {selectedSummary.tasks.length === 0 ? (
-                      <span className="text-ink-3">暂无运行</span>
-                    ) : (
-                      <div className="divide-y divide-line-soft">
+                    <div className="divide-y divide-line-soft">
                         {selectedSummary.tasks.map((t) => (
                           <div key={t.id} className="flex flex-col gap-0.5 py-2">
                             <div className="flex items-center justify-between gap-2">
@@ -646,8 +695,7 @@ export function CausalTreeView({
                           </div>
                         ))}
                       </div>
-                    )}
-                  </div>
+                  </div>}
 
                   {/* Evidence-backed verdict */}
                   {writable && <details className="py-4"><summary className="font-medium">记录结论</summary><form onSubmit={handleRecordVerdict} className="flex flex-col gap-2 pt-4">
@@ -671,7 +719,7 @@ export function CausalTreeView({
                       type="text"
                       value={verdictReason}
                       onChange={(e) => setVerdictReason(e.target.value)}
-                      placeholder="结论与适用边界（自动引用当前节点证据）"
+                      placeholder="结论与适用边界（自动引用当前版本证据）"
                       className="h-9 rounded-md border border-line px-2 text-[13px]"
                     />
                     <Button size="sm" type="submit" disabled={verdictBusy || !verdictReason.trim()}>
@@ -715,10 +763,52 @@ export function CausalTreeView({
                   </div>
                 </div>
 
-                {/* Soft sampling controls */}
-                <div className="flex flex-col gap-2.5 py-4">
+                {pool?.batches.slice(-3).reverse().map(batch=>
+                  <details key={batch.id} className="py-3 text-copy-13">
+                    <summary className="cursor-pointer">
+                      <span className="font-medium">{batch.method}</span>
+                      <span className="ms-2 text-ink-2 tabular-nums">{batch.completed}/{batch.count} 完成 · {batch.mechanisms} 种机制 · 新增 {batch.new}</span>
+                    </summary>
+                    <p className="mt-2 line-clamp-3 break-words text-ink-2">{batch.instruction}</p>
+                    <p className="mt-1">{batch.ideas.length} 个想法 · {batch.unclassified} 未分类 · {batch.failures} 项执行失败</p>
+                    {batch.completed===batch.count&&!batch.new&&!batch.unclassified&&batch.ideas.length>0&&
+                      <p className="mt-1 text-orange">本批没有新机制，可换视角或先验证分歧。</p>}
+                  </details>)}
+                {pool&&<EvidenceReview snapshot={snapshot} save={onExecuteAction} onReview={onOrchestrate}/>}
+                {/* Flat idea list */}
+                <div className="divide-y divide-line-soft pt-2">
+                  {filteredIdeas.map((idea) => (
+                    <div key={idea.id} className="flex flex-col gap-1 py-2.5">
+                      <div className="flex items-center justify-between text-ink-3">
+                        <span className="min-w-0 truncate">{[pool?.ideas[idea.id]?.mechanism||idea.body.mechanism||'未分类',authors.get(idea.source)].filter(Boolean).join(' · ')}</span>
+                        {!samplingPrefs.hidePriorVerdicts && <span className={cn('text-copy-13',
+                          pool?.ideas[idea.id]?.status==='recheck'&&'text-orange',pool?.ideas[idea.id]?.status==='verified'&&'text-green')}>
+                          {pool?.ideas[idea.id]?outcomeName[pool.ideas[idea.id].status]:idea.body.status}
+                        </span>}
+                      </div>
+                      <p className="text-[13px] font-medium text-ink">{idea.body.text}</p>
+                      {idea.body.prediction&&<p className="text-copy-13 text-ink-2">预测 · {idea.body.prediction}</p>}
+                      {idea.body.probe && <p className="text-copy-13 text-ink-2">验证 · {idea.body.probe}</p>}
+                      {!samplingPrefs.hidePriorVerdicts&&pool?.ideas[idea.id]?.text&&<p className="text-copy-13 text-ink-2">{pool.ideas[idea.id].text}</p>}
+                      <div className="flex flex-wrap gap-3 pt-2 text-[13px]">
+                        <button type="button" onClick={()=>onExplore({nodes:[],ideas:[idea.id]})}>以此新建目标</button>
+                        <button type="button" onClick={()=>onOrchestrate({kind:'run',idea:idea.id})}>低成本验证</button>
+                        <button
+                          type="button"
+                          disabled={!canFork} onClick={() => onCreateVersion({idea,parent:selectedNodeId??undefined})}
+                          className="font-medium text-accent-ink hover:underline cursor-pointer"
+                        >
+                          分叉
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {pool&&<CompareIdeas snapshot={snapshot} save={onExecuteAction}/>}
+                <details className="py-3 text-copy-13"><summary className="cursor-pointer font-medium">采样偏好</summary>
+                <div className="flex flex-col gap-2.5 pt-3">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-ink">采样软偏好（传给 Lead）</span>
+                    <span className="font-medium text-ink">让负责人按需选择</span>
                     <label className="inline-flex items-center gap-1.5 text-ink-2">
                       <span>Auto</span>
                       <Switch
@@ -773,9 +863,9 @@ export function CausalTreeView({
                   {samplingMsg && <span className="text-green">{samplingMsg}</span>}
                 </div>
 
-                {/* Add idea */}
-                <form onSubmit={handleAddIdea} className="flex flex-col gap-2 py-4">
-                  <div className="font-medium text-ink">记录新想法</div>
+                </details>
+                <details className="py-3 text-copy-13"><summary className="cursor-pointer font-medium">记录新想法</summary>
+                <form onSubmit={handleAddIdea} className="flex flex-col gap-2 pt-3">
                   <input
                     type="text"
                     value={newIdeaText}
@@ -805,39 +895,13 @@ export function CausalTreeView({
                   </Button>
                 </form>
 
-                {/* Flat idea list */}
-                <div className="divide-y divide-line-soft pt-2">
-                  {filteredIdeas.map((idea) => (
-                    <div key={idea.id} className="flex flex-col gap-1 py-2.5">
-                      <div className="flex items-center justify-between text-ink-3">
-                        <span>{idea.body.mechanism || '未分类'}</span>
-                        {!samplingPrefs.hidePriorVerdicts && <span className="font-mono">{idea.body.status}</span>}
-                      </div>
-                      <p className="text-[13px] font-medium text-ink">{idea.body.text}</p>
-                      {idea.body.probe && <p className="text-ink-2">验证：{idea.body.probe}</p>}
-                      <div className="flex flex-wrap gap-3 pt-2 text-[13px]">
-                        <button type="button" onClick={()=>onExplore({nodes:[],ideas:[idea.id]})}>以此新建目标</button>
-                        <button type="button" onClick={()=>onOrchestrate({kind:'run',idea:idea.id})}>低成本验证</button>
-                        <button
-                          type="button"
-                          disabled={!canFork} onClick={() => setVersion({idea,parent:selectedNodeId??undefined})}
-                          className="font-medium text-accent-ink hover:underline cursor-pointer"
-                        >
-                          分叉
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                </details>
               </div>
             )}
           </div>
         </aside>
       </div>
 
-      {version&&snapshot&&<VersionForm goal={snapshot.mission.spec.goal} source={version} nodes={visibleNodes}
-        onExecute={onExecuteAction} onClose={()=>setVersion(null)}
-        onCreated={id=>{setVersion(null);onSelectNode(id);setRightTab('inspector');setView(window.innerWidth<768?'list':'graph')}}/>}
     </div>
   );
 }
