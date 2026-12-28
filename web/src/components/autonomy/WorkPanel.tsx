@@ -27,10 +27,11 @@ function Worker({m,route,onChange,options,label='子任务'}:{
   </div>;
 }
 
-function Rules({m}:{m:Conversations}){
+export function Rules({m,defaultOpen}:{m:Conversations;defaultOpen?:WorkerRole}){
   const [rules,edit]=useState<WorkerRules>(m.index.routing||{});
-  const [open,pick]=useState<WorkerRole>();
+  const [open,pick]=useState<WorkerRole|undefined>(defaultOpen);
   const [busy,pending]=useState(false);
+  const [saved,markSaved]=useState(false);
   const [error,fail]=useState('');
   const directions=m.snapshot?.directions;
   const pool=rules.explore_pool ?? [];
@@ -83,9 +84,12 @@ function Rules({m}:{m:Conversations}){
     <p className="my-3 text-copy-13 text-ink-2">可直接说「这次审查用 Claude Code 的 sonnet，effort high」。加「以后」会保存为对话偏好。</p>
     <p className="text-xs text-ink-2">分工适用于工作台派发。原生工具自行启动的子任务由工具管理。</p>
     {error&&<p className="my-2 text-copy-13 text-red" role="alert">{error}</p>}
-    <div className="mt-5 flex justify-end"><Button size="sm" disabled={busy} onClick={async()=>{
-      pending(true);try{await m.setRules(rules)}catch(e){fail((e as Error).message)}finally{pending(false)}
-    }}>保存项目分工</Button></div>
+    <div className="mt-5 flex items-center justify-end gap-3">
+      {saved && <span className="text-copy-13 text-green" role="status">已保存</span>}
+      <Button size="sm" disabled={busy} onClick={async()=>{
+        pending(true);fail('');markSaved(false);try{await m.setRules(rules);markSaved(true)}catch(e){fail((e as Error).message)}finally{pending(false)}
+      }}>保存项目分工</Button>
+    </div>
   </>;
 }
 

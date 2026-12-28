@@ -33,6 +33,7 @@ import type { ControlAction, ExplorationScope, TaskRow } from './autonomy/types'
 import { useVisibleObservation } from './autonomy/useVisibleObservation';
 import { useConversations } from './autonomy/useConversations';
 import { ThreadLibrary } from './components/autonomy/ThreadLibrary';
+import { Rules } from './components/autonomy/WorkPanel';
 import { useAutonomy } from './autonomy/useAutonomy';
 import { CausalTreeView } from './components/autonomy/CausalTreeView';
 import { CommandPalette, type PaletteItem } from './components/autonomy/CommandPalette';
@@ -92,8 +93,8 @@ const RunsView = lazy(()=>import('./components/autonomy/RunsView').then(m=>({def
 const ArtifactsView = lazy(()=>import('./components/autonomy/ArtifactsView').then(m=>({default:m.ArtifactsView})));
 const ComputeView = lazy(()=>import('./components/autonomy/ComputeView').then(m=>({default:m.ComputeView})));
 
-type SettingsTab = 'mission' | ProjectTab;
-const sections = {mission:'目标设置', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
+type SettingsTab = 'routing' | 'mission' | ProjectTab;
+const sections = {routing:'模型池与分工', mission:'目标设置', project:'项目资料', display:'视图偏好', gpu:'监控与同步', doctor:'诊断'};
 const formPages: NavView[] = ['settings', 'new-mission'];
 
 function currentRoute() {
@@ -183,7 +184,7 @@ export default function App() {
   const [compareInit, setCompareInit] = useState(initialRouteRef.current.comparison);
   const leftVersion = compareInit.left ?? (imported ? selectedId : null) ?? activeNodeId;
   const rightVersion = compareInit.right ?? (imported ? projectNodes.find(n=>n.id===leftVersion)?.parent : null) ?? null;
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('mission');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('routing');
   const returnTab = useRef<NavView>('versions');
   const [filterHost, setFilterHost] = useState<HTMLDivElement|null>(null);
   const previousPage = useRef<NavView>('versions');
@@ -1145,7 +1146,10 @@ export default function App() {
   const canBrowse = (nav === 'versions' || nav === 'explore' || nav === 'compare') && !!state?.nodes.length && !parseLocation().goalId;
   const needsConnection = nav !== 'settings' && isAutonomyView && !canBrowse && !demo && !autonomy.client;
   const welcome = showLauncher || needsConnection;
-  const currentSection = !autonomy.snapshot && settingsTab==='mission' ? 'project' : settingsTab;
+  const currentSection: SettingsTab =
+    settingsTab === 'routing' && !chats.enabled ? (autonomy.snapshot ? 'mission' : 'project') :
+    settingsTab === 'mission' && !autonomy.snapshot ? (chats.enabled ? 'routing' : 'project') :
+    settingsTab;
   const workerRunning = !!autonomy.index.worker?.running;
   const inResearch = !demo && !!state && !isAutonomyView && !welcome;
   const snapshotRail = inResearch && readOnly;
@@ -1265,11 +1269,16 @@ export default function App() {
               {nav === 'settings' && (
                 <SectionTabs label="设置分类" className="mb-5 pt-2"
                   options={(Object.keys(sections) as SettingsTab[])
-                    .filter(tab=>tab==='mission' ? autonomy.snapshot : !demo && state)
+                    .filter(tab=>tab==='routing' ? chats.enabled : tab==='mission' ? autonomy.snapshot : !demo && state)
                     .map(value=>({value,label:atProject && value==='mission'?'对话模型':sections[value]}))}
                   value={currentSection} onChange={setSettingsTab}/>
               )}
               {nav !== 'settings' && <div className="h-6" />}
+              {nav === 'settings' && currentSection === 'routing' && chats.enabled && (
+                <section className="rounded-lg border border-line bg-surface p-5">
+                  <Rules key={JSON.stringify(chats.index.routing||{})} m={chats} defaultOpen="explore"/>
+                </section>
+              )}
               {(nav === 'new-mission' || (nav === 'settings' && currentSection === 'mission' && autonomy.snapshot)) && (
                 <MissionForm client={autonomy.client} onNew={()=>createExploration()} key={autonomy.activeMissionId ?? 'new'} mission={nav === 'settings' ? autonomy.snapshot?.mission : undefined}
                   scope={scope} index={autonomy.index} onboarding={onboarding} ideas={autonomy.snapshot?.ideas}
@@ -1280,7 +1289,7 @@ export default function App() {
                   }}
                   onClose={created => handleSelectTab(created ? 'briefing' : returnTab.current)}/>
               )}
-              {nav === 'settings' && currentSection !== 'mission' && !demo && state &&
+              {nav === 'settings' && currentSection !== 'mission' && currentSection !== 'routing' && !demo && state &&
                 <ProjectSettings key={state.repo_root} tab={currentSection} prefs={prefs} onChangePrefs={handleChangePrefs}
                   onClose={() => handleSelectTab(returnTab.current)}
                   onSaved={async () => {await loadState(); await loadProjects(); await loadGpu(true);}}/>}
