@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import time
 
-from . import cooperation, dialogues, observations, service
-from .schema import Sample
+from . import cooperation, dialogues, observations, routing, service
+from .schema import DrawRoute, Sample
 from .storage import access_for, database, encode, find, mission, rows
 
 
@@ -43,23 +43,45 @@ def submit(
     if service.pending_blockers(db, goal):
         raise ValueError("该目标有待决定的事项，未派发任何任务。")
     rules = service.dispatch_rules(db, goal, spec, channel, question.get("routes"))
-    route = rules.get("explore")
-    if not route:
-        _, current = mission(db, channel)
-        if not current.providers:
-            raise ValueError("请先选择当前对话的模型。")
-        provider = current.providers[0]
-        if not current.models.get(provider) and spec.models.get(provider):
-            raise ValueError("目标和当前对话的默认模型不同，请确认本次使用的探索模型。")
-        route = {
-            "provider": provider,
-            "model": current.models.get(provider, ""),
-            "effort": current.efforts.get(provider, ""),
-        }
-    if route["provider"] not in service.providers_for(
-        goal, spec, access_for(store), "agent"
+    route = rules.get("explore", {})
+    named = question.get("routes", {}).get("explore", {})
+    team = routing.draw_team(question.get("text", ""))
+    if route.get("locked") and (
+        any(p != route["provider"] for p in team)
+        or any(
+            route.get(k) and named.get(k) and route[k] != named[k]
+            for k in ("provider", "model", "effort")
+        )
+    ):
+        raise ValueError("本次点名与已锁定的探索分工冲突，未派发任何任务。")
+    _, current = mission(db, channel)
+    providers = team or ([route["provider"]] if route else current.providers[:1])
+    if not providers or not set(providers) <= set(
+        service.providers_for(goal, spec, access_for(store), "agent")
     ):
         raise ValueError("目标未授权当前探索工具，请向用户确认本次用哪个工具。")
+    if max(len(providers), len(lenses)) > count:
+        raise ValueError("抽卡数量不足以覆盖指定的工具或视角。")
+    routes = []
+    for index in range(count):
+        provider = providers[index % len(providers)]
+        settings = route if provider == route.get("provider") else {}
+        model, effort = settings.get("model", ""), settings.get("effort", "")
+        if current.providers[:1] == [provider] and not model:
+            model = current.models.get(provider, "")
+            effort = effort or current.efforts.get(provider, "")
+            if not model and spec.models.get(provider):
+                raise ValueError(
+                    "目标和当前对话的默认模型不同，请确认本次使用的探索模型。"
+                )
+        routes.append(
+            DrawRoute(
+                provider=provider,
+                model=model,
+                effort=effort,
+                perspective=lenses[index % len(lenses)] if lenses else "",
+            )
+        )
 
     inputs = []
     if view:
@@ -76,12 +98,9 @@ def submit(
         instruction=instruction,
         method="对话抽卡",
         count=count,
-        perspectives=list(lenses),
+        routes=routes,
         context="review" if inputs else "fresh",
         inputs=inputs,
-        providers=[route["provider"]],
-        model=route.get("model", ""),
-        effort=route.get("effort", ""),
     )
     group = cooperation.plan(db, goal, source, channel, batch=True)
     group["card"] = 1

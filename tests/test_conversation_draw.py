@@ -12,6 +12,7 @@ from labtree.autonomy import (
     cooperation,
     dialogues,
     observations,
+    routing,
     runner,
     scheduler,
     service,
@@ -210,6 +211,48 @@ class ConversationDrawTest(unittest.TestCase):
             self.assertNotIn("0.063844", text)
             self.assertNotIn("private", text)
             self.assertEqual(json.loads(job["request"])["context"], "fresh")
+
+    def test_explicit_tools_for_one_batch_respect_locks_and_project_scope(self):
+        with database(self.store) as db:
+            self.ask(db, "这次让 agy 抽三张，先别跑实验")
+        self.assertIn("已锁定", self.invoke("三个方案", fail=True))
+        self.worker.assert_not_called()
+        with database(self.store) as db:
+            self.mid = service.start(
+                self.store,
+                db,
+                Start(
+                    goal="other",
+                    providers=["agy", "codex"],
+                    models={"agy": "carbon", "codex": "worker"},
+                ),
+                discussion=True,
+            )
+            self.thread = dialogues.update(
+                self.store,
+                db,
+                None,
+                dialogues.Edit(
+                    action="new",
+                    goals=[self.mid],
+                    provider="agy",
+                    model="neon",
+                    effort="high",
+                ),
+            )
+            self.channel = self.thread["channel"]
+            self.view = None
+            self.ask(db, "让 Codex 和 agy 各抽两个假设")
+        self.assertIn("数量不足", self.invoke("解释", "-n", "1", fail=True))
+        cards = self.invoke("解释", "-n", "4", "--wait", "0")["cards"]
+        self.assertEqual([c["model"] for c in cards], ["worker", "neon"] * 2)
+        self.assertFalse(routing.draw_team("比如让 Codex 和 agy 各抽两张"))
+        self.assertFalse(routing.draw_team("别让 Codex 和 agy 各抽两张"))
+        with database(self.store) as db:
+            self.ask(db, "再抽一张")
+        self.assertEqual(
+            self.invoke("解释", "-n", "1", "--wait", "0")["cards"][0]["model"], "neon"
+        )
 
     def test_native_terminal_uses_current_model_and_reuses_key(self):
         with database(self.store) as db:

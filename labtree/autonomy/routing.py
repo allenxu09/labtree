@@ -17,15 +17,20 @@ NAMES = {
     "implement": "实现",
     "recover": "故障接手",
 }
+DRAW = r"盲抽|抽(?:卡|\s*[0-9一二两三四五六七八九十几]+\s*[张个份种])|draw (?:cards|ideas)"
 ROLES = {
     "rebut": r"反驳|质疑|挑战|反方|rebut(?:tal)?|challenge",
     "review": r"审[阅查核]|评审|复核|review",
-    "explore": r"采样|创意|探索|构思|explore|ideat(?:e|ion)|sample",
+    "explore": r"采样|创意|探索|构思|explore|ideat(?:e|ion)|sample|" + DRAW,
     "verify": r"验证|测试|实验|verify|test",
     "implement": r"实现|编码|编程|写代码|implement",
     "any": r"子\s*(?:代理|智能体|agent)|sub-?agents?|助手",
 }
 TOOL = r"claude(?:\s*code)?|cc|agy|antigravity|codex"
+DRAW_TEAM = re.compile(
+    rf"(?:让|用|请|ask\s+|use\s+)\s*((?:{TOOL})(?:\s*(?:和|与|、|以及|and)\s*(?:{TOOL}))+)"
+    rf"\s*(?:分别|各自|各|独立|帮我|each\s+)*\s*(?:{DRAW})", re.IGNORECASE,
+)
 LEVEL = r"xhigh|high|medium|low|max|none|minimal|ultra|persistent"
 INVITE = re.compile(r"^@(" + TOOL + r"|agent-[0-9a-f]+)(?:[\s,，:：]+)(.+)$", re.IGNORECASE | re.DOTALL)
 DIRECTIVE = re.compile(
@@ -55,16 +60,29 @@ def role(text, default="any"):
     return next((r for r, pat in ROLES.items() if re.search(pat, text, re.IGNORECASE)), default)
 
 
-def directives(text):
-    """Parse positive, explicit instructions only. Ambiguous prose stays with the user."""
-    once, persistent = {}, {}
+def positive_instructions(text):
     for sentence in re.split(r"[。；;\n!！]", text):
         if re.search(
-            r"[?？]|假如|假设|举例|示例|比如|如果|不要|不再|不能|不用|禁止|别用|别让|不让|不想|取消|不许|改掉|而非|并非|可不可以|是不是|['“\x60\"]|\b(?:not|never|don't|if)\b",
+            r"[?？]|假如|(?<![个种份张])假设|举例|示例|比如|如果|不要|不再|不能|不用|禁止|别用|别让|不让|不想|取消|不许|改掉|而非|并非|可不可以|是不是|['“\x60\"]|\b(?:not|never|don't|if)\b",
             sentence,
             re.IGNORECASE,
         ):
             continue
+        yield sentence
+
+
+def draw_team(text):
+    """Only the user's own assignment can name several tools for a single draw."""
+    for sentence in positive_instructions(text):
+        if match := DRAW_TEAM.search(sentence):
+            return list(dict.fromkeys(provider(n) for n in re.findall(TOOL, match[1], re.IGNORECASE)))
+    return []
+
+
+def directives(text):
+    """Parse positive, explicit instructions only. Ambiguous prose stays with the user."""
+    once, persistent = {}, {}
+    for sentence in positive_instructions(text):
         matches = list(DIRECTIVE.finditer(sentence))
         for alt in TOOL_FIRST.finditer(sentence):
             if not any(m.start() < alt.end() and m.end() > alt.start() for m in matches):
