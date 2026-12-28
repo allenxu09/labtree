@@ -81,8 +81,9 @@ export function ChartBrush({ rows, pin, select, ids, offset, xAxisMap, yAxisMap 
   </g>;
 }
 
-export function StepControls({ rows, pin, select, readout, onReference }: SelectionProps & {
+export function StepControls({ rows, pin, select, readout, focused, onReference }: SelectionProps & {
   readout: Readout;
+  focused?: Observation;
   onReference?: (item: Observation) => void;
 }) {
   const previous = pin && rows.filter(r => r.step < pin.start).at(-1)?.step;
@@ -119,7 +120,7 @@ export function StepControls({ rows, pin, select, readout, onReference }: Select
       </div>
       <span className="sr-only" role="status">{readout.observation.summary}</span>
       <div className="ml-auto">
-        <ObservationActions key={readout.observation.observedAt} item={readout.observation} onReference={onReference}/>
+        <ObservationActions key={readout.observation.observedAt} item={readout.observation} focused={focused} onReference={onReference}/>
       </div>
     </> : <span className="text-ink-3">点击固定一步，横向拖动选择区间</span>}
   </div>;

@@ -1112,6 +1112,12 @@ function ExpandedChart({
   const readout = useMemo(() => locked
     ? inspectChart({ ...locked.snapshot, smoothing: effSmooth, logScale }, locked.pin) : undefined,
     [locked, effSmooth, logScale]);
+  const focused = useMemo(() => {
+    if (!locked || !readout || (readout.rows.length <= 4 && JSON.stringify(readout.observation).length <= 12000)) return;
+    const row = readout.rows.find(r => r.focused);
+    if (!row) return;
+    return inspectChart({ ...locked.snapshot, visible:[row.series], smoothing:effSmooth, logScale }, locked.pin)?.observation;
+  }, [locked, readout, effSmooth, logScale]);
   const pin = locked && readout ? { ...locked.pin, focus: readout.observation.series?.[0] } : undefined;
   const select = (next?: ChartPin) => setLocked(next ? {pin: next, snapshot: base} : null);
   const visibleIds = new Set(series.map(s => s.id));
@@ -1191,7 +1197,7 @@ function ExpandedChart({
       </div>
 
       {changedSelection && <p className="mt-2 text-xs text-orange">已定位到引用步数，当前显示的曲线与原快照不同。</p>}
-      {data.length > 0 ? <StepControls rows={data} pin={pin} select={select} readout={readout} onReference={onReference}/>
+      {data.length > 0 ? <StepControls rows={data} pin={pin} select={select} readout={readout} focused={focused} onReference={onReference}/>
         : pin && <Button size="sm" variant="ghost" onClick={() => select()}>取消固定</Button>}
       {pin && readout && <PinnedReadings pin={pin} readout={readout} colorMap={colorMap} select={select}/>}
       {stats.length > 0 && (

@@ -3,11 +3,16 @@ import { Check, Copy, Quote } from 'lucide-react';
 import { observationText, type Observation } from '../lib/observation';
 import { Button } from './ui/button';
 
-export function ObservationActions({ item, onReference }: {
+export function ObservationActions({ item: all, focused, onReference }: {
   item: Observation;
+  focused?: Observation;
   onReference?: (item: Observation) => void;
 }) {
   const [copied, setCopied] = useState<'ok' | 'error'>();
+  const [solo, setSolo] = useState(false);
+  const item = solo && focused ? focused : all;
+  const size = JSON.stringify(item).length;
+  const tooLarge = size > 32000 || item.facts.length > 128 || (item.refs?.length ?? 0) > 64 || (item.series?.length ?? 0) > 128;
   async function copy() {
     try {
       await navigator.clipboard.writeText(observationText(item));
@@ -18,12 +23,19 @@ export function ObservationActions({ item, onReference }: {
     }
   }
   return <div className="flex flex-wrap items-center gap-1.5">
+    {focused && <label className="inline-flex items-center gap-1 text-xs text-ink-2">
+      <input type="checkbox" checked={solo} className="accent-accent" onChange={e => { setSolo(e.target.checked); setCopied(undefined); }}/>
+      仅选中曲线
+    </label>}
+    {onReference && (tooLarge || size > 12000) && <span role="status" className="text-xs text-orange">
+      {tooLarge ? '超出引用上限，请缩小选择或复制。' : '内容较长，建议缩小引用范围。'}
+    </span>}
     {copied === 'error' && <span role="alert" className="text-xs text-red">请允许访问剪贴板</span>}
     <Button type="button" variant="outline" size="sm" onClick={copy} aria-label="复制给 Agent">
       {copied === 'ok' ? <Check size={14}/> : <Copy size={14}/>}
       <span className="max-sm:sr-only" aria-live="polite">{copied === 'ok' ? '已复制' : '复制'}</span>
     </Button>
-    {onReference && <Button type="button" size="sm" onClick={() => onReference(item)}>
+    {onReference && <Button type="button" size="sm" disabled={tooLarge} onClick={() => onReference(item)}>
       <Quote size={14}/>引用到对话
     </Button>}
   </div>;
