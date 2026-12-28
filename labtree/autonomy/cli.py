@@ -489,7 +489,8 @@ def action(store, mission, payload, key, start):
 @click.option("--provider", type=click.Choice(["codex", "claude", "agy"]))
 @click.option("--model", default="")
 @click.option("--effort", default="")
-@click.option("--context", type=click.Choice(["fresh", "focused", "informed", "review"]), default="informed")
+@click.option("--context", type=click.Choice(["fresh", "focused", "informed", "review"]),
+              help="Default review for reviewers and rebuttals, informed otherwise.")
 @click.option("--node")
 @click.option("--input", "inputs", multiple=True, help="Public evidence ID, repeatable.")
 @click.option("--key", help="Use the same key to retry an assignment without repeating it.")
@@ -507,7 +508,7 @@ def delegate(
         instruction=instruction,
         node=node,
         inputs=list(inputs),
-        context=context,
+        **({"context": context} if context else {}),
         provider=provider,
         model=model,
         effort=effort,

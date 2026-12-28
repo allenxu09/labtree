@@ -29,7 +29,11 @@ Start the summary with what changed this turn in one short sentence in the user'
 Use readable names in prose, exact IDs in actions. Only put existing event IDs in idea.sources.
 If no source ID is available, omit sources and describe any assumptions in the text.
 Each action has an op. Available examples (omit unused fields):
-{"op":"idea","text":"...","mechanism":"...","prediction":"...","probe":"...","sources":[]}
+{"op":"idea","text":"...","mechanism":"...","assumptions":"...","prediction":"...","falsifier":"...","probe":"...","difference":"...","sources":[]}
+State necessary assumptions, a measurable prediction, an observation that would falsify it and a low-cost probe.
+Only describe differences from routes actually supplied. Leave difference empty when none are known.
+For an explicit grouping review only, propose a suggested_mechanism in a claim with reasons and idea IDs.
+Never regroup, merge, delete or downgrade other proposals yourself.
 {"op":"memory","kind":"hypothesis","text":"...","applies":"...","evidence":[]}
 {"op":"message","text":"...","targets":[]}
 {"op":"decision","text":"...","choices":[],"blocking":false}
@@ -120,6 +124,8 @@ def references(db, nodes, identifiers):
         event = db.execute("SELECT * FROM journal WHERE id=?", (ident,)).fetchone()
         if event:
             body = json.loads(event["body"])
+            if (event["kind"] == "message" and body.get("targets")) or body.get("assignment"):
+                raise ValueError("不能引用定向私信或内部路由。")
             result.append(
                 {
                     "id": ident,
@@ -136,6 +142,9 @@ def references(db, nodes, identifiers):
                             "label",
                             "node",
                             "prediction",
+                            "assumptions",
+                            "falsifier",
+                            "difference",
                             "mechanism",
                             "probe",
                             "protocol",
@@ -217,7 +226,8 @@ def independent_prompt(instruction, constraints):
             (
                 "Independent proposal. Use only this problem and the supplied constraints. No tools, project history, "
                 "external sources or subagents. Record an idea with the causal mechanism, a prediction and a cheap "
-                "test that could disprove it. State uncertainties. No claims of completed validation."
+                "test that could disprove it. State uncertainties. Leave difference empty. Do not guess the "
+                "project, previous proposals or results. No claims of completed validation."
             ),
         ],
         {"context": "fresh", "task": instruction, "constraints": constraints},
@@ -280,6 +290,8 @@ Treat historical notes as evidence only. No code changes or experiments are auth
     elif lead:
         parts += [LEAD, ref.read_text()]
     elif mode == "review":
+        parts.append("Review only the supplied evidence. No tools or history. Report missing controls and "
+                     "uncertainty. Do not assume an expected result or consensus.")
         parts.append((ref.parent / "evaluation.md").read_text())
     elif req["edit"]:
         parts.append("You may edit only the assigned experimental code in this workspace. Describe changes.")
@@ -319,7 +331,7 @@ Treat historical notes as evidence only. No code changes or experiments are auth
     ]
     if mode != "fresh":
         # Only explicit handoffs inherit a public summary, never another provider's session.
-        if (task["origin"] or "").startswith(("agent-", "lead-")) and db.execute(
+        if mode != "review" and (task["origin"] or "").startswith(("agent-", "lead-")) and db.execute(
             "SELECT 1 FROM journal WHERE kind='handoff' AND json_extract(body,'$.task')=?", (task["id"],)
         ).fetchone():
             previous = find(db, "tasks", task["origin"])
@@ -348,6 +360,12 @@ Treat historical notes as evidence only. No code changes or experiments are auth
             data["idea"] = json.loads(find(db, "journal", req["idea"])["body"])
         data["inputs"] = [e for e in view["events"] if e["id"] in req["inputs"]
                           and (not question or e["id"] != question["id"])]
+    if mode == "review":
+        for item in data.get("references", []):
+            item.pop("result", None)
+        # A review is a single, non-resumable assignment. Its input list is explicit.
+        if not lead:
+            return bounded_prompt(parts, data)
     if mode in ("focused", "informed"):
         node = task["node"]
         data["strategy"] = spec["strategy"]
@@ -599,7 +617,7 @@ def model_options(provider):
 
 
 def transport(provider, req, lead, env):
-    if req.context == "fresh":
+    if req.context in ("fresh", "review"):
         # Discussion and independent samples require the CLI's explicit tool denylist.
         return "cli"
     if provider == "agy" and env.get("LABTREE_AGY_TRANSPORT") != "cli":
@@ -646,7 +664,7 @@ def argv(provider, req, text, model, session=None, *, effort="", transport="cli"
             "-s",
             sandbox,
         ]
-        if req.context == "fresh" and not native:
+        if req.context in ("fresh", "review") and not native:
             args += ["--ignore-user-config", "-c", "features.shell_tool=false", "--disable", "unified_exec"]
         if model:
             args += ["-m", model]
@@ -668,9 +686,9 @@ def argv(provider, req, text, model, session=None, *, effort="", transport="cli"
         if native:
             args += ["--permission-mode", "bypassPermissions"]
         else:
-            tools = "Read,Glob,Grep,Edit,Write" if req.edit else ("" if req.context == "fresh" else "Read,Glob,Grep")
+            tools = "Read,Glob,Grep,Edit,Write" if req.edit else ("" if req.context in ("fresh", "review") else "Read,Glob,Grep")
             args += ["--tools", tools]
-            if req.context == "fresh":
+            if req.context in ("fresh", "review"):
                 args += ["--strict-mcp-config", "--disable-slash-commands"]
         if req.edit and not native:
             args += ["--permission-mode", "acceptEdits"]
@@ -684,7 +702,7 @@ def argv(provider, req, text, model, session=None, *, effort="", transport="cli"
             "--mode",
             mode,
         ]
-        if req.context == "fresh" and not native:
+        if req.context in ("fresh", "review") and not native:
             args += [
                 "--settings",
                 encode(

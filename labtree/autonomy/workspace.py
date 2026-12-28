@@ -216,7 +216,7 @@ def prepare(store, task, base, run_dir, session=None):
         if session.lane.startswith("edit:") and workspace.exists():
             raise ValueError("An editor checkout is already active")
     workspace.parent.mkdir(parents=True, exist_ok=True)
-    if req["context"] == "fresh" or task["kind"] == "lead":
+    if (req["context"] in ("fresh", "review") and task["kind"] == "agent") or task["kind"] == "lead":
         if workspace.is_symlink():
             raise ValueError("Invalid agent workspace")
         workspace.mkdir(exist_ok=bool(session and session.previous))
