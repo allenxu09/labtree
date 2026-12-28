@@ -32,6 +32,7 @@ from . import (
     exploration,
     goal_chat,
     insights,
+    observations,
     profiles,
     progress,
     resources,
@@ -213,6 +214,21 @@ def router(current, *, local_project: str | None = None, file_changes=None):
             ]
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @api.post("/missions/{mid}/observations")
+    def save_observation(
+        mid: str, capture: observations.Capture, store=auth,
+        idempotency_key: Annotated[str | None, Header(max_length=128)] = None,
+    ):
+        try:
+            with database(store) as db:
+                return {"id": observations.capture(store, db, mid, capture, idempotency_key)}
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @api.get("/missions/{mid}/observations/{ident}")
+    def get_observation(mid: str, ident: str, db=read):
+        return observations.resolve(db, mid, ident)
 
     @api.post("/budget/preview")
     def preview(spec: BudgetPreview, db=read):

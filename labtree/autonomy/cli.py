@@ -165,6 +165,18 @@ def project_progress(store, goal, version):
         return progress.overview(store, db, goal, version=version)
 
 
+@click.command("inspect")
+@click.argument("observation", required=False)
+@click.option("--thread", help="Read the latest selection in the current segment of this conversation.")
+@command
+def inspect_selection(store, observation, thread):
+    """Read a frozen workbench selection without starting a model."""
+    from . import observations
+
+    with database(store, write=False) as db:
+        return observations.read(db, observation, thread=thread, bound=os.getenv("LABTREE_GOAL"))
+
+
 @click.command("curves")
 @click.argument("node")
 @click.option("--metric", help="Only include this metric key.")
@@ -659,6 +671,7 @@ def install(main):
         report,
         project_progress,
         inspect_curves,
+        inspect_selection,
         run_local,
     ):
         main.add_command(cmd)
