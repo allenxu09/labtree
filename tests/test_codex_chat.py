@@ -54,6 +54,8 @@ class CodexChatTest(unittest.TestCase):
             if method == "thread/start":
                 self.ids.append(str(uuid4()))
                 return {"thread": {"id": self.ids[-1]}}
+            if method == "thread/resume":
+                return {"thread": {"id": kw["threadId"]}}
             if method == "thread/turns/list":
                 return {"data": [{"id": "paused-turn"}]}
             if method in ("thread/inject_items", "thread/name/set"):
@@ -89,6 +91,28 @@ class CodexChatTest(unittest.TestCase):
         self.client.headers.pop("Authorization")
         self.assertEqual(self.client.post(self.url + "?enabled=true").status_code, 403)
         self.assertEqual(len(self.ids), 2)
+
+    def test_only_an_explicit_snapshot_is_injected_and_no_turn_starts(self):
+        from labtree.autonomy.storage import record
+
+        def open_observation(value):
+            with database(self.store) as db:
+                item=record(db,self.mid,"observation",{"facts":[value],"title":"KL","node":"v7"})
+            url=self.url+"?enabled=true&observation="+item
+            first=self.client.post(url)
+            self.assertEqual(first.status_code,200,first.text)
+            self.assertEqual(first.json(),self.client.post(url).json())
+            return first.json()["id"]
+
+        self.assertEqual(self.client.post(self.url+"?enabled=true&observation=unknown").status_code,409)
+        self.assertFalse(self.calls)
+        self.assertEqual(open_observation("0.063844"),open_observation("0.014011"))
+        injected=[str(params) for method,params in self.calls if method=="thread/inject_items"]
+        self.assertEqual(len(injected),2)
+        self.assertIn("0.063844",injected[0])
+        self.assertIn("0.014011",injected[1])
+        self.assertFalse(self.state()["tasks"])
+        self.assertFalse(any(name.startswith("turn/") for name,_ in self.calls))
 
     def test_trusted_desktop_opens_with_current_goal_cli_without_starting_a_turn(self):
         authorize(self.store, Access(native_agent=True, providers=["codex"]))

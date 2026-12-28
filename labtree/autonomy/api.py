@@ -313,9 +313,10 @@ def router(current, *, local_project: str | None = None, file_changes=None):
             raise HTTPException(409, str(exc)) from exc
 
     @api.post("/missions/{mid}/codex")
-    def configure_codex(mid: str, enabled: bool, request: Request, open_app: bool = False, store=auth):
+    def configure_codex(mid: str, enabled: bool, request: Request, open_app: bool = False,
+                        observation: str | None = None, store=auth):
         try:
-            chat = codex_chat.configure(store, mid, enabled)
+            chat = codex_chat.configure(store, mid, enabled, observation=observation)
             if open_app and enabled and local_ui(request):
                 chat["opened"] = codex_chat.open_desktop(chat["id"])
             return chat

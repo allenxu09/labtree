@@ -17,7 +17,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import codex_rpc as rpc
-from . import evidence, progress
+from . import evidence, observations, progress
 from .storage import (
     access_for,
     atomic,
@@ -143,6 +143,22 @@ def open_desktop(thread_id):
         return False
 
 
+def _inject(server, tid, context):
+    # Seed only public context. This neither runs the model nor fabricates UI messages.
+    _request(
+        server,
+        "thread/inject_items",
+        threadId=tid,
+        items=[
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": context}],
+            }
+        ],
+    )
+
+
 def _start(server, store, mid, spec, context, title=None):
     cli = shlex.join(
         [
@@ -180,35 +196,24 @@ def _start(server, store, mid, spec, context, title=None):
         **_options(store, spec),
     )
     tid = str(UUID(result["thread"]["id"]))
-    # Seed only public context. This neither runs the model nor fabricates UI messages.
-    _request(
-        server,
-        "thread/inject_items",
-        threadId=tid,
-        items=[
-            {
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": context}],
-            }
-        ],
-    )
+    _inject(server, tid, context)
     title = store.load_config().name + " · " + " ".join((title or spec.goal).split())
     _request(server, "thread/name/set", threadId=tid, name=title[:100])
     return tid
 
 
-def configure(store, mid, enabled):
+def configure(store, mid, enabled, *, observation=None):
     with database(store, write=False) as db:
         row, spec = mission(db, mid)
         if row["state"] == "draft" or not available(store, spec):
             raise ValueError("请先为此目标设置已授权的 Codex Lead。")
+        selected = observations.resolve(db, mid, observation) if enabled and observation else None
     path = _path(store, mid)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         link = _link(store, mid)
-        if link and enabled == link["enabled"]:
+        if link and enabled == link["enabled"] and (not selected or link.get("observation") == observation):
             return status(store, mid, spec)
         if not enabled and not link:
             return {"enabled": False}
@@ -223,11 +228,14 @@ def configure(store, mid, enabled):
                             context["handover"] = thread.get("seed", {})
                             context["project"] = progress.context(store, db, mid)
                     seed = evidence.chat_seed(spec, context)
+                    if selected:
+                        seed += "\n" + observations.GUIDANCE + "\n" + encode(selected)
                     link = {
                         "id": _start(server, store, mid, spec, seed, (thread or {}).get("title")),
                         "cursor": None,
+                        "observation": observation,
                     }
-                else:
+                elif not link["enabled"]:
                     # Do not backfill private messages written while sync was off.
                     turns = _request(
                         server,
@@ -237,6 +245,19 @@ def configure(store, mid, enabled):
                         itemsView="notLoaded",
                     )["data"]
                     link["cursor"] = turns[0]["id"] if turns else None
+                if selected and link.get("observation") != observation:
+                    try:
+                        resumed = _request(server, "thread/resume", threadId=link["id"], excludeTurns=True,
+                                           **_options(store, spec))
+                    except RuntimeError as exc:
+                        if "active writer" in str(exc).lower():
+                            raise ValueError("这条对话正由桌面端使用，请复制观察到原对话。没有发起新请求。") from exc
+                        raise
+                    if resumed["thread"]["id"] != link["id"]:
+                        raise ValueError("Codex 返回的对话与目标不匹配。")
+                    _inject(server, link["id"], observations.GUIDANCE + "\n" + encode(selected))
+                if selected:
+                    link["observation"] = observation
         link.update(enabled=enabled, error="")
         with database(store) as db:
             _, spec = mission(db, mid)
