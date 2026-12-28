@@ -459,6 +459,7 @@ class Takeover(Model):
 
 class Lead(Model):
     thread: ID | None = None
+    observation: ID | None = None
     focus: ID | None = None
     op: Literal["lead"] = "lead"
     chat_id: ID | None = None

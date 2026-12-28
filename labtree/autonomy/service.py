@@ -541,6 +541,10 @@ def control(db, mid, cmd, source):
 def ask_lead(store, db, mid, cmd):
     if cmd.focus and not store.get_node(cmd.focus):
         raise ValueError("Unknown project version")
+    if cmd.observation:
+        from .observations import resolve
+
+        resolve(db, mid, cmd.observation, cmd.focus)
     if cmd.chat_id and cmd.intent not in ("discuss", "suggest"):
         raise ValueError("专属对话只支持讨论和建议。")
     if cmd.intent == "evaluate":
@@ -695,6 +699,8 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
         raw.pop("thread")
     if isinstance(cmd, s.Lead) and not cmd.focus:
         raw.pop("focus")
+    if isinstance(cmd, s.Lead) and not cmd.observation:
+        raw.pop("observation")
     if isinstance(cmd, s.Lead) and not cmd.chat_id:
         raw.pop("chat_id")
     if isinstance(cmd, s.Change):

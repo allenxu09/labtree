@@ -555,7 +555,7 @@ export type AutonomyCommand =
   | CheckpointBody
   | BatchCommand
   | { op: 'next_round'; instruction: string; limits: Budget }
-  | { op: 'lead'; thread?:string; focus?:string; chat_id?:string; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute' | 'evaluate'; text: string; targets: string[] }
+  | { op: 'lead'; thread?:string; focus?:string; observation?:string; chat_id?:string; after_completion?: boolean; intent: 'discuss' | 'suggest' | 'execute' | 'evaluate'; text: string; targets: string[] }
   | {
       op: 'idea';
       text: string;
