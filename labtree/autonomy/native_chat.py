@@ -148,8 +148,8 @@ def handoff(store, mid, ident, *, observation=None):
                 observations.resolve(db, mid, observation)
             link = goal_chat._read(path)
             session = link.get("session")
-            workspace = goal_chat.session_key(store, spec, provider)
-            if not session or link.get("key", "") != workspace:
+            workspace, key_for_session = goal_chat.session_settings(store, spec, provider)
+            if not session or link.get("key") != key_for_session or link.get("full"):
                 raise ValueError("先在同步对话里发一条消息，生成原生会话后再输入 /native。")
             if db.execute(
                 "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state IN "

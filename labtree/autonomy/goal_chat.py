@@ -38,11 +38,17 @@ def native_active(path):
     return False
 
 
-def session_key(store, spec, provider):
-    if spec.ideas_only or not access_for(store).native_agent:
-        return ""
-    config = ["native-v1", str(store.root), spec.goal, provider, spec.models.get(provider, "")]
-    return hashlib.sha256(encode(config).encode()).hexdigest()
+def session_settings(store, spec, provider):
+    # Existing native-v1 links already bind the workspace, provider and model.
+    workspace = access_for(store).native_agent and not spec.ideas_only
+    config = ["native-v1" if workspace else "restricted-v1", str(store.root),
+              spec.goal, provider, spec.models.get(provider, "")]
+    return workspace, hashlib.sha256(encode(config).encode()).hexdigest()
+
+
+def _binding(path, key):
+    link = _read(path)
+    return link if link.get("key") == key else {"enabled": False}
 
 
 def _continuation(store, db, mid, spec, provider):
@@ -83,7 +89,8 @@ def status(store, mid, spec, *, db=None):
     if provider not in access_for(store).providers:
         return None
     path = _file(store, mid, provider)
-    link = _read(path)
+    _, key = session_settings(store, spec, provider)
+    link = _binding(path, key)
     can_resume = bool(db is not None and not link.get("id") and _continuation(store, db, mid, spec, provider))
     # The native session stays private to the operator. The public ID only
     # identifies the binding and cannot select an arbitrary CLI conversation.
@@ -92,7 +99,7 @@ def status(store, mid, spec, *, db=None):
         "enabled": link["enabled"],
         "id": link.get("id"),
         "native": native_active(path),
-        "ready": can_resume or (bool(link.get("session")) and link.get("key", "") == session_key(store, spec, provider)),
+        "ready": can_resume or bool(link.get("session") and not link.get("full")),
     }
 
 
@@ -106,13 +113,14 @@ def configure(store, mid, provider, enabled, *, native=False):
             raise ValueError("请先在同步对话里发送第一条消息。")
         if enabled and not shutil.which(provider):
             raise ValueError(f"请先在本机安装 {NAMES[provider]} CLI。")
-        if state["native"] and not enabled:
-            raise ValueError("请先退出原生终端，再暂停同步。")
+        if state["native"] and (not enabled or not state["enabled"]):
+            raise ValueError("请先退出原生终端，再切换同步状态。")
         if state["enabled"] == enabled:
             return state
         path = _file(store, mid, provider)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        link = _read(path)
+        _, key = session_settings(store, spec, provider)
+        link = _binding(path, key)
         if enabled and not link.get("id") and state["ready"]:
             if db.execute(
                 "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state NOT IN "
@@ -122,10 +130,9 @@ def configure(store, mid, provider, enabled, *, native=False):
             continuation = _continuation(store, db, mid, spec, provider)
             if not continuation:
                 raise ValueError("上次会话已变更，请刷新。")
-            link.update(session=continuation.native_id, key=session_key(store, spec, provider),
-                        adopted=continuation.previous, root=continuation.root)
+            link.update(session=continuation.native_id, adopted=continuation.previous, root=continuation.root)
         link.setdefault("id", str(uuid4()))
-        link["enabled"] = enabled
+        link.update(enabled=enabled, key=key)
         atomic(path, encode(link))
         record(db, mid, "chat_link", {"provider": provider, "enabled": enabled})
         return status(store, mid, spec)
@@ -143,14 +150,14 @@ def prepare(store, db, mid, spec, question, req, text, task):
     from . import agents
 
     provider = check(store, mid, spec, question["chat_id"])
-    if provider != req.provider or provider not in NAMES:
-        raise ValueError("对话的模型工具已更换。")
+    if provider != req.provider or provider not in NAMES or spec.models.get(provider, "") != req.model:
+        raise ValueError("对话的工具或模型已更换。请重新提问。")
     path = _file(store, mid, provider)
     link = _read(path)
-    key = session_key(store, spec, provider)
-    previous = link.get("session") if link.get("key", "") == key and not link.get("full") else None
+    workspace, key = session_settings(store, spec, provider)
+    previous = link.get("session") if link.get("key") == key and not link.get("full") else None
     env = environment(provider, link)
-    if key:
+    if workspace:
         cwd = store.root
         env = progress.environment(store, mid, env, task)
         text = progress.turn(store, db, mid, text, question, task, first=not previous)
@@ -160,7 +167,7 @@ def prepare(store, db, mid, spec, question, req, text, task):
     from .dialogues import by_channel
 
     thread = by_channel(db, mid)
-    if not previous and not key:
+    if not previous and not workspace:
         context = evidence.discussion(db, mid)
         if thread:
             context["handover"] = thread.get("seed", {})
@@ -172,11 +179,11 @@ def prepare(store, db, mid, spec, question, req, text, task):
             "Reply directly in plain language.\n" + evidence.chat_seed(spec, context) + "\n\n" + text
         )
     transport = "acp" if provider == "agy" else "cli"
-    invocation = req if key else req.model_copy(update={"context": "fresh", "edit": False})
+    invocation = req if workspace else req.model_copy(update={"context": "fresh", "edit": False})
     argv = agents.argv(provider, invocation, text, req.model, previous, effort=req.effort,
-                       transport=transport, native=bool(key))
+                       transport=transport, native=workspace)
     if provider == "claude":
-        if not key:
+        if not workspace:
             argv += ["--setting-sources", "user"]
         if not previous:
             argv += [
@@ -206,16 +213,18 @@ def environment(provider=None, link=None):
     return env
 
 
-def remember(store, mid, provider, ident, session, key="", usage=None):
+def remember(store, mid, provider, ident, session, key=None, usage=None):
     if not isinstance(session, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,255}", session):
         raise ValueError("工具没有确认会话 ID，未自动重试。")
-    with database(store):
+    with database(store) as db:
         path = _file(store, mid, provider)
-        link = _read(path)
-        same = link.get("key", "") == key and not link.get("full")
-        if link.get("id") != ident or (same and link.get("session", session) != session):
+        _, spec = mission(db, mid)
+        workspace, current = session_settings(store, spec, provider)
+        link = _binding(path, current)
+        if (link.get("id") != ident or (key is not None and key != current)
+                or (not link.get("full") and link.get("session", session) != session)):
             raise ValueError("返回的会话与绑定目标不匹配，未自动重试。")
         usage = usage or {}
         limit, used = usage.get("model_context_window"), usage.get("context_tokens")
-        full = bool(key and limit and used and used >= limit * .90)
-        atomic(path, encode({**link, "session": session, "key": key, "full": full}))
+        full = bool(workspace and limit and used and used >= limit * .90)
+        atomic(path, encode({**link, "session": session, "full": full}))

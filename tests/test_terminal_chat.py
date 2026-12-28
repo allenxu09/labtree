@@ -290,6 +290,45 @@ assert sys.argv[1]""")
         self.client.headers.pop("Authorization")
         self.assertEqual(self.client.post(self.url + "/chat/claude?enabled=true").status_code, 403)
 
+    def test_restricted_model_change_never_resumes_the_previous_session(self):
+        ident = self.bind("claude")
+        self.ask(ident, "first")
+        existing.AutonomyTest.send(self, "change", reason="different model", models={"claude": "other"})
+        current = self.client.get(self.url).json()["agent_chat"]
+        self.assertFalse(current["ready"])
+        self.assertFalse(current["enabled"])
+        self.assertEqual(self.submit(ident, "stale").status_code, 409)
+        rebound = self.client.post(self.url + "/chat/claude?enabled=true").json()
+        self.assertNotEqual(rebound["id"], ident)
+        # The restricted stub rejects tool access and returns 'continued' only for --resume.
+        self.assertNotEqual(self.ask(rebound["id"], "second")["summary"], "continued")
+        self.assertEqual([e["body"]["text"] for e in self.state()["events"] if e["kind"] == "lead"],
+                         ["first", "second"])
+
+    def test_prior_native_grant_is_compatible_only_with_the_same_workspace_and_model(self):
+        import hashlib
+        from labtree.autonomy.storage import atomic, database, encode, mission
+
+        ident = self.bind("agy")
+        path = goal_chat._file(self.store, self.mid, "agy")
+        old = {"enabled": True, "id": ident, "session": "legacy", "key": ""}
+        atomic(path, encode(old))
+        self.assertFalse(self.client.get(self.url).json()["agent_chat"]["ready"])
+        authorize(self.store, Access(providers=["agy"], native_agent=True))
+        with database(self.store, write=False) as db:
+            _, spec = mission(db, self.mid)
+        original = ["native-v1", str(self.store.root), spec.goal, "agy", ""]
+        old["key"] = hashlib.sha256(encode(original).encode()).hexdigest()
+        atomic(path, encode(old))
+        self.assertTrue(goal_chat.status(self.store, self.mid, spec)["ready"])
+        changed = spec.model_copy(update={"models": {"agy": "other"}})
+        self.assertFalse(goal_chat.status(self.store, self.mid, changed)["enabled"])
+        authorize(self.store, Access(providers=["agy"]))
+        with patch.object(native_chat.subprocess, "run") as launch:
+            with self.assertRaises(ValueError):
+                native_chat.handoff(self.store, self.mid, ident)
+            launch.assert_not_called()
+
     def test_native_claude_allows_one_writer_and_only_the_bound_public_hooks(self):
         ident = self.bind("claude")
         goal_chat.remember(self.store, self.mid, "claude", ident, "valid-session")
