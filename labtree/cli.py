@@ -602,15 +602,30 @@ def cmd_doctor(ctx: click.Context) -> None:
     default="agents",
     help="Skill directory target (~/.agents/skills, ~/.codex/skills, ~/.claude/skills, agy, or all).",
 )
-def cmd_install_skill(target: str) -> None:
+@click.option("--link-project", is_flag=True, help="Remember this enabled project's runtime for fresh local sessions.")
+@click.option("--also-from", type=click.Path(path_type=Path, exists=True, file_okay=False),
+              help="Recognize the original repository of this imported working copy.")
+@click.pass_context
+def cmd_install_skill(ctx, target: str, link_project: bool, also_from: Path | None) -> None:
     package = Path(__file__).resolve().parent
     src = package / "skill"
     if not src.is_dir():
         src = package.parent / "skills" / "labtree"
     if not (src / "SKILL.md").is_file():
         raise click.ClickException(f"Bundled SKILL.md not found in {src}")
+    if also_from and not link_project:
+        raise click.UsageError("--also-from requires --link-project")
+    if link_project:
+        from labtree.autonomy.intro import link_project as link
+
+        store = LabTreeStore(ctx.obj["repo"] or find_repo_root())
+        try:
+            link(store, also_from)
+        except (ValueError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"Linked local workbench -> {store.root}")
     for name in ("agents", "codex", "claude", "agy") if target == "all" else (target,):
-        base = ".gemini/antigravity-cli" if name == "agy" else f".{name}"
+        base = ".gemini/config" if name == "agy" else f".{name}"
         dest = Path.home() / base / "skills" / "labtree"
         shutil.copytree(src, dest, dirs_exist_ok=True)
         click.echo(f"Installed skill -> {dest}")

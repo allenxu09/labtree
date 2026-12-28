@@ -103,5 +103,69 @@ class NativeContextTest(unittest.TestCase):
             intro.context(self.store, thread=self.thread["id"])["channel"],
             changed["channel"],
         )
-        with patch.dict(os.environ, LABTREE_TASK=self.job), self.assertRaises(ValueError):
+        with (
+            patch.dict(os.environ, LABTREE_TASK=self.job),
+            self.assertRaises(ValueError),
+        ):
             intro.context(self.store)
+
+    def test_global_skill_finds_import_from_a_clean_native_session(self):
+        import subprocess
+        import sys
+
+        source = self.root / "research root"
+        (source / ".labtree").mkdir(parents=True)
+        work = source / "experiments"
+        work.mkdir()
+        (self.store.dir / "legacy.json").write_text(
+            json.dumps(
+                {
+                    "source": str(source),
+                    "mode": "import",
+                    "revision": "one",
+                    "created_at": "today",
+                }
+            )
+        )
+        args = [
+            "--repo",
+            str(self.store.root),
+            "install-skill",
+            "--target",
+            "all",
+            "--link-project",
+            "--also-from",
+        ]
+        with patch.dict(os.environ, HOME=str(self.root)):
+            wrong = CliRunner().invoke(main, [*args, str(work)])
+            self.assertNotEqual(wrong.exit_code, 0)
+            result = CliRunner().invoke(main, [*args, str(source)])
+            self.assertEqual(result.exit_code, 0, result.output)
+
+        def open_context(folder, cwd, *extra):
+            installed = self.root / folder / "skills" / "labtree"
+            return subprocess.run(
+                [sys.executable, "-I", str(installed / "scripts/context.py"), *extra],
+                env={"HOME": str(self.root), "PATH": "/usr/bin:/bin"},
+                cwd=cwd,
+                text=True,
+                check=False,
+                capture_output=True,
+                timeout=10,
+            )
+
+        for folder in [".agents", ".gemini/config", ".codex", ".claude"]:
+            first = open_context(folder, work)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            data = json.loads(first.stdout)
+            self.assertEqual(data["workspace"], str(self.store.root))
+            self.assertIn(self.goal, [g["id"] for g in data["goals"]])
+        detail = open_context(".agents", self.store.root, "--thread", self.thread["id"])
+        self.assertEqual(json.loads(detail.stdout)["channel"], self.thread["channel"])
+        self.assertEqual(list((source / ".labtree").iterdir()), [])
+        other = self.root / "unrelated"
+        (other / ".labtree").mkdir(parents=True)
+        self.assertFalse(json.loads(open_context(".agents", other).stdout)["linked"])
+        (source / ".labtree").rename(source / ".before")
+        (source / ".labtree").mkdir()
+        self.assertNotEqual(open_context(".agents", work).returncode, 0)

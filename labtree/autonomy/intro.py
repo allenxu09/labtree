@@ -2,10 +2,51 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sys
+from pathlib import Path
 
 from . import dialogues, evidence, observations, progress, routing
-from .storage import access_for, database, mission
+from .storage import access_for, atomic, database, encode, home, mission
+
+
+def link_project(store, also_from=None):
+    """Remember an explicitly selected local runtime, without editing the research repository."""
+    from labtree.legacy import metadata
+
+    access_for(store)
+    roots = [store.root]
+    if also_from:
+        original = also_from.expanduser().resolve()
+        snapshot = metadata(store)
+        if (
+            not snapshot
+            or snapshot.mode != "import"
+            or Path(snapshot.source).resolve() != original
+        ):
+            raise ValueError("--also-from 只支持这个工作副本的原始项目。")
+        roots.append(original)
+    path = Path.home() / ".labtree-autonomy" / "agent-links.json"
+    links = json.loads(path.read_text()) if path.is_file() else {}
+
+    def identity(root):
+        stat = (root / ".labtree").lstat()
+        return [stat.st_dev, stat.st_ino]
+
+    for root in roots:
+        previous = links.get(str(root))
+        if previous and previous["repo"] != str(store.root):
+            raise ValueError(f"{root} 已关联另一工作副本，请先核对 {path}。")
+        links[str(root)] = {
+            "home": str(home()),
+            "python": sys.executable,
+            "repo": str(store.root),
+            "source_id": identity(root),
+            "repo_id": identity(store.root),
+        }
+    atomic(path, encode(links))
+    path.chmod(0o600)
 
 
 def context(store, *, thread=None, visible=False):
@@ -27,6 +68,7 @@ def context(store, *, thread=None, visible=False):
         node = store.active_node()
         result = {
             "project": store.load_config().name,
+            "workspace": str(store.root),
             "version": {"id": node.id, "title": node.title, "status": node.status}
             if node
             else None,
@@ -41,6 +83,11 @@ def context(store, *, thread=None, visible=False):
             # Titles can be inferred from private prompts. Only return public associations.
             result["threads"] = [
                 {k: item[k] for k in ("id", "goals", "provider")}
+                | (
+                    {"shares_view": True}
+                    if observations.visible(store, db, item["channel"])
+                    else {}
+                )
                 for item in dialogues.index(db)
                 if not item["archived"]
             ]
