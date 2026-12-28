@@ -821,7 +821,7 @@ def failure_reason(folder, code):
                 acp_submitted = True
             if kind == "labtree.session_missing":
                 return "session_missing"
-            if kind in ("turn.started", "assistant", "item.started", "step_update", "item.completed"):
+            if kind in ("turn.started", "assistant", "stream_event", "labtree.public", "item.started", "step_update", "item.completed"):
                 started = True
             result = event.get("result")
             if (

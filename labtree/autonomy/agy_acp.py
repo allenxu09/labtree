@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from itertools import count
 
 COMMAND = [
@@ -22,8 +23,9 @@ def emit(kind, **fields):
 
 
 class ACP:
-    def __init__(self, server, *, replay=False):
+    def __init__(self, server, *, replay=False, publish=None):
         self.server = server
+        self.publish = publish
         self.history = [] if replay else None
         self.ids = count(1)
         self.chunks = []
@@ -92,7 +94,11 @@ class ACP:
         kind = event.get("sessionUpdate")
         if kind == "agent_message_chunk" and event["content"]["type"] == "text":
             self.chunks.append(event["content"]["text"])
+            if self.publish:
+                self.publish("text", self.chunks[-1])
         elif kind == "tool_call":
+            if self.publish:
+                self.publish("tool")
             self.chunks.clear()  # Discard pre-tool commentary before the final answer.
         elif kind == "usage_update":
             # Session context is not per-turn input or billed usage.
@@ -148,6 +154,8 @@ class ACP:
 
     def run(self, session, text):
         emit("labtree.acp_submitted")
+        if self.publish:
+            self.publish("submitted")
         result = self.call("session/prompt", sessionId=session, prompt=[{"type": "text", "text": text}])
         if result.get("stopReason") != "end_turn" or not self.chunks:
             raise RuntimeError(f"agy ACP incomplete response ({result.get('stopReason')})")
@@ -203,7 +211,10 @@ def main():
         replay = "--history" in sys.argv[5:]
         if replay and not previous:
             raise ValueError("History requires a session")
-        client = ACP(server, replay=replay)
+        def publish(event, text=""):
+            emit("labtree.public", event=event, text=text, at=time.time())
+
+        client = ACP(server, replay=replay, publish=publish if "--public-stream" in sys.argv[5:] else None)
         session = client.open(previous, mode, model, effort, require_resume=replay or "--require-resume" in sys.argv[5:])
         if replay:
             emit("history", turns=client.history)

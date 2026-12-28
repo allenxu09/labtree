@@ -27,6 +27,7 @@ from . import (
     cooperation,
     evaluation,
     goal_chat,
+    live,
     profiles,
     progress,
     resources,
@@ -51,7 +52,7 @@ from .service import (
 from .storage import access_for, database, encode, find, mission, record, set_state
 
 
-def process(argv, cwd, folder, env, poll, stdin="", label=""):
+def process(argv, cwd, folder, env, poll, stdin="", label="", *, stream=None):
     # Never pipe unbounded runtime output into the control plane.
     with (
         (folder / (label + "stdout")).open("wb") as out,
@@ -65,6 +66,8 @@ def process(argv, cwd, folder, env, poll, stdin="", label=""):
         )
         try:
             while child.poll() is None:
+                if stream:
+                    stream.poll()
                 cancel = poll()
                 if cancel:
                     os.killpg(child.pid, signal.SIGKILL if cancel == "kill" else signal.SIGTERM)
@@ -75,6 +78,8 @@ def process(argv, cwd, folder, env, poll, stdin="", label=""):
                     child.wait()
                     return child.returncode, cancel
                 time.sleep(0.25)
+            if stream:
+                stream.poll()
             return child.returncode, ""
         finally:
             if child.poll() is None:
@@ -411,6 +416,8 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
             refs = agents.references(db, {n.id: n for n in store.load_nodes()}, question["targets"])
             text += "\n\nLabTree 引用资料\n" + encode(refs)
         if question.get("codex_chat"):
+            if provider != "codex" or req.model != spec.models.get(provider, "") or req.effort != spec.efforts.get(provider, ""):
+                raise ValueError("排队期间 Codex 设置已更换，请重新提问。")
             transport, lane = "desktop", "codex_chat"
             if native:
                 text = progress.turn(store, db, mid, text, question, ident)
@@ -448,10 +455,12 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
         with database(store) as db:
             record(db, mid, "codex_waiting", {"task": ident}, "system")
 
+    stream = live.Turn(folder, task["started"])
     if question.get("codex_chat"):
-        answer, usage = codex_chat.send(store, mid, spec, question["id"], text, poll, queued)
+        answer, usage = codex_chat.send(store, mid, spec, question["id"], text, poll, queued, publish=stream.desktop)
     else:
-        code, reason = process(argv, cwd, folder, env, poll, text)
+        stream.enable(argv, provider, transport)
+        code, reason = process(argv, cwd, folder, env, poll, text, stream=stream)
         failure = agents.failure_reason(folder, code)
         if code or reason or failure:
             name = goal_chat.NAMES[provider]
@@ -463,6 +472,7 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
             raise ValueError("Claude Code 没有确认新会话，未自动重试。")
         goal_chat.remember(store, mid, provider, question["chat_id"], session, key, usage)
         answer = reply["summary"]
+    usage.update(stream.times)
     # Discussion text is never an action, even if it happens to contain JSON.
     finish(store, task, 0, answer, answer={"summary": answer}, usage=usage)
 
@@ -590,8 +600,11 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                     **plan.event(),
                 },
             )
+        stream = live.Turn(folder, task["started"]) if interactive else None
+        if stream:
+            stream.enable(argv, provider, transport)
         code, reason = process(
-            argv, cwd, folder, env, poll, "" if provider == "agy" and transport == "cli" else text
+            argv, cwd, folder, env, poll, "" if provider == "agy" and transport == "cli" else text, stream=stream
         )
         failure = agents.failure_reason(folder, code)
         if not reason and code == 0 and not failure:
@@ -655,6 +668,8 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                 {"task": ident, "from": previous, "to": provider, "reason": failure},
             )
     answer, native, usage = agents.read_answer(folder / "stdout", public_text=interactive)
+    if stream:
+        usage.update(stream.times)
     if plan.native_id and native != plan.native_id:
         raise ValueError(
             "Provider did not confirm the requested session; actions were not applied"

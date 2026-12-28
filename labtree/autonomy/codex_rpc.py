@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 
 def call(server, method, params, ident=None):
@@ -75,13 +76,16 @@ def open_thread(server, cwd, sandbox, model, previous):
     return ident
 
 
-def run(server, thread, prompt, effort, *, client_id=None):
+def run(server, thread, prompt, effort, *, client_id=None, publish=None):
     turn = {"threadId": thread, "input": [{"type": "text", "text": prompt}]}
     if client_id:
         turn["clientUserMessageId"] = client_id
     if effort:
         turn["effort"] = effort
     call(server, "turn/start", turn, 3)
+    if publish:
+        publish("submitted")
+    message = None
     active = result(server, 3)["turn"]["id"]
     usage, answer, last_total = {}, "", None
     keys = {
@@ -95,6 +99,17 @@ def run(server, thread, prompt, effort, *, client_id=None):
         params, method = msg.get("params", {}), msg.get("method")
         if params.get("threadId") != thread or params.get("turnId", active) != active:
             continue
+        if publish and params.get("turnId") == active:
+            if method == "item/started":
+                item = params["item"]
+                if item["type"] == "agentMessage":
+                    message = item["id"]
+                    publish("reset")
+                elif item["type"] in ("commandExecution", "mcpToolCall", "dynamicToolCall", "webSearch"):
+                    message = None
+                    publish("tool")
+            elif method == "item/agentMessage/delta" and message and params.get("itemId") == message:
+                publish("text", params["delta"])
         if method == "thread/tokenUsage/updated":
             counts = params["tokenUsage"]
             # total is thread-cumulative, including earlier turns. Count each new request once.
@@ -137,7 +152,7 @@ def emit(kind, **fields):
 
 
 def main():
-    sandbox, model, effort, previous = sys.argv[1:]
+    sandbox, model, effort, previous = sys.argv[1:5]
     prompt = sys.stdin.read()
     server = subprocess.Popen(
         ["codex", "app-server", "--listen", "stdio://"],
@@ -158,7 +173,10 @@ def main():
                 return 1
             raise
         emit("thread.started", thread_id=thread)
-        answer, usage = run(server, thread, prompt, effort)
+        def publish(event, text=""):
+            emit("labtree.public", event=event, text=text, at=time.time())
+
+        answer, usage = run(server, thread, prompt, effort, publish=publish if "--public-stream" in sys.argv[5:] else None)
         emit("item.completed", item={"type": "agent_message", "text": answer})
         emit("turn.completed", usage=usage)
     finally:

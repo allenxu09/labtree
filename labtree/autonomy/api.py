@@ -32,6 +32,7 @@ from . import (
     exploration,
     goal_chat,
     insights,
+    live,
     observations,
     profiles,
     progress,
@@ -360,6 +361,16 @@ def router(current, *, local_project: str | None = None, file_changes=None):
         mid: str, node: str | None = None, since: float = 0, until: float | None = None, store=auth, db=read
     ):
         return {"markdown": evidence.report(store, db, mid, node, since, until)}
+
+    @api.get("/missions/{mid}/tasks/{ident}/live")
+    def public_text(mid: str, ident: str, store=auth, db=read):
+        job = find(db, "tasks", ident)
+        if job["mission"] != mid or job["kind"] != "lead":
+            raise HTTPException(404, "这条对话中没有此回复。")
+        question = service.lead_request(db, job)
+        if question and question["intent"] in ("discuss", "suggest"):
+            return live.read(store, job)
+        return None
 
     @api.get("/tasks/{ident}/context")
     def context(ident: str, store=auth, db=read):
