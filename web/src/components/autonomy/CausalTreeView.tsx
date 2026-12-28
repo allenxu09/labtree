@@ -2,6 +2,7 @@ import { SelectField } from '../ui/controls';
 import type { VersionSource } from './VersionForm';
 import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
 import { RunTimeline } from './RunTimeline';
+import { DrawHistory } from './DrawHistory';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Controls,
@@ -775,17 +776,7 @@ export function CausalTreeView({
                   </div>
                 </div>
 
-                {pool?.batches.slice(-3).reverse().map(batch=>
-                  <details key={batch.id} className="py-3 text-copy-13">
-                    <summary className="cursor-pointer">
-                      <span className="font-medium">{batch.method}</span>
-                      <span className="ms-2 text-ink-2 tabular-nums">{batch.completed}/{batch.count} 完成 · {batch.mechanisms} 种机制 · 新增 {batch.new}</span>
-                    </summary>
-                    <p className="mt-2 line-clamp-3 break-words text-ink-2">{batch.instruction}</p>
-                    <p className="mt-1">{batch.ideas.length} 个想法 · {batch.unclassified} 未分类 · {batch.failures} 项执行失败</p>
-                    {batch.completed===batch.count&&!batch.new&&!batch.unclassified&&batch.ideas.length>0&&
-                      <p className="mt-1 text-orange">本批没有新机制，可换视角或先验证分歧。</p>}
-                  </details>)}
+                {pool&&<DrawHistory key={snapshot.mission.id} snapshot={snapshot} client={isDemo ? null : client} onSample={onOrchestrate}/>}
                 {pool&&<MechanismReview snapshot={snapshot} save={onExecuteAction}/>}
                 {pool&&<EvidenceReview snapshot={snapshot} save={onExecuteAction} onReview={onOrchestrate}/>}
                 {/* Flat idea list */}
