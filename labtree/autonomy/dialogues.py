@@ -203,6 +203,7 @@ def transcript(db, segment):
                     "target",
                     "targets",
                     "focus",
+                    "observation",
                     "intent",
                     "state",
                     "work",
@@ -244,6 +245,11 @@ def _carry(db, thread, action, selected):
             }
             for e in settled[-6:]
         ]
+        selection = next((e["body"]["observation"] for e in reversed(settled) if e["body"].get("observation")), None)
+        if selection:
+            from .observations import resolve
+
+            seed["observation"] = resolve(db, selected["channel"], selection)
         original = next((e["body"]["text"] for e in settled if e["kind"] == "lead"), "")
         if original:
             seed["original_request"] = excerpt(original, 512)

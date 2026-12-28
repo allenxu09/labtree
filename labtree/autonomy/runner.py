@@ -398,6 +398,11 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
     provider = task["provider"]
     with database(store, write=False) as db:
         native = access_for(store).native_agent and not spec.ideas_only
+        if question.get("observation") and not native:
+            from . import observations
+
+            item = observations.resolve(db, mid, question["observation"], question.get("focus"))
+            text += "\n\n" + observations.GUIDANCE + "\n" + encode(item)
         if question["targets"] and not native:
             refs = agents.references(db, {n.id: n for n in store.load_nodes()}, question["targets"])
             text += "\n\nLabTree 引用资料\n" + encode(refs)

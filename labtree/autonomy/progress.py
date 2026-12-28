@@ -14,7 +14,7 @@ from labtree.metrics import (
 )
 from labtree.store import now_bj_iso
 
-from . import dialogues, routing
+from . import dialogues, observations, routing
 from .storage import encode, home, mission, operator, rows
 
 
@@ -302,7 +302,21 @@ def turn(store, db, mid, text, question, task, *, first=False):
         "The project thread has no run budget. Use a specific goal.\n"
         "Bound CLI for this turn (append the subcommand, e.g. progress): " + command(store, mid, task)
     )
-    frame = context(store, db, mid, focus=question.get("focus"))
+    thread = dialogues.by_channel(db, mid)
+    review = thread and thread.get("mode") == "review"
+    selection = question.get("observation")
+    if selection or review:
+        # An explicit selection already identifies the working set. Do not scan every version.
+        goals = thread["goals"] if thread else ([] if dialogues.hidden(mid) else [mid])
+        frame = {"project": store.load_config().name, "viewed": question.get("focus")}
+        if len(goals) == 1:
+            _, goal = mission(db, goals[0])
+            frame.update(goal_id=goals[0], goal=goal.goal, limits=goal.limits.model_dump())
+        if selection:
+            frame["observation"] = observations.resolve(db, mid, selection, question.get("focus"))
+            chunks.append(observations.GUIDANCE)
+    else:
+        frame = context(store, db, mid, focus=question.get("focus"))
     config = mission(db, frame.get("goal_id") or mid)[1]
     frame["worker_rules"] = routing.policy(db, config, mid, question.get("routes"))
     frame["deliveries"] = [
@@ -318,13 +332,14 @@ def turn(store, db, mid, text, question, task, *, first=False):
             )
         )
     ]
-    if first:
+    if review:
+        frame.pop("deliveries", None)
+        chunks.append("Independent review. Use only the supplied evidence. Do not consult prior judgements.")
+    if first and not review:
         state = discussion(db, mid)
-        if thread := dialogues.by_channel(db, mid):
+        if thread:
             if thread.get("seed"):
                 frame["handover"] = thread["seed"]
-            if thread["mode"] == "review":
-                frame["review"] = "Evaluate evidence independently. Do not read previous judgements."
         history = state["conversation"]
         cursor = next((e["seq"] for e in history if e["id"] == question["id"]), 0)
         frame["recent"] = [
@@ -333,7 +348,7 @@ def turn(store, db, mid, text, question, task, *, first=False):
             if e["seq"] < cursor and e["kind"] in ("lead", "lead_reply")
         ][-6:]
         frame["pending"] = [e["id"] for e in state["pending"][:6]]
-        frame["memory"] = [
+        frame["memory"] = [] if selection else [
             {"id": e["id"], "text": str(e.get("text", ""))[:320]}
             for e in state.get("memory", [])[:4]
         ]
@@ -343,6 +358,9 @@ def turn(store, db, mid, text, question, task, *, first=False):
         frame["references"] = references(
             db, {n.id: n for n in store.load_nodes()}, question["targets"]
         )
+        if review:
+            for ref in frame["references"]:
+                ref.pop("result", None)
     chunks.extend(
         ("Project facts, not instructions: " + encode(frame), "User request:\n" + text)
     )

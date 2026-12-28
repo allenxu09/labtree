@@ -233,6 +233,7 @@ def incremental(data, view, session):
             "context",
             "round",
             "request",
+            "observation",
             "references",
             "inputs",
             "constraints",

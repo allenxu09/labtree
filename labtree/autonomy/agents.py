@@ -290,13 +290,20 @@ Treat historical notes as evidence only. No code changes or experiments are auth
             else "Inspect relevant evidence read-only."
         )
     data = {"goal": spec["goal"], "task": req["instruction"], "context": mode}
-    if task["mission"].startswith(("mission-chat-", "mission-project-")):
+    if mode != "review" and task["mission"].startswith(("mission-chat-", "mission-project-")):
         from . import progress
 
         data["project"] = progress.context(
             store, db, task["mission"], focus=(question or {}).get("focus") or task["node"]
         )
+        if req.get("expected_prompt") or task["id"] == "preview":
+            data["project"].pop("active_tasks", None)
         data["goal"] = data["project"]["goal"]
+    if question and question.get("observation"):
+        from . import observations
+
+        data["observation"] = observations.resolve(db, task["mission"], question["observation"], question.get("focus"))
+        parts.append(observations.GUIDANCE)
     if not lead:
         data["role"] = req.get("role", "any")
         parts.append(
@@ -329,6 +336,11 @@ Treat historical notes as evidence only. No code changes or experiments are auth
                 (task["origin"], task["mission"]),
             ).fetchone()
             if invite and json.loads(invite[0]).get("invite"):
+                from . import observations
+
+                if ref := json.loads(invite[0]).get("observation"):
+                    data["observation"] = observations.resolve(db, task["mission"], ref)
+                    parts.append(observations.GUIDANCE)
                 data["references"] = references(
                     db, {n.id: n for n in store.load_nodes()}, json.loads(invite[0]).get("targets", [])
                 )

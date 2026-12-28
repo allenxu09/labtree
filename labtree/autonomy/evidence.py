@@ -314,6 +314,7 @@ def discussion(db, mid, after=None):
         "text",
         "intent",
         "targets",
+        "observation",
         "target",
         "node",
         "task",

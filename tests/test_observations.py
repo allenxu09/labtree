@@ -58,3 +58,25 @@ class ObservationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 observations.resolve(db, self.mid, ident, "v8")
         self.assertEqual(self.client.post(self.base, json={"thread": self.mid, "item": self.item}).status_code, 409)
+
+    def test_evidence_reaches_native_and_restricted_turns_without_mutating_user_input(self):
+        from labtree.autonomy import agents, progress, service
+        from labtree.autonomy.schema import Lead
+        from labtree.autonomy.storage import find
+
+        selection = self.capture()
+        with database(self.store) as db:
+            qid = service.ask_lead(self.store, db, self.mid,
+                                   Lead(focus="v7", text="怎么回事？", intent="discuss", observation=selection))
+            job = db.execute("SELECT * FROM tasks WHERE origin=?", (qid,)).fetchone()
+            question = service.lead_request(db, job)
+            self.assertEqual(question["text"], "怎么回事？")
+            native = progress.turn(self.store, db, self.mid, question["text"], question, job["id"], first=True)
+            restricted = agents.prompt(self.store, db, job)
+            for prompt in (native, restricted):
+                self.assertIn("0.063844", prompt)
+                self.assertIn("train/kl", prompt)
+                self.assertIn("怎么回事？", prompt)
+            self.assertEqual(find(db, "journal", qid)["kind"], "lead")
+            with self.assertRaises(ValueError):
+                service.ask_lead(self.store, db, self.mid, Lead(text="?", intent="discuss", observation=qid))
