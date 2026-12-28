@@ -1,12 +1,15 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesCombined, RefreshCw, CircleCheck, Check, ChevronDown, ChevronRight, Copy, Sparkles } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesCombined, RefreshCw, CircleCheck, Check, ChevronDown, ChevronRight, Copy, X } from 'lucide-react';
 import { armLabel, regimeLabel, waveGoal } from '../lib/aliases';
 import { SelectField } from './ui/controls';
 import { Button } from './ui/button';
 import { StatusPill } from './ui/primitives';
 import { SIGNAL_META } from '../lib/status';
 import { recordedVersionStatus, recordTime } from '../autonomy/lineage';
-import { metricLabel, measuredTraces, experimentRows, differingParams, evaluations, methodMatcher, probeColumns, type Evaluation } from '../lib/experimentData';
+import { metricLabel, measuredTraces, experimentRows, differingParams, evaluations, methodMatcher, probeColumns } from '../lib/experimentData';
+import { experimentObservation, liveMetric, type RunState, type UnifiedRow } from '../lib/experimentInspection';
+import type { Observation } from '../lib/observation';
+import { ObservationActions } from './ObservationActions';
 import { cn } from '../lib/utils';
 import type {
   AliasGlossary,
@@ -27,44 +30,13 @@ interface SwanOverviewProps {
   loading: boolean;
   activeSeries: CurveSeries[];
   onFocusCurves: (ids: string[]) => void;
+  onReference?: (item: Observation) => void;
   onOpenCharts: () => void;
   onRefresh: () => Promise<void>;
   gpu: GpuProbeResponse | null;
   colorMap: Map<string, string>;
   aliases?: AliasGlossary;
   defaultDiffOnly?: boolean;
-}
-
-type RunState = 'running' | 'done' | 'queued' | 'curve' | 'pending' | 'failed';
-
-interface UnifiedRow {
-  key: string;
-  wave?: string;
-  arm: string;
-  regime: string;
-  displayArm: string;
-  displayRegime: string;
-  stage: string;
-  model: string;
-  benchmark: string;
-  extra: string;
-  goal: string;
-  hparams: Record<string, string | number | boolean>;
-  command: string;
-  dotColor: string;
-  runState: RunState;
-  doneSeeds: number;
-  totalSeeds: number;
-  worker?: GpuWorker | null;
-  evalHistory: Evaluation[];
-  eta: string;
-  values: Record<string, number | null>;
-  sems: Record<string, number | null>;
-  seedRuns: CurveResponse['runs'];
-  series?: CurveSeries;
-  curveOnly?: boolean;
-  source: ReturnType<typeof experimentRows>[number]['source'] | 'wave';
-  waveMetrics?: string[];
 }
 
 function fmtMetric(val: number | null | undefined, sem: number | null | undefined, unit: string): string {
@@ -138,7 +110,7 @@ export function SwanOverview({
   tableMetrics,
   curves, loading,
   activeSeries,
-  onFocusCurves, onOpenCharts, onRefresh,
+  onFocusCurves, onOpenCharts, onRefresh, onReference,
   gpu,
   colorMap,
   aliases,
@@ -148,6 +120,7 @@ export function SwanOverview({
   useEffect(() => setDiffOnlyHparams(defaultDiffOnly), [defaultDiffOnly]);
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
   const [refreshing,setRefreshing]=useState(false);
+  const [selection, setSelection] = useState<string[]>([]);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -378,48 +351,10 @@ export function SwanOverview({
     );
   };
 
-  const agentText = (row: UnifiedRow) => {
-    const lines: string[] = [
-      `## 实验上下文：${node.id} / ${row.displayArm} (${row.arm})`,
-      `- 节点：${node.title}`,
-    ];
-    if (row.regime) lines.push(`- 实验条件：${row.regime}`);
-    if (row.wave) lines.push(`- Wave：${row.wave}`);
-    if (selectedStep != null) lines.push(`- 评测点：Step ${selectedStep}（缺测值不回填）`);
-    if (row.stage) lines.push(`- 阶段：${row.stage}`);
-    if (row.model) lines.push(`- 模型：${row.model}`);
-    if (row.benchmark) lines.push(`- Benchmark：${row.benchmark}`);
-    if (row.extra) lines.push(`- 实验配置：${row.extra}`);
-    if (row.goal) lines.push(`- 实验目的：${row.goal}`);
-    if (row.runState === 'running' && row.worker) {
-      lines.push(
-        `- 状态：运行中 step ${row.worker.step ?? '?'}/${row.worker.total_steps}${row.eta ? ` | ETA ${row.eta}` : ''}`,
-      );
-    } else if (row.runState === 'curve') {
-      lines.push('- 状态：已记录过程数据，尚无评测汇总');
-    } else {
-      lines.push(`- 状态：${row.runState === 'done' ? `已完成 (${row.doneSeeds} seeds)` : '排队中'}`);
-    }
-    const metricParts = columns
-      .filter((c) => row.values[c.key] != null)
-      .map((c) => `${c.label}: ${fmtMetric(row.values[c.key], row.sems[c.key], c.unit)}`);
-    if (metricParts.length > 0) {
-      lines.push(`- 指标：${metricParts.join(' | ')}`);
-    }
-    const hpEntries = Object.entries(row.hparams);
-    if (hpEntries.length > 0) {
-      lines.push(`- 超参：${hpEntries.map(([k, v]) => `${k}=${v}`).join(', ')}`);
-    }
-    if (row.command) {
-      lines.push(`- 命令：\`${row.command}\``);
-    }
-    if (row.seedRuns.length > 0) {
-      lines.push(`- Run 路径：${row.seedRuns.map((sr) => sr.id).join(', ')}`);
-    }
-    return lines.join('\n');
-  };
-
   const onlyTraces = !steps.length && !node.metrics.length && !showWaves && !!curves?.series.length;
+  const chosen = selection.flatMap(key => rawRows.filter(r => r.key === key));
+  const snapshot = (rows: UnifiedRow[]) => experimentObservation(node, rows, onlyTraces ? [] : columns, curves, selectedStep);
+  const selected = chosen.length ? snapshot(chosen) : null;
   const showRecord = !rawRows.length && !!node.metrics_source;
   const progressHeaders = ['最新步数', 'Seed 数', '最近更新'];
   const totalCols = 2 + (onlyTraces ? progressHeaders.length : columns.length);
@@ -465,6 +400,14 @@ export function SwanOverview({
             {node.pass_criteria && <div><div className="mb-1 font-medium text-ink">通过条件</div><p className="max-w-[82ch]">{node.pass_criteria}</p></div>}
           </div>
         </details>
+        {selected && <div className="sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface px-3 py-2 shadow-btn">
+          <div className="min-w-0 flex-[1_1_14rem] text-copy-13">
+            <p className="line-clamp-2 font-medium [overflow-wrap:anywhere]" title={selected.title}>{selected.title}</p>
+            <p className="line-clamp-2 text-xs text-ink-2" title={selected.summary}>{selected.summary}</p>
+          </div>
+          <ObservationActions item={selected} onReference={onReference}/>
+          <Button size="icon" variant="ghost" aria-label="清空实验选择" onClick={() => setSelection([])}><X size={14}/></Button>
+        </div>}
         {rawRows.length > 0 ? (
           <div className="table-border">
             <table
@@ -514,6 +457,7 @@ export function SwanOverview({
                 const running = rows.filter((row) => row.runState === 'running').length;
                 const body = collapsed ? null : rows.map((row) => {
                   const isExpanded = expandedKey === row.key;
+                  const checked = selection.includes(row.key);
                   const readings = onlyTraces && row.series ? measuredTraces(row.series, curves.available_metrics) : [];
                   const lastStep = onlyTraces
                     ? Math.max(-1, ...readings.map(t => t.last.step), ...row.seedRuns.map(r => r.last_step))
@@ -524,25 +468,34 @@ export function SwanOverview({
                       <tr
                         onClick={() => setExpandedKey((cur) => (cur === row.key ? null : row.key))}
                         title={[row.wave, row.goal || row.arm].filter(Boolean).join(' · ')}
-                        className={cn('run', isExpanded && 'picked')}
+                        className={cn('run', (isExpanded || checked) && 'picked')}
                       >
                         <td className={cn('py-3 pr-4', grouped ? 'pl-8' : 'pl-4')}>
-                          <button
-                            type="button"
-                            aria-expanded={isExpanded}
-                            className="method"
-                          >
-                            {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#1C74DD]" />
-                            ) : (
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#C0C6CF]" />
-                            )}
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: row.dotColor }}
-                            />
-                            <span className="font-medium text-[#111827]">{row.displayArm}</span>
-                          </button>
+                          <div className="flex min-w-0 items-center gap-1">
+                            <label className="grid size-7 shrink-0 cursor-pointer place-items-center"
+                              onClick={e => e.stopPropagation()} title={chosen.length === 2 && !checked ? '可同时对照两项' : '选择实验，可再选一项对照'}>
+                              <input type="checkbox" aria-label={'选择实验 ' + [row.regime && row.displayRegime, row.displayArm].filter(Boolean).join(' · ')}
+                                className="size-3.5 cursor-pointer accent-accent disabled:cursor-default" checked={checked}
+                                disabled={!checked && chosen.length === 2}
+                                onChange={() => setSelection(checked ? selection.filter(k => k !== row.key) : [...chosen.map(r => r.key), row.key])}/>
+                            </label>
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              className="method min-w-0"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#1C74DD]" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#C0C6CF]" />
+                              )}
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: row.dotColor }}
+                              />
+                              <span className="font-medium text-[#111827]">{row.displayArm}</span>
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3 pr-4 text-[14px] whitespace-nowrap">
                           {row.runState === 'running' && row.worker ? (
@@ -577,12 +530,7 @@ export function SwanOverview({
                           <td data-metric={progressHeaders[2]} className="text-ink-2">{row.seedRuns.map(r=>r.updated_at).sort().at(-1)||'—'}</td>
                         </> : columns.map((col, ci) => {
                           const val = row.values[col.key];
-                          let liveVal: number | null = null;
-                          if (selectedStep == null && val == null && row.worker) {
-                            if (col === aucCol) liveVal = row.worker.eval_auc ?? null;
-                            else if (col === primaryCol) liveVal = row.worker.eval_clean ?? null;
-                            else if (col === secondaryCol) liveVal = row.worker.eval_hack ?? null;
-                          }
+                          const liveVal = liveMetric(row, col, columns, selectedStep);
                           const best = bestByCol.get(col.key);
                           const isBest = !row.curveOnly && best != null && val != null && Math.abs(val - best) < 1e-6;
                           return (
@@ -629,7 +577,8 @@ export function SwanOverview({
                           onStepChange={setSelectedStep}
                           curveIds={curveIds}
                           onFocusCurves={onFocusCurves}
-                          agentText={() => agentText(row)}
+                          observation={selected ? undefined : snapshot([row])}
+                          onReference={onReference}
                           runSeries={curves?.run_series}
                         />
                         </td></tr>
@@ -704,14 +653,15 @@ interface ExperimentDetailsProps {
   onStepChange: (step: number | null) => void;
   curveIds: (row: UnifiedRow) => string[];
   onFocusCurves: SwanOverviewProps['onFocusCurves'];
-  agentText: () => string;
+  observation?: Observation;
+  onReference: SwanOverviewProps['onReference'];
   runSeries?: CurveSeries[];
   readings:ReturnType<typeof measuredTraces>;
 }
 
 function ExperimentDetails({
   differingHparamKeys, diffOnlyHparams, setDiffOnlyHparams,
-  row, columns, selectedStep, onStepChange, curveIds, onFocusCurves, agentText, runSeries, readings,
+  row, columns, selectedStep, onStepChange, curveIds, onFocusCurves, observation, onReference, runSeries, readings,
 }: ExperimentDetailsProps) {
   const [showCommand, setShowCommand] = useState(false);
   const [copied, setCopied] = useState('');
@@ -799,7 +749,7 @@ function ExperimentDetails({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   {row.command && (
                     <button
                       type="button"
@@ -811,23 +761,7 @@ function ExperimentDetails({
                       {showCommand ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => copy('agent', agentText())}
-                    className="inline-flex items-center gap-1 rounded border border-[#E5E8EB] bg-white px-2 py-0.5 text-[12px] font-medium text-[#374151] hover:bg-[#F3F4F6] cursor-pointer"
-                  >
-                    {copied === 'agent' ? (
-                      <>
-                        <Check className="h-3 w-3 text-[#4e9553]" />
-                        <span>已复制</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="h-3 w-3 text-[#1C74DD]" />
-                        <span>复制给 Agent</span>
-                      </>
-                    )}
-                  </button>
+                  {observation && <ObservationActions item={observation} onReference={onReference}/>}
                 </div>
               </div>
 

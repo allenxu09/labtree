@@ -77,9 +77,9 @@
 .swan-overview .runs > thead > tr > th { height: 43px; font-weight: 500; padding-block: 0; }
 .swan-overview .runs > thead > tr > th:first-child,
 .swan-overview .run > td:first-child {
-  width: 28%;
+  width: 31%;
   text-align: start;
-  padding-inline-start: 26px;
+  padding-inline: 14px 10px;
 }
 .swan-overview .runs > thead > tr > th:nth-child(2),
 .swan-overview .run > td:nth-child(2) {
@@ -326,6 +326,7 @@
     color: var(--fg2);
     font-weight: 400;
   }
+  .swan-overview .run.picked > td { border: none; }
   .swan-overview .picked { box-shadow: inset 3px 0 var(--focus); }
   .swan-overview .interior { width: 100%; padding-inline: 18px; }
   .swan-overview .specs,
