@@ -51,7 +51,7 @@ import { Button } from '../ui/button';
 import { StatusPill, Switch } from '../ui/primitives';
 import type { OrchestratePreset } from './OrchestratePanel';
 import { MarkdownView } from './MarkdownView';
-import { CompareIdeas, EvidenceReview, outcomeName } from './EvidenceReview';
+import { CompareIdeas, EvidenceReview, MechanismReview, outcomeName } from './EvidenceReview';
 import { providerName } from './ActionForm';
 import { ArtifactViewer } from './ArtifactViewer';
 
@@ -276,7 +276,8 @@ export function CausalTreeView({
   const [verdictReason, setVerdictReason] = useState('');
   const [verdictBusy, setVerdictBusy] = useState(false);
 
-  const [mechFilter, setMechFilter] = useState<string>('全部');
+  const [selection, setMechFilter] = useState<string>('全部');
+  const [sparseOnly, setSparseOnly] = useState(false);
   const [newIdeaText, setNewIdeaText] = useState('');
   const [newIdeaMech, setNewIdeaMech] = useState('');
   const [newIdeaProbe, setNewIdeaProbe] = useState('');
@@ -433,8 +434,12 @@ export function CausalTreeView({
   const authors=new Map(snapshot?.tasks.map(t=>[t.id,t.provider?providerName[t.provider]:null]));
   const totalIdeas = snapshot?.ideas.length || 0;
   const mechCount = Object.keys(mechanisms).filter(k=>k!=='未分类').length;
+  const mechFilter = Object.hasOwn(mechanisms, selection) ? selection : '全部';
+  const sparse = new Set(pool?.minority);
+  const filterSparse = sparseOnly && sparse.size > 0;
   const filteredIdeas = (snapshot?.ideas || []).filter(
-    (i) => mechFilter === '全部' || (pool?.ideas[i.id]?.mechanism || i.body.mechanism || '未分类') === mechFilter,
+    i => filterSparse ? sparse.has(i.id) : mechFilter === '全部' ||
+      ((pool?.ideas[i.id]?.mechanism ?? i.body.mechanism) || '未分类') === mechFilter,
   );
 
   if (!visibleNodes.length && !canCollect && !canFork && !canSwitchScope) return (
@@ -734,27 +739,34 @@ export function CausalTreeView({
                 <div className="flex flex-col gap-2 pb-4">
                   <div className="font-medium text-ink">
                     {totalIdeas} 个想法 · {mechCount} 种机制
-                    <Button variant="outline" size="sm" className="ml-4" onClick={()=>onOrchestrate({kind:"sample"})}>批量采样</Button>
+                    <Button variant="outline" size="sm" className="ml-3" onClick={()=>onOrchestrate({kind:'sample'})}>抽卡</Button>
                   </div>
                   <div className="flex flex-wrap gap-1">
                     <button
                       type="button"
-                      onClick={() => setMechFilter('全部')}
+                      onClick={() => {setSparseOnly(false);setMechFilter('全部')}}
+                      aria-pressed={!filterSparse && mechFilter === '全部'}
                       className={cn(
                         'rounded-[4px] border px-2 py-0.5 cursor-pointer',
-                        mechFilter === '全部' ? 'border-[#171717] bg-[#171717] text-white' : 'border-line text-ink-2',
+                        !filterSparse && mechFilter === '全部' ? 'border-ink bg-ink text-surface' : 'border-line text-ink-2',
                       )}
                     >
                       全部 ({totalIdeas})
                     </button>
+                    {sparse.size>0 && <button type="button" aria-pressed={filterSparse}
+                      onClick={()=>setSparseOnly(!filterSparse)}
+                      className="cursor-pointer rounded border border-line px-2 py-0.5 text-ink-2 aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-surface">
+                      单条待验证 ({sparse.size})
+                    </button>}
                     {Object.entries(mechanisms).map(([mech, count]) => (
                       <button
                         key={mech}
                         type="button"
-                        onClick={() => setMechFilter(mech)}
+                        onClick={() => {setSparseOnly(false);setMechFilter(mech)}}
+                        aria-pressed={!filterSparse && mechFilter===mech}
                         className={cn(
-                          'rounded-[4px] border px-2 py-0.5 cursor-pointer',
-                          mechFilter === mech ? 'border-[#171717] bg-[#171717] text-white' : 'border-line text-ink-2',
+                          'rounded-[4px] border px-2 py-0.5 cursor-pointer [overflow-wrap:anywhere]',
+                          !filterSparse && mechFilter === mech ? 'border-ink bg-ink text-surface' : 'border-line text-ink-2',
                         )}
                       >
                         {mech} ({count})
@@ -774,6 +786,7 @@ export function CausalTreeView({
                     {batch.completed===batch.count&&!batch.new&&!batch.unclassified&&batch.ideas.length>0&&
                       <p className="mt-1 text-orange">本批没有新机制，可换视角或先验证分歧。</p>}
                   </details>)}
+                {pool&&<MechanismReview snapshot={snapshot} save={onExecuteAction}/>}
                 {pool&&<EvidenceReview snapshot={snapshot} save={onExecuteAction} onReview={onOrchestrate}/>}
                 {/* Flat idea list */}
                 <div className="divide-y divide-line-soft pt-2">

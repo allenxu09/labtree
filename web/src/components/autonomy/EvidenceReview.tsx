@@ -123,3 +123,68 @@ export function CompareIdeas({snapshot,save}:{snapshot:MissionSnapshot;save:Save
     </form>
   </details>;
 }
+
+export function MechanismReview({snapshot,save}:{snapshot:MissionSnapshot;save:Save}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const pool = snapshot.exploration;
+  const candidates = pool?.candidates || [];
+  const history = snapshot.events.filter(e=>e.kind==='regroup').reverse();
+  const changes = history.filter(e=>!e.body.undo);
+  const undone = new Set(history.map(e=>e.body.undo));
+  if (!pool || (!candidates.length && !changes.length)) return null;
+
+  async function update(cmd: Extract<AutonomyCommand,{op:'regroup'}>) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await save(cmd);
+      setNotice(cmd.undo ? '已撤销，后续调整不变。' : '已调整归类，原想法与验证记录均保留。');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <details className="min-w-0 py-3 text-copy-13">
+    <summary className="cursor-pointer font-medium">机制归类 · {candidates.length} 个相近候选 · {changes.length} 次调整</summary>
+    {notice && <p role="status" className="pt-2 text-green">{notice}</p>}
+    {error && <p role="alert" className="pt-2 text-red">{error}</p>}
+    {candidates.length>0 && <p className="pt-2 text-ink-2">本地匹配只供核对。预测相同也可能来自不同机制。</p>}
+    <div className="divide-y divide-line-soft [overflow-wrap:anywhere]">
+      {candidates.map(({left,right,reason})=>{
+        const groups = [left,right].map(name=>snapshot.ideas.filter(i=>pool.ideas[i.id]?.mechanism===name));
+        return <details className="py-2" key={JSON.stringify([left,right])}>
+          <summary className="cursor-pointer">{left} / {right}<span className="mt-1 block text-ink-2">{reason}</span></summary>
+          {[left,right].map((name,i)=><div key={name} className="mt-2">
+            <p className="font-medium">{i===0?'A':'B'} · {name} ({groups[i].length})</p>
+            {groups[i].map(idea=><p key={idea.id} className="mt-1 text-ink-2">{idea.body.text}</p>)}
+          </div>)}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {[left,right].map((mechanism,i)=>{
+              const ideas = groups[1-i].map(idea=>idea.id);
+              return <Button type="button" key={mechanism} size="sm" variant="outline"
+                disabled={busy || !ideas.length || ideas.length>128}
+                onClick={()=>update({op:'regroup',ideas,mechanism,reason})}>统一归入 {i===0?'A':'B'}</Button>;
+            })}
+          </div>
+        </details>;
+      })}
+    </div>
+    {changes.length>0 && <div className="mt-2 border-t border-line">
+      {changes.map(e=><div key={e.id} className="flex items-start gap-2 pt-2">
+        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+          <p>{e.body.ideas.length} 条归入 {e.body.mechanism}</p>
+          <p className="text-ink-2">{e.body.reason} · {formatUnixTime(e.created)}</p>
+        </div>
+        {undone.has(e.id) ? <span className="text-ink-2">已撤销</span> :
+          <Button type="button" size="sm" variant="outline" disabled={busy}
+            onClick={()=>update({op:'regroup',undo:e.id,reason:'撤销本次归类'})}>撤销</Button>}
+      </div>)}
+    </div>}
+  </details>;
+}
