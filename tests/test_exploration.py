@@ -46,6 +46,31 @@ class ExplorationTest(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()
 
+    def test_mixed_card_previews_match_workers_and_scope_inherited_inputs(self):
+        self.send("memory", kind="constraint", text="private method")
+        self.send("idea", text="prior solution")
+        evidence = self.send("message", text="selected measurement")
+        spec = {
+            "count": 3, "inputs": [evidence],
+            "routes": [
+                {"provider": "agy", "exposure": "blind", "inputs": [], "prompt": "start over"},
+                {"provider": "claude", "exposure": "scoped", "prompt": "explain measurement"},
+                {"provider": "agy", "exposure": "context", "prompt": "look for gaps"},
+            ],
+        }
+        preview = self.client.post("/api/autonomy/sample/preview?mission_id=" + self.mid, json=spec)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        cards = preview.json()
+        self.assertEqual([c["context"] for c in cards], ["fresh", "review", "full"])
+        self.assertNotIn("selected measurement", cards[0]["prompt"])
+        self.assertIn("selected measurement", cards[1]["prompt"])
+        for marker in ("private method", "prior solution"):
+            self.assertNotIn(marker, cards[0]["prompt"])
+            self.assertNotIn(marker, cards[1]["prompt"])
+            self.assertIn(marker, cards[2]["prompt"])
+        self.send("sample", **spec, confirmations=[c["signature"] for c in cards])
+        self.assertEqual(len(self.state()["tasks"]), 3)
+
     def test_blind_prompt_does_not_expose_goal_versions_or_memory_and_coverage_keeps_sources(
         self,
     ):

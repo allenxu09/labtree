@@ -11,7 +11,6 @@ from functools import wraps
 from pathlib import Path
 
 import click
-from pydantic import TypeAdapter
 
 from labtree.store import LabTreeStore, find_repo_root
 
@@ -38,8 +37,7 @@ from .schema import (
     Control,
     Dispatch,
     Message,
-    Role,
-    Route,
+    ProjectRouting,
     Start,
     parse_command,
 )
@@ -378,7 +376,8 @@ def schema(store):
         "actions": parse_command.json_schema(),
         "policy": Access.model_json_schema(),
         "conversation": dialogues.Edit.model_json_schema(),
-        "routing": TypeAdapter(dict[Role, Route]).json_schema(),
+        "routing": ProjectRouting.model_json_schema(),
+        "draw": drawing.DrawSpec.model_json_schema(),
     }
 
 
@@ -587,16 +586,29 @@ def delegate(
 
 
 @click.command()
-@click.argument("instruction")
-@click.option("--count", "-n", type=click.IntRange(1, 64), default=3, show_default=True)
+@click.argument("instruction", required=False)
+@click.option("--spec", help="Card recipe as JSON, a JSON file path, or - for stdin.")
+@click.option("--count", "-n", type=click.IntRange(1, 64), help="Number of draws (default 3, or the length of cards).")
 @click.option("--lens", "lenses", multiple=True, help="Independent perspective, repeatable.")
 @click.option("--view", help="Use this turn's observation ID, or 'visible' from a linked native session. Omit for a blind draw.")
 @click.option("--goal", help="Only needed when several goals are linked.")
-@click.option("--key", help="Unique request ID for a native terminal. A managed turn is its own key.")
+@click.option("--key", help="Unique batch ID. Defaults to the current managed turn. Reuse on retry.")
 @click.option("--wait", type=click.IntRange(0, 3600), default=180, show_default=True)
 @command
-def draw(store, instruction, count, lenses, view, goal, key, wait):
+def draw(store, instruction, spec, count, lenses, view, goal, key, wait):
     """Draw independent proposals and return their public results in dispatch order."""
+    recipe = None
+    if spec is not None:
+        if spec == "-":
+            spec = sys.stdin.read()
+        elif not spec.lstrip().startswith(("{", "[")):
+            spec = Path(spec).read_text(encoding="utf-8")
+        recipe = drawing.DrawSpec.model_validate_json(spec)
+        if lenses or (count and count != len(recipe.cards)):
+            raise ValueError("使用 --spec 时请在 cards 中设置数量和视角。")
+        count = len(recipe.cards)
+    elif not instruction:
+        raise click.UsageError("请提供抽卡题目或 --spec。")
     channel = os.getenv("LABTREE_GOAL") or goal
     if not channel or not access_for(store).native_agent:
         raise ValueError("请在已绑定的本机 Agent 对话中抽卡。")
@@ -609,7 +621,8 @@ def draw(store, instruction, count, lenses, view, goal, key, wait):
             question = service.lead_request(db, task)
             if not question or question["intent"] != "discuss":
                 raise ValueError("只有当前对话负责人可以发起抽卡。")
-            key = source
+            if key is None:
+                key = source
             # A waiting Lead must never hold the only slot needed by its own workers.
             if channel == goal and load_mission(db, goal)[1].limits.parallel == 1:
                 wait = 0
@@ -618,8 +631,8 @@ def draw(store, instruction, count, lenses, view, goal, key, wait):
         if not key:
             raise ValueError("请为本次抽卡提供一个唯一的 --key。")
         ident, created = drawing.submit(
-            store, db, channel, source, goal, question, instruction=instruction, count=count,
-            lenses=lenses, view=view, key=key,
+            store, db, channel, source, goal, question, instruction=instruction, count=count or 3,
+            lenses=lenses, view=view, key=key, recipe=recipe,
         )
     if created:
         scheduler.ensure_worker(store)

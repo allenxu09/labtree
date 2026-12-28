@@ -2,7 +2,7 @@ import { SelectField } from '../ui/controls';
 import type { VersionSource } from './VersionForm';
 import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
 import { RunTimeline } from './RunTimeline';
-import { DrawHistory, SentPrompt } from './DrawHistory';
+import { DrawHistory } from './DrawHistory';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Controls,
@@ -19,13 +19,10 @@ import dagre from 'dagre';
 import {
   ChevronDown,
   ChevronRight,
-  Eye,
-  EyeOff,
   GitBranch,
   GitCompare,
   Lightbulb,
   Plus,
-  Send,
   X,
 } from 'lucide-react';
 import type { AutonomyClient } from '../../autonomy/client';
@@ -41,22 +38,17 @@ import type {
   AutonomyCommand,
   AutonomyNode,
   AutonomyNodeStatus,
-  ContextMode,
   FeedbackBody,
-  IdeaBody,
   JournalEvent,
   MissionSnapshot,
-  SamplingPreferences,
 } from '../../autonomy/types';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
-import { StatusPill, Switch } from '../ui/primitives';
+import { StatusPill } from '../ui/primitives';
 import type { OrchestratePreset } from './OrchestratePanel';
 import type { ProbeSelection } from '../../autonomy/probe';
-import { approaches, contexts, materialLabel } from '../../autonomy/sampling';
 import { MarkdownView } from './MarkdownView';
-import { CompareIdeas, EvidenceReview, MechanismReview, outcomeName } from './EvidenceReview';
-import { providerName } from './ActionForm';
+import { CompareIdeas, EvidenceReview } from './EvidenceReview';
 import { ArtifactViewer } from './ArtifactViewer';
 
 interface CausalTreeViewProps {
@@ -74,6 +66,7 @@ interface CausalTreeViewProps {
   onSelectNode: (id: string) => void;
   onConversation: (task?: string) => void;
   onDraw?: () => void;
+  onQuote?: (id:string) => void;
   onExplore:(scope:{nodes:string[]; ideas:string[]})=>void;
   onOrchestrate:(preset:OrchestratePreset)=>void;
   highlightedFeedbackId: string | null;
@@ -255,7 +248,7 @@ export function CausalTreeView({
   isDemo,
   lastVisitedSec,
   selectedNodeId: requestedNode,
-  onSelectNode, onExplore, onOrchestrate, onConversation, onDraw,
+  onSelectNode, onExplore, onOrchestrate, onConversation, onDraw, onQuote,
   highlightedFeedbackId,
   onHighlightFeedback,
   onJumpToCompare,
@@ -281,23 +274,7 @@ export function CausalTreeView({
   const [verdictReason, setVerdictReason] = useState('');
   const [verdictBusy, setVerdictBusy] = useState(false);
 
-  const [selection, setMechFilter] = useState<string>('全部');
-  const [sparseOnly, setSparseOnly] = useState(false);
-  const [newIdeaText, setNewIdeaText] = useState('');
-  const [newIdeaMech, setNewIdeaMech] = useState('');
-  const [newIdeaProbe, setNewIdeaProbe] = useState('');
-  const [newPrediction, setNewPrediction] = useState('');
   const [probe, proposeProbe] = useState<ProbeSelection>();
-  const [samplingPrefs, setSamplingPrefs] = useState<SamplingPreferences>({
-    auto: true,
-    independence: 60,
-    breadth: 65,
-    novelty: 55,
-    depth: 50,
-    hidePriorVerdicts: false,
-  });
-  const [samplingMsg, setSamplingMsg] = useState<string | null>(null);
-
   const summaries = useMemo(
     () => buildNodeSummaries(nodes, snapshot, lastVisitedSec),
     [nodes, snapshot, lastVisitedSec],
@@ -373,45 +350,6 @@ export function CausalTreeView({
     showIdeas(false);
   };
 
-  const handleAddIdea = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!newIdeaText.trim()) return;
-    const form = e.currentTarget, data = new FormData(form);
-    const value = (name:string) => String(data.get(name) || '').trim();
-    setActionErr(null);
-    try {
-      await onExecuteAction({
-        op: 'idea',
-        text: newIdeaText.trim(),
-        mechanism: newIdeaMech.trim(),
-        probe: newIdeaProbe.trim(),
-        prediction: newPrediction.trim(),
-        assumptions: value('assumptions'),
-        falsifier: value('falsifier'),
-        difference: value('difference'),
-      });
-      form.reset();
-      setNewIdeaText('');
-      setNewIdeaProbe('');
-      setNewPrediction('');
-    } catch (err) {
-      setActionErr(err instanceof Error ? err.message : '记录想法失败');
-    }
-  };
-
-  const handleApplySamplingGuidance = async () => {
-    setSamplingMsg(null);
-    const strategyStr = samplingPrefs.auto
-      ? 'auto'
-      : `软偏好（非硬配额）：独立=${samplingPrefs.independence}% 广度=${samplingPrefs.breadth}% 创新=${samplingPrefs.novelty}% 深度=${samplingPrefs.depth}%${samplingPrefs.hidePriorVerdicts ? ' · 隐藏已有判词' : ''}`;
-    try {
-      await onExecuteAction({ op: 'change', reason: '更新采样探索软偏好', strategy: strategyStr });
-      setSamplingMsg('已将采样软偏好传递给 Lead');
-    } catch (err) {
-      setSamplingMsg(err instanceof Error ? err.message : '更新策略失败');
-    }
-  };
-
   const handleRecordVerdict = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSummary || !verdictReason.trim()) return;
@@ -444,25 +382,7 @@ export function CausalTreeView({
   const canFork = !client?.preview && !!snapshot && snapshot.mission.state!=='draft' && !snapshot.mission.spec.ideas_only;
   const writable = !client?.preview && !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
   const canCollect=!!snapshot&&!client?.preview&&snapshot.mission.state!=='draft';
-  const pool=snapshot?.exploration;
-  const mechanisms = pool?.mechanisms||snapshot?.mechanisms || {};
-  const eventsById = new Map(snapshot?.events.map(e=>[e.id,e]));
-  const providers = new Map(snapshot?.events.filter(e=>e.kind==='provider').map(e=>[e.body.task,e.body]));
-  const authors = new Map(snapshot?.tasks.map(t=>{
-    const actual = providers.get(t.id);
-    const origin = [t.provider && providerName[t.provider], actual?.model || t.request.model, actual?.effort || t.request.effort];
-    return [t.id,{model:origin.filter(Boolean).join(' · '),context:contexts[t.request.context as ContextMode]}];
-  }));
   const totalIdeas = snapshot?.ideas.length || 0;
-  const mechCount = Object.keys(mechanisms).filter(k=>k!=='未分类').length;
-  const mechFilter = Object.hasOwn(mechanisms, selection) ? selection : '全部';
-  const sparse = new Set(pool?.minority);
-  const filterSparse = sparseOnly && sparse.size > 0;
-  const filteredIdeas = (snapshot?.ideas || []).filter(
-    i => filterSparse ? sparse.has(i.id) : mechFilter === '全部' ||
-      ((pool?.ideas[i.id]?.mechanism ?? i.body.mechanism) || '未分类') === mechFilter,
-  );
-
   if (!visibleNodes.length && !canCollect && !canFork && !canSwitchScope) return (
     <div className="flex h-full flex-col items-center justify-center gap-4">
       <h1 className="text-heading-16">还没有方案版本</h1>
@@ -637,8 +557,8 @@ export function CausalTreeView({
               </div>
             )}
 
-            {!canCollect || rightTab === 'inspector' ? (
-              !selectedSummary ? (
+            {!canCollect || rightTab === 'inspector' ? <>
+              {!selectedSummary ? (
                 <div className="py-12 text-center text-ink-3">选择一个版本查看详情</div>
               ) : (
                 <div key={selectedSummary.node.id} className="flex flex-col divide-y divide-line">
@@ -753,207 +673,14 @@ export function CausalTreeView({
                     </Button>
                   </form></details>}
                 </div>
-              )
-            ) : (
-              <div className="flex flex-col divide-y divide-line">
-                {/* Mechanism summary */}
-                <div className="flex flex-col gap-2 pb-4">
-                  <div className="font-medium text-ink">
-                    {totalIdeas} 个想法 · {mechCount} 种机制
-                    <Button variant="outline" size="sm" className="ml-3" onClick={onDraw ?? (()=>onOrchestrate({kind:'sample'}))}>抽卡</Button>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {setSparseOnly(false);setMechFilter('全部')}}
-                      aria-pressed={!filterSparse && mechFilter === '全部'}
-                      className={cn(
-                        'rounded-[4px] border px-2 py-0.5 cursor-pointer',
-                        !filterSparse && mechFilter === '全部' ? 'border-ink bg-ink text-surface' : 'border-line text-ink-2',
-                      )}
-                    >
-                      全部 ({totalIdeas})
-                    </button>
-                    {sparse.size>0 && <button type="button" aria-pressed={filterSparse}
-                      onClick={()=>setSparseOnly(!filterSparse)}
-                      className="cursor-pointer rounded border border-line px-2 py-0.5 text-ink-2 aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-surface">
-                      单条待验证 ({sparse.size})
-                    </button>}
-                    {Object.entries(mechanisms).map(([mech, count]) => (
-                      <button
-                        key={mech}
-                        type="button"
-                        onClick={() => {setSparseOnly(false);setMechFilter(mech)}}
-                        aria-pressed={!filterSparse && mechFilter===mech}
-                        className={cn(
-                          'rounded-[4px] border px-2 py-0.5 cursor-pointer [overflow-wrap:anywhere]',
-                          !filterSparse && mechFilter === mech ? 'border-ink bg-ink text-surface' : 'border-line text-ink-2',
-                        )}
-                      >
-                        {mech} ({count})
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {pool&&<DrawHistory key={snapshot.mission.id} snapshot={snapshot} client={isDemo ? null : client} onSample={onOrchestrate}/>}
-                {pool&&<MechanismReview snapshot={snapshot} save={onExecuteAction} onPrepare={onOrchestrate}/>}
-                {pool&&<EvidenceReview snapshot={snapshot} save={onExecuteAction} onReview={onOrchestrate} onProbe={proposeProbe}/>}
-                {pool&&<CompareIdeas snapshot={snapshot} save={onExecuteAction} request={probe} onPrepare={onOrchestrate}/>}
-                {/* Flat idea list */}
-                <div className="divide-y divide-line-soft pt-2">
-                  {filteredIdeas.map((idea) => (
-                    <div key={idea.id} className="flex flex-col gap-1 py-2.5">
-                      <div className="flex items-center justify-between text-ink-3">
-                        <span className="min-w-0 truncate">{[pool?.ideas[idea.id]?.mechanism||idea.body.mechanism||'未分类',authors.get(idea.source)?.model].filter(Boolean).join(' · ')}</span>
-                        {!samplingPrefs.hidePriorVerdicts && <span className={cn('text-copy-13',
-                          pool?.ideas[idea.id]?.status==='recheck'&&'text-orange',pool?.ideas[idea.id]?.status==='verified'&&'text-green')}>
-                          {pool?.ideas[idea.id]?outcomeName[pool.ideas[idea.id].status]:idea.body.status}
-                        </span>}
-                      </div>
-                      <p className="text-[13px] font-medium text-ink">{idea.body.text}</p>
-                      {idea.body.prediction&&<p className="text-copy-13 text-ink-2">预测 · {idea.body.prediction}</p>}
-                      {idea.body.probe && <p className="text-copy-13 text-ink-2">验证 · {idea.body.probe}</p>}
-                      {!samplingPrefs.hidePriorVerdicts&&pool?.ideas[idea.id]?.text&&<p className="text-copy-13 text-ink-2">{pool.ideas[idea.id].text}</p>}
-                      <div className="flex flex-wrap gap-3 pt-2 text-[13px]">
-                        <button type="button" onClick={()=>onExplore({nodes:[],ideas:[idea.id]})}>以此新建目标</button>
-                        <button type="button" onClick={()=>pool ? proposeProbe({ideas:[idea.id]}) : onOrchestrate({kind:'run',idea:idea.id})}>低成本验证</button>
-                        <button
-                          type="button"
-                          disabled={!canFork} onClick={() => onCreateVersion({idea,parent:selectedNodeId??undefined})}
-                          className="font-medium text-accent-ink hover:underline cursor-pointer"
-                        >
-                          分叉
-                        </button>
-                      </div>
-                      {pool && <details className="pt-1 text-copy-13 text-ink-2 [overflow-wrap:anywhere]">
-                        <summary className="cursor-pointer">想法详情与抽卡</summary>
-                        <div className="mt-1 grid gap-1">
-                          {idea.body.assumptions && <p>前提 · {idea.body.assumptions}</p>}
-                          {idea.body.falsifier && <p>反证条件 · {idea.body.falsifier}</p>}
-                          {idea.body.difference && <p>与已知路线的差异 · {idea.body.difference}</p>}
-                          {authors.has(idea.source) && <>
-                            <p>来源 · {authors.get(idea.source)?.model || '工具默认模型'} · {authors.get(idea.source)?.context}</p>
-                            {client && !client.preview && !isDemo && <SentPrompt client={client} task={idea.source}/>}
-                          </>}
-                          {idea.body.sources?.map(ref=>{
-                            const entry=eventsById.get(ref);
-                            return <p key={ref}>引用 · {entry && materialLabel(entry) || ref}</p>;
-                          })}
-                        </div>
-                        <div className="flex flex-wrap gap-2 pt-2">
-                          {(['inherit','challenge','mutate','fuse','gap'] as const).map(approach=>
-                            <Button type="button" key={approach} size="sm" variant="outline"
-                              onClick={()=>onOrchestrate({kind:'sample',approach,ideas:[idea.id]})}>
-                              {approaches[approach].name}
-                            </Button>)}
-                        </div>
-                      </details>}
-                    </div>
-                  ))}
-                </div>
-                <details className="py-3 text-copy-13"><summary className="cursor-pointer font-medium">采样偏好</summary>
-                <div className="flex flex-col gap-2.5 pt-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-ink">让负责人按需选择</span>
-                    <label className="inline-flex items-center gap-1.5 text-ink-2">
-                      <span>Auto</span>
-                      <Switch
-                        checked={samplingPrefs.auto}
-                        onChange={(v) => setSamplingPrefs((p) => ({ ...p, auto: v }))}
-                        label="默认自动"
-                      />
-                    </label>
-                  </div>
-                  {!samplingPrefs.auto && (
-                    <div className="flex flex-col gap-2">
-                      {(
-                        [
-                          ['independence', '独立程度'],
-                          ['breadth', '广度'],
-                          ['novelty', '创新倾向'],
-                          ['depth', '深度'],
-                        ] as const
-                      ).map(([key, label]) => (
-                        <label key={key} className="flex flex-col gap-0.5 text-ink-2">
-                          <div className="flex justify-between">
-                            <span>{label}</span>
-                            <span className="font-mono text-ink">{samplingPrefs[key]}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            value={samplingPrefs[key]}
-                            onChange={(e) =>
-                              setSamplingPrefs((p) => ({ ...p, [key]: Number(e.target.value) }))
-                            }
-                            className="w-full accent-[#171717]"
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => setSamplingPrefs((p) => ({ ...p, hidePriorVerdicts: !p.hidePriorVerdicts }))}
-                      className="inline-flex items-center gap-1 text-ink-2 hover:text-ink cursor-pointer"
-                    >
-                      {samplingPrefs.hidePriorVerdicts ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                      <span>{samplingPrefs.hidePriorVerdicts ? '已隐藏判词' : '隐藏已有判词'}</span>
-                    </button>
-                    <Button size="sm" variant="outline" onClick={handleApplySamplingGuidance}>
-                      同步给 Lead
-                    </Button>
-                  </div>
-                  {samplingMsg && <span className="text-green">{samplingMsg}</span>}
-                </div>
-
-                </details>
-                <details className="py-3 text-copy-13"><summary className="cursor-pointer font-medium">记录新想法</summary>
-                <form onSubmit={handleAddIdea} className="flex flex-col gap-2 pt-3">
-                  <input
-                    type="text"
-                    value={newIdeaText}
-                    onChange={(e) => setNewIdeaText(e.target.value)}
-                    placeholder="描述新机制或低成本证伪思路…"
-                    className="h-9 rounded-md border border-line px-2"
-                  />
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input
-                      type="text"
-                      value={newIdeaMech}
-                      onChange={(e) => setNewIdeaMech(e.target.value)}
-                      placeholder="机制分类"
-                      className="h-9 rounded-md border border-line px-2"
-                    />
-                    <input
-                      type="text"
-                      value={newIdeaProbe}
-                      onChange={(e) => setNewIdeaProbe(e.target.value)}
-                      placeholder="低成本验证（可选）"
-                      className="h-9 rounded-md border border-line px-2"
-                    />
-                  </div>
-                  <input type="text" value={newPrediction} onChange={e=>setNewPrediction(e.target.value)}
-                    aria-label="想法预测" placeholder="可检验的预测（可选）" className="h-9 rounded-md border border-line px-2"/>
-                  <details className="min-w-0">
-                    <summary className="cursor-pointer text-ink-2">补充前提、反证和路线差异</summary>
-                    <div className="mt-2 grid gap-2">
-                      {[['assumptions','依赖的假设'],['falsifier','什么结果会推翻它'],['difference','与已知路线的差异']].map(([name,label])=>
-                        <textarea key={name} name={name} aria-label={label} placeholder={label} rows={2} maxLength={32000}
-                          className="min-w-0 rounded-md border border-line px-2 py-1.5"/>)}
-                    </div>
-                  </details>
-                  <Button size="sm" type="submit" disabled={!newIdeaText.trim()}>
-                    <Send className="size-3" />
-                    写入想法池
-                  </Button>
-                </form>
-
-                </details>
-              </div>
+              )}
+              {canCollect && snapshot.exploration && <div className="divide-y divide-line border-t border-line">
+                <EvidenceReview snapshot={snapshot} save={onExecuteAction} onProbe={proposeProbe}/>
+                <CompareIdeas snapshot={snapshot} save={onExecuteAction} request={probe} onPrepare={onOrchestrate}/>
+              </div>}
+            </> : (
+              <DrawHistory key={snapshot.mission.id} snapshot={snapshot} client={isDemo ? null : client}
+                onQuote={onQuote} onDraw={onDraw}/>
             )}
           </div>
         </aside>

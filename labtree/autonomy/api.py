@@ -43,7 +43,7 @@ from . import (
     service,
     terminal_chat,
 )
-from .schema import Batch, BudgetPreview, Command, Provider, Role, Route, Sample, Start
+from .schema import Batch, BudgetPreview, Command, ProjectRouting, Provider, Sample, Start
 from .storage import access_for, database, encode, find, mission, operator, rows
 
 
@@ -247,14 +247,15 @@ def router(current, *, local_project: str | None = None, file_changes=None):
             raise HTTPException(409, str(exc)) from exc
 
     @api.put("/routing")
-    def set_routes(rules: dict[Role, Route], store=auth):
+    def set_routes(rules: ProjectRouting, store=auth):
         from .storage import record
 
         try:
-            routing.check_rules(rules, access_for(store).providers)
+            roles = {k: v for k, v in rules if k in routing.NAMES and v}
+            routing.check_rules(roles, access_for(store).providers, rules.explore_pool)
             with database(store) as db:
                 channel = service.project_chat(store, db)
-                return {"id": record(db, channel, "routing", {k: v.model_dump() for k, v in rules.items()})}
+                return {"id": record(db, channel, "routing", rules.model_dump(exclude_none=True))}
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

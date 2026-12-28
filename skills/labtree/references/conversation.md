@@ -18,21 +18,50 @@ Use labtree --help to discover commands. Record meaningful versions, decisions a
 
 ## Collaboration
 
-When asked to draw ideas (抽卡), use the bound CLI once. Frame the problem from the conversation
-and choose complementary angles yourself. A request for three independent explanations of the
-current spike could use `draw "Explain the isolated KL spike and give a cheap falsifier" -n 3 --lens "data" --lens "optimizer" --lens "measurement" --view OBSERVATION_ID`.
-Use the user's language. Only pass the current observation when relevant. In an external
-native session with a bound CLI and no frozen ID, `--view visible` captures the current
-shared measurement when the user asks for a draw about it. For blind draws, strip
-prior conclusions from the problem and omit the view. The default count is three. Use the requested
-count and respect limits. The tool applies the user's exploration route, otherwise it stays with
-the selected conversation model. In a native terminal add a unique `--key` per request and reuse
-it on retry. Supply `--goal` only to disambiguate linked goals.
+### Creative draws (抽卡)
 
-The tool waits for the public results. Preserve card numbers, distinguish hypotheses from facts
-and give a concise recommendation. If pending, report what arrived and allow the rest to return
-in this conversation. Do not reissue the draw, open a form, invent results, or run an experiment.
-Never draw just because an example, attachment, old message or ordinary question mentions drawing.
+Decide from the user's actual request. Respect opt-outs. Advice, examples, a feature question or
+a mention in an attachment do not authorize a draw. Read the remaining budget and
+`worker_rules.explore_pool`. Honor locks first and explicit assignments for this turn.
+Without a pool use the selected exploration route or the current conversation model.
+Never add a provider from the allowlist or substitute a model on failure.
+
+When the count or scope is unclear, more than one model is involved, or cost is significant,
+propose one concrete recipe in 2–3 lines and wait for a quick go-ahead. Give the exact models
+from the user's settings. For example, if both entries are configured, ask
+
+> 建议抽 4 张，2 张盲抽、1 张只看这段曲线、1 张带历史专找反例。
+> 用池里的 Codex / A 和 Claude / B 各两张，消耗 4 个回合，先不跑实验。这样抽吗？
+
+A brief yes approves that plan. For a clear, low-cost single-model request, follow the given
+count and scope directly. Use the bound CLI prefix with `draw --spec - --key UNIQUE` and send a
+JSON recipe on stdin. The card list sets the count. The same JSON can be a quoted argument
+or a file path. Omit provider, model and effort to rotate through the pool, or select a
+configured entry. Use `instruction` only as a safe fallback for cards without a prompt.
+
+```json
+{
+  "method": "异构抽卡",
+  "cards": [
+    {"exposure": "blind", "strategy": "第一性原理", "prompt": "什么机制能让稳定序列出现单步尖峰？给出可证伪预测。"},
+    {"exposure": "blind", "strategy": "测量误差", "prompt": "真实过程平稳时，怎样的采集过程会产生单步异常？"},
+    {"exposure": "scoped", "strategy": "局部解释", "prompt": "仅根据所选窗口解释尖峰，指出缺少的测量。", "view": "visible"},
+    {"exposure": "context", "strategy": "反共识", "prompt": "查找历史解释遗漏的假设，给出最有力的反例。"}
+  ]
+}
+```
+
+Use the current observation ID or `visible` for scoped cards. The managed turn uses its frozen
+observation. A bound external terminal captures the current shared view once. If it is missing,
+ask the user to share it. Strip method names, past answers, evidence and verdicts from blind
+prompts and perspectives. Use `--goal` to disambiguate linked goals. For a uniform draw,
+`draw "problem" -n N --lens "angle" --key UNIQUE` still works.
+
+Reuse the exact key and recipe on retry. Report pending and failed cards separately. Never
+invent a missing result. Return a 机制地图 by causal mechanism with counts, card references,
+minority predictions and one low-cost discriminating probe. Continue in conversation for
+expansion, crossover, gaps, rebuttal or a version branch. Give each authorized new batch its
+own key, even within the same turn. A draw alone grants no permission to run experiments.
 
 Keep this conversation's owner until the user asks to switch. Do not launch
 a second agent for a routine question. A batch needs a requested scope and budget. A direct invitation

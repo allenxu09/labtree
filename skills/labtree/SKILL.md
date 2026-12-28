@@ -39,10 +39,12 @@ old observation. A recently active chat, the latest version or an idle GPU grant
 
 - For project progress use `labtree progress`. For a specific version use `labtree brief NODE`.
   Check open tasks and prior results before starting work. Read only the missing evidence.
-- When asked to draw ideas, choose the angles and call `labtree draw "problem" -n 3 --key UNIQUE`
-  with the requested count and scope. A blind draw gets the neutral problem and its own angle.
-  For a separate review or rebuttal use `delegate` and check `inbox`. Follow the user's model
-  assignments, locks and budget. Report only actual results. See [conversation](references/conversation.md).
+- For 抽卡, read the user's exploration pool and locks. If count or scope is unclear, more than
+  one model is involved, or cost is significant, propose the count, exposure split and models in
+  2–3 lines and wait for a quick go-ahead. Use `labtree draw --spec - --key UNIQUE` for distinct
+  blind, evidence-only and history-aware prompts. Return a 机制地图 with minority routes and a
+  cheap test that distinguishes them. See [conversation](references/conversation.md) and
+  [exploration](references/exploration.md) for recipes, follow-ups and version branches.
 - When asked to record a decision, use `labtree debate NODE --topic "question" --takeaway "finding and limits" --evidence "source" --next "check"`.
   Use the [action guide](references/actions.md) for public notes, ideas, evidence and native
   results. Verify the saved entry. Keep private messages, reasoning and credentials out of it.

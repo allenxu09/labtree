@@ -1,7 +1,7 @@
 import type { Observation } from '../lib/observation';
 import type { AutonomyCommand, ContextMode, DrawRoute, JournalEvent, MissionSnapshot, Provider } from './types';
 
-export const contexts: Record<ContextMode, string> = {
+export const contexts: Record<Exclude<ContextMode,'full'>, string> = {
   fresh: '独立思考', informed: '参考项目历史', focused: '聚焦当前路线', review: '只读评审',
 };
 

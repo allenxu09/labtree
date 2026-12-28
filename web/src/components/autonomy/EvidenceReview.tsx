@@ -20,8 +20,8 @@ function Evidence({snapshot,selected,choose}:{snapshot:MissionSnapshot;selected:
     options={[{value:'',label:options.length?'选择评分或成果':'暂无评分或成果'},...options]}/>;
 }
 
-export function EvidenceReview({snapshot,save,onReview,onProbe}:{
-  snapshot:MissionSnapshot; save:Save; onReview:(preset:OrchestratePreset)=>void; onProbe?:(selection:ProbeSelection)=>void;
+export function EvidenceReview({snapshot,save,onProbe}:{
+  snapshot:MissionSnapshot; save:Save; onProbe?:(selection:ProbeSelection)=>void;
 }){
   const entries=snapshot.events.filter(e=>e.kind==='argument');
   const [target,respond]=useState('');
@@ -60,8 +60,6 @@ export function EvidenceReview({snapshot,save,onReview,onProbe}:{
         })}
         <div className="flex flex-wrap gap-x-3 gap-y-1">
           <button className="text-ink-2 hover:underline" onClick={()=>reply(e.id)}>回应</button>
-          <button className="text-accent-ink hover:underline" onClick={()=>onReview({kind:'sample',approach:'challenge',evidence:e.id,ideas})}>定向反例</button>
-          <button className="text-accent-ink hover:underline" onClick={()=>onReview({kind:'sample',approach:'gap',evidence:e.id,ideas})}>补采样</button>
           {onProbe && snapshot.ideas.length>0 && <button className="text-accent-ink hover:underline"
             onClick={()=>onProbe({target:e.id,ideas})}>拟定验证</button>}
         </div>
@@ -95,7 +93,6 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
 }) {
   const panel = useRef<HTMLDetailsElement>(null);
   const [ids,select] = useState<string[]>([]);
-  const [mode,setMode] = useState<'verification'|'regroup'>('verification');
   const [target,respond] = useState('');
   const [proof,cite] = useState('');
   const [edits,edit] = useState<Record<string,string>>({});
@@ -122,7 +119,6 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
     if (!request || !panel.current) return;
     select(request.ideas);
     respond(request.target || '');
-    setMode('verification');
     showPlan(true);
     cite('');judge({});report('');notify('');setNotes('');
     panel.current.open = true;
@@ -146,23 +142,21 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
   }
 
   return <details ref={panel} className="py-3 text-copy-13">
-    <summary className="cursor-pointer font-medium">对照预测、验证计划与手动归类</summary>
+    <summary className="cursor-pointer font-medium">对照预测与验证计划</summary>
     <form className="mt-2 grid min-w-0 gap-3" onSubmit={async e=>{
       e.preventDefault();
       if (busy || !ids.length) return;
       const form=e.currentTarget, data=new FormData(form);
       const reason=String(data.get('reason')||'');
-      const cmd: AutonomyCommand = mode==='regroup'
-        ? {op:mode,ideas:ids,mechanism:String(data.get('mechanism')),reason}
-        : {op:mode,text:reason,evidence:proof?[proof]:[],target:target||undefined,predictions,
-            outcomes:Object.fromEntries(ids.map(id=>[id,outcomes[id]||'insufficient']))};
+      const cmd: AutonomyCommand = {
+        op:'verification',text:reason,evidence:proof?[proof]:[],target:target||undefined,predictions,
+        outcomes:Object.fromEntries(ids.map(id=>[id,outcomes[id]||'insufficient'])),
+      };
       if (await submit(cmd,'已记录')) {
         select([]);form.reset();cite('');edit({});judge({});respond('');setNotes('');showPlan(false);
       }
     }}>
-      <SelectField label="处理想法" value={mode} onChange={v=>{setMode(v);report('');notify('')}} options={[
-        {value:'verification',label:'同一次观察，逐条判断预测'},{value:'regroup',label:'归入同一机制'}]}/>
-      {mode==='verification' && claims.length>0 && <SelectField label="对应分歧" value={target} onChange={respond} options={[
+      {claims.length>0 && <SelectField label="对应分歧" value={target} onChange={respond} options={[
         {value:'',label:'对应分歧（可选）'},...claims.map(e=>({value:e.id,label:e.body.text}))]}/>}
       <div className="max-h-48 overflow-y-auto">{snapshot.ideas.map(i=><label key={i.id} className="flex min-h-8 items-center gap-2">
         <input type="checkbox" checked={ids.includes(i.id)} onChange={()=>{
@@ -171,17 +165,7 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
         <span className="line-clamp-2" title={i.body.text}>{i.body.text}</span>
       </label>)}</div>
       {ids.length===0 && <p className="text-ink-2">选择一个或多个想法。同一份观察可以检验不同预测。</p>}
-      {ids.length>0 && (mode==='regroup' ? <>
-        {ids.length>=2 && <Button type="button" size="sm" variant="outline" className="justify-self-start"
-          onClick={()=>onPrepare({kind:'sample',approach:'group',ideas:ids})}>请模型建议归类</Button>}
-        <input name="mechanism" aria-label="新机制名称" className={control} placeholder="机制名称" required/>
-      </> : <>
-        <div className="flex flex-wrap gap-2">
-          {ids.length>1 && <Button size="sm" type="button" variant="outline"
-            onClick={()=>onPrepare({kind:'sample',approach:'fuse',ideas:ids})}>融合所选</Button>}
-          <Button size="sm" type="button" variant="outline"
-            onClick={()=>onPrepare({kind:'sample',approach:'gap',ideas:ids,evidence:target||undefined})}>定向补采样</Button>
-        </div>
+      {ids.length>0 && <>
         {selected.map(i=><div key={i.id} className="grid min-w-0 gap-1.5">
           <label className="grid gap-1.5 [overflow-wrap:anywhere]">{i.body.text}
             <input className={control} value={predictions[i.id]} onChange={e=>edit({...edits,[i.id]:e.target.value})}
@@ -208,104 +192,13 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
         </details>
         <Evidence snapshot={snapshot} selected={proof} choose={cite}/>
         {needsEvidence && !proof && <p role="status" className="text-orange">支持或证伪必须引用实际评分或成果。</p>}
-      </>)}
-      {ids.length>0 && <>
-        <textarea className={control} key={mode} name="reason" aria-label={mode==='regroup'?'归类依据':'观察结果'}
-          placeholder={mode==='regroup'?'归类依据':'观察结果或暂缓理由'} rows={2} required/>
-        <Button size="sm" variant="outline" disabled={busy || selected.length!==ids.length || (mode==='verification' && needsEvidence && !proof)}>
-          {mode==='regroup'?'保存归类':'记录观察结果'}
+        <textarea className={control} name="reason" aria-label="观察结果" placeholder="观察结果或暂缓理由" rows={2} required/>
+        <Button size="sm" variant="outline" disabled={busy || selected.length!==ids.length || (needsEvidence && !proof)}>
+          记录观察结果
         </Button>
       </>}
       {notice && <span role="status" className="text-green">{notice}</span>}
       {issue && <span role="alert" className="text-red">{issue}</span>}
     </form>
-  </details>;
-}
-
-export function MechanismReview({snapshot,save,onPrepare}:{
-  snapshot: MissionSnapshot; save: Save; onPrepare: (preset:OrchestratePreset)=>void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const pool = snapshot.exploration;
-  const candidates = pool?.candidates || [];
-  const history = snapshot.events.filter(e=>e.kind==='regroup').reverse();
-  const changes = history.filter(e=>!e.body.undo);
-  const undone = new Set(history.map(e=>e.body.undo));
-  const proposals = snapshot.events.filter(e=>e.kind==='argument' && e.body.suggested_mechanism);
-  const pending = proposals.filter(e=>!changes.some(c=>c.body.proposal===e.id));
-  if (!pool || (!candidates.length && !changes.length && !proposals.length)) return null;
-
-  async function update(cmd: Extract<AutonomyCommand,{op:'regroup'}>) {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      await save(cmd);
-      setNotice(cmd.undo ? '已撤销，后续调整不变。' : '已调整归类，原想法与验证记录均保留。');
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <details className="min-w-0 py-3 text-copy-13">
-    <summary className="cursor-pointer font-medium">
-      机制归类 · {candidates.length} 组候选 · {pending.length ? pending.length+' 条待确认' : changes.length+' 次调整'}
-    </summary>
-    {notice && <p role="status" className="pt-2 text-green">{notice}</p>}
-    {error && <p role="alert" className="pt-2 text-red">{error}</p>}
-    {pending.map(e=>{
-      const {suggested_mechanism: mechanism,evidence:ideas,text:reason} = e.body;
-      const author = snapshot.tasks.find(t=>t.id===e.source);
-      const matching = snapshot.ideas.filter(i=>ideas.includes(i.id));
-      const stale = !!e.review || matching.length!==ideas.length;
-      return <details key={e.id} className="mt-2 border-b border-line-soft pb-2 [overflow-wrap:anywhere]">
-        <summary className="cursor-pointer">模型建议 · {ideas.length} 条归入 {mechanism}</summary>
-        <p className="mt-1 text-ink-2">{author?.provider && providerName[author.provider]} {String(author?.request.model||'')} · {formatUnixTime(e.created)}</p>
-        <p className="my-1 whitespace-pre-wrap">{reason}</p>
-        {matching.map(i=><p className="my-1 text-ink-2" key={i.id}>{pool.ideas[i.id]?.mechanism || '未分类'} · {i.body.text}</p>)}
-        {stale ? <p className="text-orange">想法或引用已变化，请重新核对。</p> :
-          <Button type="button" size="sm" variant="outline" disabled={busy}
-            onClick={()=>update({op:'regroup',proposal:e.id,ideas,mechanism,reason})}>确认归类</Button>}
-      </details>;
-    })}
-    {candidates.length>0 && <p className="pt-2 text-ink-2">本地匹配只供核对。预测相同也可能来自不同机制。</p>}
-    <div className="divide-y divide-line-soft [overflow-wrap:anywhere]">
-      {candidates.map(({left,right,reason})=>{
-        const groups = [left,right].map(name=>snapshot.ideas.filter(i=>pool.ideas[i.id]?.mechanism===name));
-        return <details className="py-2" key={JSON.stringify([left,right])}>
-          <summary className="cursor-pointer">{left} / {right}<span className="mt-1 block text-ink-2">{reason}</span></summary>
-          {[left,right].map((name,i)=><div key={name} className="mt-2">
-            <p className="font-medium">{i===0?'A':'B'} · {name} ({groups[i].length})</p>
-            {groups[i].map(idea=><p key={idea.id} className="mt-1 text-ink-2">{idea.body.text}</p>)}
-          </div>)}
-          <div className="mt-2 flex flex-wrap gap-2">
-            {[left,right].map((mechanism,i)=>{
-              const ideas = groups[1-i].map(idea=>idea.id);
-              return <Button type="button" key={mechanism} size="sm" variant="outline"
-                disabled={busy || !ideas.length || ideas.length>128}
-                onClick={()=>update({op:'regroup',ideas,mechanism,reason})}>统一归入 {i===0?'A':'B'}</Button>;
-            })}
-            <Button type="button" size="sm" variant="ghost" disabled={busy}
-              onClick={()=>onPrepare({kind:'sample',approach:'group',ideas:groups.flat().map(i=>i.id)})}>请模型核对</Button>
-          </div>
-        </details>;
-      })}
-    </div>
-    {changes.length>0 && <div className="mt-2 border-t border-line">
-      {changes.map(e=><div key={e.id} className="flex items-start gap-2 pt-2">
-        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-          <p>{e.body.ideas.length} 条归入 {e.body.mechanism}</p>
-          <p className="text-ink-2">{e.body.reason} · {formatUnixTime(e.created)}</p>
-        </div>
-        {undone.has(e.id) ? <span className="text-ink-2">已撤销</span> :
-          <Button type="button" size="sm" variant="outline" disabled={busy}
-            onClick={()=>update({op:'regroup',undo:e.id,reason:'撤销本次归类'})}>撤销</Button>}
-      </div>)}
-    </div>}
   </details>;
 }

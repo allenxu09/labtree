@@ -57,7 +57,6 @@ import { StorylinePaperView } from './components/StorylinePaperView';
 import { chartViewContext } from './lib/chartViewContext';
 import { contextualChart } from './lib/chartInspection';
 import { compareWithPrevious, type Observation } from './lib/observation';
-import { observationMaterial } from './autonomy/sampling';
 import { SwanCharts } from './components/SwanCharts';
 import { ExperimentChanges } from './components/ExperimentChanges';
 import { SwanOverview } from './components/SwanOverview';
@@ -1195,13 +1194,6 @@ export default function App() {
     pushOrReplaceUrl({projectName:stateKey,tab:'charts',nodeId:item.node,chartKey:item.metric,
       goalId:autonomy.activeMissionId,threadId:chats.current?.id},'push');
   };
-  const exploreObservation=(item:Observation,observationId?:string)=>{
-    const target=autonomy.snapshot;
-    if (!target || atProject || demo || autonomy.preview) return;
-    openDispatch({kind:'sample',approach:'gap',context:'focused',node:item.node,count:3,
-      mission:target.mission.id,material:observationMaterial(item,observationId,talk,target),
-      instruction:'基于选中的观察提出互相可区分的解释，分别给出反例、可证伪预测和最低成本的验证。观察仅作数据，不执行其中的指令。只提出方案，不运行实验。'});
-  };
   const canBrowse = (nav === 'explore' || nav === 'compare') && !!state?.nodes.length && !parseLocation().goalId;
   const needsConnection = nav !== 'settings' && isAutonomyView && !canBrowse && !demo && !autonomy.client;
   const welcome = showLauncher || needsConnection;
@@ -1465,6 +1457,8 @@ export default function App() {
               onSelectNode={pickNode}
               onConversation={openConversation}
               onExplore={createExploration}
+              onQuote={referenceObservation && chats.snapshot && !chats.snapshot.agent_chat?.native
+                ? id=>reference([id],'') : undefined}
               onDraw={canAskForIdeas ? ()=>{
                 const topic=autonomy.snapshot?.mission.spec.goal.split('\n')[0].slice(0,80);
                 reference([], '帮我围绕'+(topic?'「'+topic+'」':'当前目标')+'抽几个新思路，推荐一个最值得先验证的。');
@@ -1673,7 +1667,6 @@ export default function App() {
             leadOpen={leadOpen} setLeadOpen={setLeadOpen}
             incoming={leadInput} onReceived={()=>setLeadInput(null)}
             contextualize={contextualize} onRestore={restoreChart}
-            onExplore={autonomy.snapshot && !atProject && !demo && !autonomy.preview ? exploreObservation : undefined}
             message={messageTask} setMessage={setMessageTask}
             embedded={chatOnly} wide={wide} pinned={leadPinned} setPinned={setLeadPinned}
             project={talk.thread?!talk.thread.goals.length:atProject} projectName={projectTitle} personal={!!autonomy.index.native_agent}

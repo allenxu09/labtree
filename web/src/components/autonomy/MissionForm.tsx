@@ -69,11 +69,11 @@ export function MissionForm({
   const extra = availableProviders.filter(p => p !== lead && p !== subagent.provider);
   const chooseLead = (p?: Provider) => {
     setProviders(p ? [p, ...providers.filter(v => v !== p && (v !== lead || v === subagent.provider))] : []);
-    if (!p || !subagent.provider) setSubagent({ rules:subagent.rules, instructions: subagent.instructions });
+    if (!p || !subagent.provider) setSubagent({ rules:subagent.rules, explore_pool:subagent.explore_pool, instructions: subagent.instructions });
   };
   const chooseChild = (p?: Provider) => {
     setProviders([...new Set([...providers.filter(v => v !== subagent.provider || v === lead), ...(p ? [p] : [])])]);
-    setSubagent({ rules:subagent.rules, instructions: subagent.instructions, provider: p ?? null });
+    setSubagent({ rules:subagent.rules, explore_pool:subagent.explore_pool, instructions: subagent.instructions, provider: p ?? null });
   };
   const [strategy, setStrategy] = useState(spec?.strategy === 'auto' ? '' : spec?.strategy ?? '');
   const [ideasOnly, setIdeasOnly] = useState(spec?.ideas_only ?? false);

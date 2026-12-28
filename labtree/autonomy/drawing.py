@@ -1,14 +1,26 @@
-"""The conversation owner's read-only idea tool. One batch per request."""
+"""The conversation owner's read-only idea tool. One receipt per batch key."""
 
 from __future__ import annotations
 
 import json
-import re
 import time
 
+from pydantic import Field
+
 from . import cooperation, dialogues, observations, routing, service
-from .schema import DrawRoute, Sample
+from .schema import ID, DrawCard, DrawRoute, Model, Provider, Sample
 from .storage import access_for, database, encode, find, mission, rows
+
+
+class CardSpec(DrawCard):
+    provider: Provider | None = None
+    view: ID | None = None
+
+
+class DrawSpec(Model):
+    instruction: str = Field(default="", max_length=32000)
+    method: str = Field(default="异构抽卡", max_length=120)
+    cards: list[CardSpec] = Field(min_length=1, max_length=64)
 
 
 def destination(db, channel, goal):
@@ -23,46 +35,10 @@ def destination(db, channel, goal):
     return goal or next(iter(goals), channel)
 
 
-def submit(
-    store, db, channel, source, goal, question, *, instruction, count, lenses, view, key
-):
-    """Use the saved exploration route, otherwise stay with the selected conversation model."""
-    receipt = "draw:" + key
-    request = encode([goal, instruction, count, lenses, view])
-    prior = db.execute(
-        "SELECT command,result FROM receipts WHERE mission=? AND request_id=?",
-        (channel, receipt),
-    ).fetchone()
-    if prior:
-        if prior["command"] != request:
-            raise ValueError("本轮已抽过卡。请读取原批次的回执，不要重复抽取。")
-        return prior["result"], False
-
-    # The Agent decides when to use the tool. A clear opt-out in the current turn wins.
-    text = question.get("text", "")
-    if re.search(
-        r"(?:不要|别|不许|禁止|不用|取消)\s*(?:再|真的?|实际|帮我|给我|去|发起|进行)*"
-        r"(?:抽|盲抽|采样|派发|委派|调用|启动子)|只(?:是想|想)?(?:解释|讨论|看看用法)|"
-        r"抽卡(?:功能)?(?:怎么用|是什么|是怎么|如何用)|\b(?:don't|do not|never)\s+(?:draw|sample|delegate)\b",
-        text,
-        re.IGNORECASE,
-    ):
-        raise ValueError("本条消息只作讨论，未发起抽卡。")
-    if view and re.search(
-        r"盲抽|不带(?:入)?(?:历史|上下文|.*(?:图|观察))|\bblind draw\b",
-        text,
-        re.IGNORECASE,
-    ):
-        raise ValueError("盲抽不应附带观察，请仅提供独立题目和视角。")
-
-    state, spec = mission(db, goal)
-    if state["state"] not in ("active", "discussion"):
-        raise ValueError("当前目标未开放抽卡，未派发任何任务。")
-    if service.pending_blockers(db, goal):
-        raise ValueError("该目标有待决定的事项，未派发任何任务。")
-    rules = service.dispatch_rules(db, goal, spec, channel, question.get("routes"))
+def choices(db, channel, spec, question, rules, count):
     route = rules.get("explore", {})
-    named = question.get("routes", {}).get("explore", {})
+    once = question.get("routes", {})
+    named = once.get("explore") or once.get("any", {})
     team = routing.draw_team(question.get("text", ""))
     if route.get("locked") and (
         any(p != route["provider"] for p in team)
@@ -72,61 +48,104 @@ def submit(
         )
     ):
         raise ValueError("本次点名与已锁定的探索分工冲突，未派发任何任务。")
+    if not team and rules.get("explore_pool"):
+        return rules["explore_pool"]
     _, current = mission(db, channel)
     providers = team or ([route["provider"]] if route else current.providers[:1])
-    if not providers or not set(providers) <= set(
-        service.providers_for(goal, spec, access_for(store), "agent")
-    ):
-        raise ValueError("目标未授权当前探索工具，请向用户确认本次用哪个工具。")
-    if max(len(providers), len(lenses)) > count:
-        raise ValueError("抽卡数量不足以覆盖指定的工具或视角。")
-    routes = []
-    for index in range(count):
-        provider = providers[index % len(providers)]
+    if len(providers) > count:
+        raise ValueError("抽卡数量不足以覆盖指定的工具。")
+    options = []
+    for provider in providers:
         settings = route if provider == route.get("provider") else {}
         model, effort = settings.get("model", ""), settings.get("effort", "")
         if current.providers[:1] == [provider] and not model:
             model = current.models.get(provider, "")
             effort = effort or current.efforts.get(provider, "")
             if not model and spec.models.get(provider):
-                raise ValueError(
-                    "目标和当前对话的默认模型不同，请确认本次使用的探索模型。"
-                )
-        routes.append(
-            DrawRoute(
-                provider=provider,
-                model=model,
-                effort=effort,
-                perspective=lenses[index % len(lenses)] if lenses else "",
-            )
-        )
+                raise ValueError("目标和当前对话的默认模型不同，请确认本次使用的探索模型。")
+        options.append({"provider": provider, "model": model, "effort": effort})
+    return options
 
-    inputs = []
-    if view == "visible" and source == "native":
-        current_view = observations.visible(store, db, channel, save=True)
-        if not current_view:
-            raise ValueError("当前对话没有正在共享的画面，未派发任何任务。")
-        view = current_view["id"]
-    if view:
-        if question and view != question.get("observation"):
-            raise ValueError("只能附带本次提问共享的观察。")
-        item = observations.resolve(db, channel, view)
-        if channel != goal:
+
+def submit(store, db, channel, source, goal, question, *, instruction, count, lenses, view, key, recipe=None):
+    receipt = "draw:" + key
+    request = encode([goal, instruction, count, lenses, view] + ([recipe.model_dump()] if recipe else []))
+    prior = db.execute(
+        "SELECT command,result FROM receipts WHERE mission=? AND request_id=?",
+        (channel, receipt),
+    ).fetchone()
+    if prior:
+        if prior["command"] != request:
+            raise ValueError("该 --key 已用于其他抽卡请求。请为新批次使用不同的 --key。")
+        return prior["result"], False
+
+    state, spec = mission(db, goal)
+    if state["state"] not in ("active", "discussion"):
+        raise ValueError("当前目标未开放抽卡，未派发任何任务。")
+    if service.pending_blockers(db, goal):
+        raise ValueError("该目标有待决定的事项，未派发任何任务。")
+    rules = service.dispatch_rules(db, goal, spec, channel, question.get("routes"))
+    if recipe:
+        cards = recipe.cards
+        instruction = recipe.instruction or instruction
+    else:
+        if len(lenses) > count:
+            raise ValueError("抽卡数量不足以覆盖指定的视角。")
+        cards = [
+            CardSpec(perspective=lenses[i % len(lenses)] if lenses else "")
+            for i in range(count)
+        ]
+    options = choices(db, channel, spec, question, rules, len(cards))
+    access = access_for(store)
+    permitted = set(service.providers_for(goal, spec, access, "agent")) & set(access.providers)
+    routes = []
+    copies = {}
+    visible = question.get("observation")
+    for index, card in enumerate(cards):
+        matches = [
+            option for option in options
+            if all(not getattr(card, k) or getattr(card, k) == option.get(k) for k in ("provider", "model", "effort"))
+        ]
+        if not matches:
+            raise ValueError("所选工具、模型或推理强度不在当前探索分工中，请检查模型池和已锁定的分工。")
+        choice = matches[index % len(matches)]
+        if choice["provider"] not in permitted:
+            raise ValueError("目标未授权当前探索工具，请向用户确认本次用哪个工具。")
+
+        exposure = card.exposure or ("scoped" if card.view or view else "blind")
+        if card.view and exposure != "scoped":
+            raise ValueError("只有带观察的卡片可以指定 view。")
+        ref = (card.view or view) if exposure == "scoped" else None
+        if ref == "visible":
+            if not visible and source == "native":
+                current = observations.visible(store, db, channel, save=True)
+                visible = current and current["id"]
+            if not visible:
+                raise ValueError("当前对话没有正在共享的画面，未派发任何任务。")
+            ref = visible
+        if ref and ref not in copies:
+            if question and ref != question.get("observation"):
+                raise ValueError("只能附带本次提问共享的观察。")
+            item = observations.resolve(db, channel, ref)
             item.pop("id")
-            view = observations.capture(
-                store, db, goal, observations.Capture(goal=goal, source=view, item=item)
+            copies[ref] = ref if channel == goal else observations.capture(
+                store, db, goal, observations.Capture(goal=goal, source=ref, item=item)
             )
-        inputs.append(view)
+        routes.append(DrawRoute(
+            provider=choice["provider"], model=choice.get("model", ""), effort=choice.get("effort", ""),
+            perspective=card.perspective, strategy=card.strategy, prompt=card.prompt,
+            exposure=exposure, inputs=[copies[ref]] if ref else [],
+        ))
+
     cmd = Sample(
-        instruction=instruction,
-        method="对话抽卡",
-        count=count,
+        instruction=instruction or "",
+        method=recipe.method if recipe else "对话抽卡",
+        count=len(cards),
         routes=routes,
-        context="review" if inputs else "fresh",
-        inputs=inputs,
+        context="review" if copies else "fresh",
+        inputs=list(copies.values()),
     )
     group = cooperation.plan(db, goal, source, channel, batch=True)
-    group["card"] = 1
     ident = service.sample(store, db, goal, cmd, source, group, rules)
     db.execute(
         "INSERT INTO receipts VALUES(?,?,?,?)", (channel, receipt, request, ident)

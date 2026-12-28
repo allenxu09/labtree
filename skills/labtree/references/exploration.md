@@ -15,6 +15,34 @@ mode, discussion, explicit research-only requests and missing permissions. When
 finishing without a test, explain why and what remains unverified. A budget is a
 ceiling and need not be exhausted.
 
+## Creative exploration in conversation
+
+For a requested draw with missing count or scope, multiple models or material cost, propose the
+count, blind/scoped/context split and exact authorized models in 2–3 lines. Wait for approval.
+Use the [conversation recipe](conversation.md) with `draw --spec` and respect user locks,
+the configured pool and remaining turns. Give each card a distinct question and short strategy.
+Blind cards start from a neutral phenomenon without method names, history or answers. Scoped
+cards see only the selected evidence. Context cards should challenge or extend prior routes.
+
+### Mechanism map (机制地图)
+
+Lead with “抽了 N 张 → 归为 M 种本质机制，其中 K 种全新路线”. Count completed proposals,
+identify missing cards separately, and compare novelty with recorded mechanisms. If the prior
+coverage is unknown, say so. Group by causal explanation. Give each group a short name,
+source card numbers, a distinguishing prediction and the strongest objection. Preserve
+singletons and contrarian ideas explicitly. Avoid pasting all the raw answers or voting by
+frequency. Recommend the cheapest single observation that separates several hypotheses and
+say which outcome favors each. For example, if a spike disappears on recomputing from raw
+samples, investigate aggregation before changing the optimizer.
+
+Let the user steer the next step in plain language. Expand a chosen card or mechanism by
+testing one assumption. For A × B, name both contributions and predict where the combination
+fails. For gap filling, list the mechanisms to exclude on history-aware cards. Use a separate
+`delegate --role rebut` with the relevant public inputs for an independent objection. Use a
+new batch key for an authorized follow-up and the same key for retries. When asked to promote
+a route, fork a version with the idea ID and evaluation criteria. Keep execution separately
+authorized.
+
 ## Explore different mechanisms
 
 Use only workers the user named for the role. Choose a useful number of independent

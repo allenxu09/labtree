@@ -1,6 +1,6 @@
 export type Provider = 'codex' | 'claude' | 'agy';
 export type MissionMode = 'manual' | 'assisted' | 'autonomous';
-export type ContextMode = 'fresh' | 'informed' | 'focused' | 'review';
+export type ContextMode = 'fresh' | 'informed' | 'focused' | 'review' | 'full';
 
 export type MissionState =
   | 'discussion'
@@ -77,7 +77,7 @@ export interface ExplorationScope { nodes: string[]; ideas: string[] }
 export type Effort = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 export type WorkerRole='any'|'explore'|'review'|'rebut'|'verify'|'implement'|'recover';
 export interface WorkerRoute { provider:Provider; model?:string; effort?:Effort; locked?:boolean }
-export type WorkerRules=Partial<Record<WorkerRole,WorkerRoute>>;
+export type WorkerRules=Partial<Record<WorkerRole,WorkerRoute>> & { explore_pool?: WorkerRoute[] };
 export interface WorkTask {
   resumable:boolean;
   task:string; parent:string|null; node:string|null; state:TaskState; provider:Provider|null;
@@ -87,7 +87,8 @@ export interface WorkTask {
 }
 export interface WorkItem {id:string; goal:string; owner:string; revision:string; tasks:WorkTask[]}
 export interface Subagent {
-  rules?:WorkerRules;
+  rules?:Partial<Record<WorkerRole,WorkerRoute>>;
+  explore_pool?:WorkerRoute[];
   provider?: Provider | null;
   model?: string;
   effort?: Effort;
@@ -393,8 +394,11 @@ export interface AgentChat {
 
 export type Outcome='testing'|'deferred'|'insufficient'|'implementation_failed'|'verified'|'refuted';
 export type ReviewKind='claim'|'challenge'|'response'|'recheck'|'dissent'|'conclusion';
-export type DrawRoute = Pick<WorkerRoute, 'provider' | 'model' | 'effort'> & { perspective?: string; inputs?: string[] };
-export interface DrawPreview extends Required<DrawRoute> {
+export type Exposure = 'blind' | 'scoped' | 'context';
+export type DrawRoute = Pick<WorkerRoute, 'provider' | 'model' | 'effort'> & {
+  perspective?: string; inputs?: string[]; exposure?: Exposure | null; strategy?: string; prompt?: string;
+};
+export interface DrawPreview extends Required<Omit<DrawRoute,'exposure'|'strategy'|'prompt'>> {
   context: ContextMode;
   prompt: string;
   signature: string;
@@ -750,15 +754,6 @@ export type AutonomyCommand =
       reason: string;
       evidence: string[];
     };
-
-export interface SamplingPreferences {
-  auto: boolean;
-  independence: number; // 0-100
-  breadth: number; // 0-100
-  novelty: number; // 0-100
-  depth: number; // 0-100
-  hidePriorVerdicts: boolean;
-}
 
 export interface StartMissionPayload {
   efforts?: Partial<Record<Provider, Effort>>;

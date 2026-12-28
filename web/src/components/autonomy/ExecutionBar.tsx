@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, AtSign, Bot, ChartNoAxesCombined, Check, ChevronDow
 import type { NativeHandoff } from './AgentChatLink';
 import { LiveReply } from './LiveReply';
 import { drawMessages, drawProgress, type DrawResult } from './drawMessages';
+import { DrawTags } from './DrawHistory';
 import { ObservationCard } from './ObservationCard';
 import { createIdempotencyKey } from '../../autonomy/client';
 import type { Observation } from '../../lib/observation';
@@ -45,7 +46,6 @@ interface ExecutionBarProps {
   incoming: {ids:string[];prompt:string;item?:Observation;channel?:string}|null;
   contextualize?: (text:string)=>Observation|undefined;
   onRestore: (item:Observation)=>void;
-  onExplore?: (item:Observation, observationId?:string)=>void;
   onReceived: () => void;
   message: TaskRow | null;
   setMessage: (value:TaskRow|null)=>void;
@@ -123,13 +123,14 @@ function DrawMessage({results,review}:{results:DrawResult[];review?:boolean}) {
       <span className="tabular-nums" role="status">{drawProgress(results,review?'归类评审':'抽卡')}</span>
     </summary>
     {expanded && <ol className="max-h-[48dvh] divide-y divide-line-soft overflow-y-auto overscroll-contain">
-      {results.map(({task,state,text},i)=><li key={task} className="flex min-w-0 gap-2 py-2">
-        <span className="shrink-0 tabular-nums text-ink-2">{i+1}.</span>
-        <div className="min-w-0 flex-1">
-          {(state!=='done'||!text) && <span className={state==='failed'?'text-red':'text-ink-2'}>
-            {TASK_STATE_META[state].label}
+      {results.map((result,i)=><li key={result.task} className="flex min-w-0 gap-2 py-3">
+        <span className="shrink-0 tabular-nums text-ink-2">#{i+1}</span>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <DrawTags member={result}/>
+          {(result.state!=='done'||!result.text) && <span className={result.state==='failed'?'text-red':'text-ink-2'}>
+            {TASK_STATE_META[result.state].label}
           </span>}
-          {text && <MarkdownView text={text}/>}
+          {result.text && <MarkdownView text={result.text}/>}
         </div>
       </li>)}
     </ol>}
@@ -180,7 +181,7 @@ export function LeadStatusBar({snapshot,label,onOpen}:{
 
 export function ExecutionBar({
   snapshot,manager,workspaceGoal,nodes,personal,project,projectName,focus,hasRecords,modelName,isDemo,workerRunning,
-  message,setMessage,embedded,wide,pinned,setPinned,leadOpen,setLeadOpen,incoming,onReceived,contextualize,onRestore,onExplore,
+  message,setMessage,embedded,wide,pinned,setPinned,leadOpen,setLeadOpen,incoming,onReceived,contextualize,onRestore,
   onPage,onTask,onRequestControl,onExecuteAction,onSendMessage,onSettings,onOrchestrate,onStart,onNewGoal,chatLink,
 }:ExecutionBarProps) {
   const {mission,tasks,events}=snapshot;
@@ -202,8 +203,6 @@ export function ExecutionBar({
   const related=nodes.filter(n=>project || ids.has(n.id) || n.id===focus).reverse();
   const drawGoal=manager?.index.missions.find(g=>g.id===workspaceGoal);
   const goalTitle=drawGoal?.spec.goal;
-  const canSample=drawGoal&&['discussion','active'].includes(drawGoal.state)&&drawGoal.spec.mode!=='manual'&&
-    drawGoal.spec.providers.some(p=>manager?.index.providers.includes(p));
   const different=manager&&workspaceGoal&&!manager.current?.goals.includes(workspaceGoal);
   const title=manager?.current?.title || (project?'对话':spec.goal);
   const recipient=message?.id??'lead';
@@ -365,7 +364,7 @@ export function ExecutionBar({
         setReferencing(false);
         setText([text.trim()==='@'?'':text, '针对这里，帮我抽几个不同的解释，先别跑实验。'].filter(Boolean).join('\n'));
         composer.current?.focus();
-      } : onExplore&&(()=>onExplore(item,id))}/>;
+      } : undefined}/>;
   }
   const titleNode=manager ? <button type="button" aria-label={'选择对话，'+title} title={title}
       className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-copy-13 font-medium hover:bg-hover" onClick={()=>manager.show('list')}>
@@ -374,7 +373,7 @@ export function ExecutionBar({
   const add=manager && <Button size="icon" variant="ghost" aria-label="新对话" title="新对话" onClick={()=>manager.show('new')}><Plus size={16}/></Button>;
   const library=manager&&(manager.mode||manager.displayTask);
   const content=manager&&library ? <>
-    {manager.mode==='work'||manager.mode==='rules'?<WorkPanel manager={manager} workspaceGoal={workspaceGoal} onOrchestrate={onOrchestrate}/> :
+    {manager.mode==='work'||manager.mode==='rules'?<WorkPanel manager={manager}/> :
       <ThreadLibrary key={library} manager={manager} focus={focus} goal={workspaceGoal}/>}
     <div className="shrink-0 border-t border-line px-4 py-2"><ContextWindow snapshot={snapshot}/></div>
   </> : <div className="lt-chat @container/chat flex min-h-0 min-w-0 flex-1 flex-col bg-surface" onKeyDown={e=>{
@@ -541,7 +540,7 @@ export function ExecutionBar({
         {(references.length>0||message)&&<div className="flex flex-wrap items-center gap-1 px-1 pb-1 text-copy-13 text-ink-2">
           {message&&<span className="truncate">给任务留言 · {message.id}</span>}
           {references.map(id=><button key={id} type="button" onClick={()=>toggle(id)} className="flex max-w-52 items-center gap-1 rounded-md bg-hover px-2 py-1">
-            <span className="truncate">@{refs.find(r=>r.id===id)?.label||id}</span><X size={12}/></button>)}
+            <span className="truncate">@{refs.find(r=>r.id===id)?.label || manager?.index.project?.ideas.find(i=>i.id===id)?.body.text || id}</span><X size={12}/></button>)}
         </div>}
         <textarea ref={composer} rows={2} aria-label={message?'定向留言':'发送给 Lead'} value={text} disabled={busy}
           placeholder={blocked || (message?'追加一条留言…':pending?'补充要求，当前回复结束后接着处理…':'发消息，输入 @ 邀请协作或引用资料…')}
@@ -572,9 +571,6 @@ export function ExecutionBar({
               {manager&&<>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('list')}><History size={14}/>全部对话</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('edit')}>标题与分类</button>
-                {canSample&&<button type="button" className="lt-menu-item" title={'当前目标 · '+goalTitle}
-                  onClick={()=>selection&&onExplore ? onExplore(selection) :
-                    onOrchestrate({kind:'sample',approach:'independent',mission:workspaceGoal})}>手动抽卡</button>}
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('work')}>协作记录</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('rules')}>子 Agent 分工</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('switch')}>切换负责人</button>

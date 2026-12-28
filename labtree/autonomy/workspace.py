@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .schema import TOOL_FREE_CONTEXTS
 from .storage import find, home
 
 MODEL_FILE = ".labtree-eval-input"
@@ -216,7 +217,7 @@ def prepare(store, task, base, run_dir, session=None):
         if session.lane.startswith("edit:") and workspace.exists():
             raise ValueError("An editor checkout is already active")
     workspace.parent.mkdir(parents=True, exist_ok=True)
-    if (req["context"] in ("fresh", "review") and task["kind"] == "agent") or task["kind"] == "lead":
+    if (req["context"] in TOOL_FREE_CONTEXTS and task["kind"] == "agent") or task["kind"] == "lead":
         if workspace.is_symlink():
             raise ValueError("Invalid agent workspace")
         workspace.mkdir(exist_ok=bool(session and session.previous))

@@ -17,7 +17,7 @@ from labtree.autonomy import (
     scheduler,
     service,
 )
-from labtree.autonomy.schema import Access, Budget, Lead, Start
+from labtree.autonomy.schema import Access, Budget, Change, Idea, Lead, Start
 from labtree.autonomy.storage import (
     authorize,
     database,
@@ -111,20 +111,20 @@ class ConversationDrawTest(unittest.TestCase):
             "UPDATE tasks SET state='running',provider='agy' WHERE id=?", (self.lead,)
         )
 
-    def invoke(self, *args, fail=False, terminal=False):
+    def invoke(self, *args, fail=False, terminal=False, stdin=None):
         with patch.dict(
             os.environ,
             LABTREE_GOAL=self.channel,
             LABTREE_TASK="" if terminal else self.lead,
         ):
             result = CliRunner().invoke(
-                main, ["--repo", str(self.store.root), "draw", *args]
+                main, ["--repo", str(self.store.root), "draw", *args], input=stdin
             )
         if fail:
             self.assertNotEqual(result.exit_code, 0)
             return result.output
         self.assertEqual(result.exit_code, 0, result.output or repr(result.exception))
-        return json.loads(result.output)
+        return json.loads(result.stdout)
 
     def test_owned_batch_shares_only_selected_facts_and_returns_stable_order(self):
         args = (
@@ -145,7 +145,7 @@ class ConversationDrawTest(unittest.TestCase):
         self.assertEqual(self.invoke(*args)["sample"], batch["sample"])
         self.worker.assert_called_once()
         self.assertIn(
-            "本轮已抽过卡", self.invoke("重复提交", "--key", "other", fail=True)
+            "--key", self.invoke("重复提交", fail=True)
         )
         with database(self.store) as db:
             self.assertEqual(mission(db, self.mid)[0]["state"], "discussion")
@@ -254,20 +254,119 @@ class ConversationDrawTest(unittest.TestCase):
             self.invoke("解释", "-n", "1", "--wait", "0")["cards"][0]["model"], "neon"
         )
 
-    def test_explicit_opt_out_and_blind_request_override_a_bad_tool_call(self):
-        for text in (
-            "抽卡怎么用？",
-            "先别抽卡",
-            "只解释一下，别调用子 Agent",
-            "do not draw yet",
-        ):
-            with database(self.store) as db:
-                self.ask(db, text)
-            self.assertIn("未发起抽卡", self.invoke("解释", "--wait", "0", fail=True))
+    def test_mixed_recipe_isolates_prompts_and_copies_visible_observation_once(self):
+        pool = [
+            {"provider": "codex", "model": "first", "effort": "high"},
+            {"provider": "agy", "model": "second", "effort": "low"},
+            {"provider": "codex", "model": "third", "effort": "medium"},
+        ]
         with database(self.store) as db:
-            self.ask(db, "再盲抽两个，不带刚才那张图")
-        self.assertIn("盲抽", self.invoke("解释", "--view", self.view, fail=True))
+            service.apply(self.store, db, self.mid, Change(reason="set pool", subagent={"explore_pool": pool}))
+            service.apply(self.store, db, self.mid, Idea(text="prior solution"))
+        cards = [
+            {"exposure": "blind", "strategy": "第一性原理", "prompt": "clean slate", "perspective": "cost"},
+            {"exposure": "scoped", "strategy": "解释尖峰", "prompt": "explain peak", "view": "visible"},
+            {"exposure": "context", "strategy": "反共识", "prompt": "challenge history"},
+            {"exposure": "scoped", "strategy": "检查测量", "prompt": "check units", "view": self.view,
+             "provider": "codex", "model": "first"},
+        ]
+        recipe = json.dumps({"method": "异构抽卡", "cards": cards})
+        batch = self.invoke("--spec", recipe, "--wait", "0")
+        with database(self.store, write=False) as db:
+            self.assertEqual(len(history(db, self.mid, "observation")), 1)
+            saved = history(db, self.mid, "sample")[0]["body"]
+            self.assertEqual(saved["method"], "异构抽卡")
+            self.assertEqual(history(db, self.channel, "sample_card")[0]["body"]["members"], saved["members"])
+            for card, result, route in zip(cards, batch["cards"], pool + pool[:1], strict=True):
+                for k in ("exposure", "strategy"):
+                    self.assertEqual(result[k], card[k])
+                self.assertEqual({k: result[k] for k in route}, route)
+                task = find(db, "tasks", result["task"])
+                req = json.loads(task["request"])
+                mode = {"blind": "fresh", "scoped": "review", "context": "full"}[card["exposure"]]
+                self.assertEqual(req["context"], mode)
+                self.assertEqual(req["inputs"], saved["inputs"] if mode == "review" else [])
+                text = agents.prompt(self.store, db, task)
+                self.assertIn(card["prompt"], text)
+                for other in cards:
+                    if other != card:
+                        self.assertNotIn(other["prompt"], text)
+                self.assertEqual("0.063844" in text, mode == "review")
+                self.assertEqual("private goal" in text, mode == "full")
+                self.assertEqual("prior solution" in text, mode == "full")
+                self.assertEqual("Perspective: cost" in text, mode == "fresh")
+
+    def test_project_pool_permissions_locks_and_turn_override(self):
+        client = fixtures.AutonomyTest.project_client(self)
+        endpoint = "/api/autonomy/routing"
+        pool = [{"provider": "agy", "model": "red"}, {"provider": "codex", "model": "blue", "effort": "low"}]
+        self.assertEqual(client.put(endpoint, json={"explore_pool": [{"provider": "claude"}]}).status_code, 409)
+        response = client.put(endpoint, json={"explore_pool": pool})
+        self.assertEqual(response.status_code, 200, response.text)
+
+        def request(**fields):
+            return ("--spec", json.dumps({"cards": [{"prompt": "idea", **fields}]}), "--wait", "0")
+
+        self.assertIn("锁定", self.invoke(*request(provider="agy"), fail=True))
+        self.assertEqual(self.invoke(*request())["cards"][0]["model"], "chosen")
+        with database(self.store) as db:
+            service.apply(self.store, db, self.mid, Change(reason="unlock", subagent={}))
+        for choice in ({"model": "chosen"}, {"provider": "codex", "effort": "high"}, {"provider": "claude"}):
+            self.assertIn("模型池", self.invoke(*request(**choice), "--key", "mix", fail=True))
+        cards = self.invoke("draw", "-n", "2", "--key", "mix", "--wait", "0")["cards"]
+        self.assertEqual([c["model"] for c in cards], ["red", "blue"])
+        with database(self.store) as db:
+            self.ask(db, "这次让 agy 抽一张")
+        self.assertEqual(self.invoke(*request())["cards"][0]["model"], "neon")
+        with database(self.store) as db:
+            self.ask(db, "再补一张")
+            service.apply(self.store, db, self.mid, Change(reason="restrict", providers=["codex"]))
+        self.assertIn("未授权", self.invoke(*request(provider="agy"), fail=True))
+
+    def test_same_turn_distinct_keys_and_exact_retry_across_spec_sources(self):
+        spec = json.dumps({"instruction": "shared", "cards": [{"strategy": "gap"}, {"prompt": "different"}]})
+        path = self.store.root / "recipe.json"
+        path.write_text(spec)
+        first = self.invoke("--spec", str(path), "--key", "gap", "--wait", "0")
+        retry = self.invoke("--spec", "-", "--key", "gap", "--wait", "0", stdin=spec)
+        self.assertEqual(first, retry)
+        changed = spec.replace("different", "combine")
+        self.assertIn("--key", self.invoke("--spec", changed, "--key", "gap", fail=True))
+        second = self.invoke("--spec", changed, "--key", "fusion", "--wait", "0")
+        self.assertNotEqual(first["sample"], second["sample"])
+        self.assertIn("Not enough", self.invoke("--spec", spec, "--key", "more", fail=True))
+        self.assertEqual(self.worker.call_count, 2)
+        with database(self.store, write=False) as db:
+            self.assertEqual([t["request"]["instruction"] for t in tasks(db, self.mid)],
+                             ["shared", "different", "shared", "combine"])
+
+    def test_intent_is_not_inferred_from_a_substring(self):
+        with database(self.store) as db:
+            self.ask(db, "上轮说过「先别抽卡」。现在请抽两张，一张盲抽，一张带观察。")
+        spec = {"instruction": "question", "cards": [{"exposure": "blind"}, {"exposure": "scoped", "view": self.view}]}
+        batch = self.invoke("--spec", json.dumps(spec), "--wait", "0")
+        self.assertEqual([c["exposure"] for c in batch["cards"]], ["blind", "scoped"])
+
+    def test_invalid_spec_never_dispatches_partial_batch(self):
+        for card in ({"exposure": "blind", "view": self.view, "prompt": "bad"},
+                     {"exposure": "scoped", "view": "other", "prompt": "bad"}, {}):
+            spec = {"cards": [{"prompt": "ok"}, card]}
+            self.invoke("--spec", json.dumps(spec), "--wait", "0", fail=True)
         self.worker.assert_not_called()
+        with database(self.store, write=False) as db:
+            self.assertFalse(tasks(db, self.mid))
+
+    def test_native_visible_is_frozen_once_for_all_scoped_cards_and_retries(self):
+        spec = {"instruction": "explain", "cards": [{"exposure": "scoped", "view": "visible"}] * 2}
+        args = ("--spec", json.dumps(spec), "--key", "shared", "--wait", "0")
+        with patch.object(observations, "visible", return_value={"id": self.view}) as visible:
+            first = self.invoke(*args, terminal=True)
+            self.assertEqual(first, self.invoke(*args, terminal=True))
+            visible.assert_called_once()
+        with database(self.store, write=False) as db:
+            observation, = history(db, self.mid, "observation")
+            for job in tasks(db, self.mid):
+                self.assertEqual(job["request"]["inputs"], [observation["id"]])
 
     def test_a_summary_without_an_idea_is_not_counted_as_a_card(self):
         result = self.invoke("解释", "-n", "1", "--wait", "0")

@@ -11,7 +11,8 @@ Effort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max",
 ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")]
 Text = Annotated[str, Field(min_length=1, max_length=32000)]
 Scalar = str | int | float | bool
-Context = Literal["fresh", "informed", "focused", "review"]
+Context = Literal["fresh", "informed", "focused", "review", "full"]
+TOOL_FREE_CONTEXTS = ("fresh", "review", "full")
 
 
 class Model(BaseModel):
@@ -117,8 +118,20 @@ class Route(Model):
         return self
 
 
+class ProjectRouting(Model):
+    any: Route | None = None
+    explore: Route | None = None
+    review: Route | None = None
+    rebut: Route | None = None
+    verify: Route | None = None
+    implement: Route | None = None
+    recover: Route | None = None
+    explore_pool: list[Route] = []
+
+
 class Subagent(Model):
     rules: dict[Role, Route] = {}
+    explore_pool: list[Route] = []
     provider: Provider | None = None
     model: str = ""
     effort: Effort = ""
@@ -272,13 +285,19 @@ class Dispatch(Model):
         return self
 
 
-class DrawRoute(Model):
-    provider: Provider
+class DrawCard(Model):
     model: str = Field(default="", max_length=200)
     effort: Effort = ""
     perspective: str = Field(default="", max_length=32000)
+    exposure: Literal["blind", "scoped", "context"] | None = None
+    prompt: str = Field(default="", max_length=32000)
+    strategy: str = Field(default="", max_length=120)
+
+
+class DrawRoute(DrawCard):
+    provider: Provider
     inputs: list[ID] | None = Field(
-        default=None, description="Omit to inherit the batch. An explicit subset, including [], uses review context."
+        default=None, description="Inherit batch inputs unless a subset or blind exposure is specified."
     )
 
 
@@ -290,7 +309,7 @@ class Sample(Model):
     constraints: list[Text] = []
     method: str = Field(default="", max_length=120)
     grouping_review: bool = False
-    instruction: Text
+    instruction: str = Field(default="", max_length=32000)
     count: int = Field(default=3, ge=1, le=64)
     perspectives: list[Text] = []
     routes: list[DrawRoute] = Field(default=[], max_length=64)
@@ -304,6 +323,8 @@ class Sample(Model):
 
     @model_validator(mode="after")
     def check_routes(self):
+        if not self.instruction and (not self.routes or any(not r.prompt for r in self.routes)):
+            raise ValueError("请提供共同题目或为每张卡指定独立题目。")
         if self.grouping_review:
             if "context" in self.model_fields_set and self.context != "review":
                 raise ValueError("语义归类请使用只读评审。")
@@ -314,11 +335,17 @@ class Sample(Model):
         if self.routes:
             allowed = set(self.inputs)
             for route in self.routes:
+                if self.grouping_review and (route.exposure or route.inputs is not None):
+                    raise ValueError("语义归类不接受逐卡上下文。")
+                if route.exposure == "blind":
+                    if route.inputs:
+                        raise ValueError("盲抽不能附带观察。")
+                    continue
                 if route.inputs is None:
                     continue
-                if self.context == "fresh" or self.grouping_review:
-                    raise ValueError("独立抽卡和语义归类不接受分组引用。")
-                if not set(route.inputs) <= allowed:
+                if self.context == "fresh" and not route.exposure:
+                    raise ValueError("独立抽卡不接受分组引用。")
+                if (allowed or route.exposure != "scoped") and not set(route.inputs) <= allowed:
                     raise ValueError("每组只能引用本批已选材料。")
             providers = list(dict.fromkeys(route.provider for route in self.routes))
             if self.providers and self.providers != providers:

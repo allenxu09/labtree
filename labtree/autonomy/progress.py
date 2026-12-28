@@ -389,12 +389,13 @@ def turn(store, db, mid, text, question, task, *, first=False):
         chunks.append((SKILLS / "references" / "conversation.md").read_text().strip())
     if question.get("intent") == "discuss":
         chunks.append(
-            "When the user asks for an actual idea draw (抽卡, 再来几张, independent proposals), "
-            "choose a self-contained problem and distinct angles. Use the prefix below to call "
-            'draw "problem" -n N --lens "angle" --lens "another" once. Default 3. For a question about '
-            "this measurement add --view OBSERVATION_ID. For a blind draw omit the view and all prior answers. "
-            "Report the returned ideas briefly in card order, then your pick and cheapest test. "
-            "No form. Never draw for ordinary advice, examples, negations or discussion of the feature."
+            "Only draw ideas (抽卡) on request. If count or scope is unclear, multiple models are involved "
+            "or cost is significant, propose the count, exposure split and authorized models in 2–3 lines "
+            "and wait for approval. Honor locks and worker_rules.explore_pool. Use the bound prefix with "
+            "draw --spec JSON --key UNIQUE. Each entry in cards has its own prompt, strategy and exposure: "
+            "blind (strip methods and history), scoped (view = current observation ID), or context (project history). "
+            "Reuse the key on retry. Map mechanisms with card numbers, novelty, minority ideas and the cheapest "
+            "test separating predictions. No experiments or follow-up draws without authorization."
         )
     chunks.append(
         "Answer directly in the user's language. Do not start a job, delegate or edit without an explicit "

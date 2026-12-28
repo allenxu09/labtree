@@ -45,7 +45,7 @@ def validate_spec(store, spec):
         raise ValueError("Provider not in the local allowlist")
     if spec.mode == "autonomous" and not spec.providers:
         raise ValueError("Autonomous mode needs an authorized provider")
-    routing.check_rules(spec.subagent.rules, spec.providers)
+    routing.check_rules(spec.subagent.rules, spec.providers, spec.subagent.explore_pool)
     if spec.subagent.provider and spec.subagent.provider not in spec.providers:
         raise ValueError("Select the subagent harness in the mission's permitted providers")
     for provider in spec.providers:
@@ -233,7 +233,7 @@ def queue(
         )
     if cmd.context == "fresh" and (cmd.inputs or cmd.edit or cmd.resume or cmd.idea):
         raise ValueError("Fresh tasks have no inherited context or editing access")
-    if cmd.context == "review" and cmd.edit:
+    if cmd.context in ("review", "full") and cmd.edit:
         raise ValueError("Review tasks are read-only")
     check_inputs(db, mid, cmd, lead=lead)
     for ident in cmd.after:
@@ -303,11 +303,13 @@ def draws(cmd, rules=None):
     if (cmd.model or cmd.effort) and len(set(cmd.providers)) > 1:
         raise ValueError("请选择单个工具或逐项指定模型和推理强度。")
     for i in range(cmd.count):
-        route = cmd.routes[i % len(cmd.routes)] if cmd.routes else None
-        lens = route.perspective if route else (
-            cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else ""
+        route = cmd.routes[i % len(cmd.routes)] if cmd.routes else s.DrawRoute(
+            provider=cmd.providers[i % len(cmd.providers)], model=cmd.model, effort=cmd.effort,
+            perspective=cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else "",
         )
-        prompt = cmd.instruction + ("\nPerspective: " + lens if lens else "")
+        prompt = route.prompt or cmd.instruction
+        if route.perspective:
+            prompt += "\nPerspective: " + route.perspective
         constraints = cmd.constraints
         if cmd.grouping_review:
             constraints = [*constraints, (
@@ -315,8 +317,12 @@ def draws(cmd, rules=None):
                 "evidence 填写至少两个所选想法 ID，text 解释相同点、关键差异和归类理由。"
                 "建议合并时加 suggested_mechanism 名称。证据不足或机制不同时省略该字段，保留分歧。"
             )]
-        # An explicit subset must not reintroduce omitted material through recalled history.
-        scoped_inputs = route.inputs if route else None
+        inputs = cmd.inputs if route.inputs is None else route.inputs
+        context = "review" if route.inputs is not None else cmd.context
+        if route.exposure:
+            context = {"blind": "fresh", "scoped": "review", "context": "full"}[route.exposure]
+            if context == "fresh":
+                inputs = []
         req = s.Dispatch(
             kind="agent",
             instruction=prompt,
@@ -324,17 +330,17 @@ def draws(cmd, rules=None):
             grouping_review=cmd.grouping_review,
             constraints=constraints,
             node=cmd.node,
-            context="review" if scoped_inputs is not None else cmd.context,
-            provider=route.provider if route else cmd.providers[i % len(cmd.providers)],
-            model=route.model if route else cmd.model,
-            effort=route.effort if route else cmd.effort,
-            inputs=cmd.inputs if scoped_inputs is None else scoped_inputs,
+            context=context,
+            provider=route.provider,
+            model=route.model,
+            effort=route.effort,
+            inputs=inputs,
             expected_prompt=cmd.confirmations[i] if cmd.confirmations else "",
         )
-        if route and rules:
+        if cmd.routes and rules:
             routing.resolve(req, rules, operator=True)
         s.check_effort(req.provider, req.effort)
-        yield lens, req
+        yield route, req
 
 
 def dispatch_rules(db, mid, spec, channel, once=None):
@@ -351,7 +357,7 @@ def preview_sample(store, db, mid, cmd):
 
     access = access_for(store)
     rules = {}
-    if cmd.context == "fresh" and cmd.inputs:
+    if cmd.context == "fresh" and cmd.inputs and (not cmd.routes or any(not r.exposure for r in cmd.routes)):
         raise ValueError("独立采样不能引用历史材料。")
     if mid:
         _, spec = mission(db, mid)
@@ -364,18 +370,23 @@ def preview_sample(store, db, mid, cmd):
     elif cmd.context != "fresh" or cmd.node or not set(cmd.providers) <= set(access.providers):
         raise ValueError("请指定目标或使用已授权工具独立采样。")
     result = []
-    for lens, req in draws(cmd, rules):
+    for route, req in draws(cmd, rules):
+        if not mid and req.context != "fresh":
+            raise ValueError("请指定目标或使用已授权工具独立采样。")
         if mid:
+            if req.inputs and not cmd.inputs:
+                check_inputs(db, mid, req)
             resolve_agent(mid, spec, access, req)
         job = {
             "mission": mid, "kind": "agent", "id": "preview", "node": req.node,
+            "card": bool(route.exposure),
             "origin": "human", "provider": req.provider, "request": req.model_dump_json(),
         }
         text = agents.prompt(store, db, job)
         result.append({
             "provider": req.provider, "model": req.model, "effort": req.effort,
             "context": req.context, "inputs": req.inputs,
-            "perspective": lens, "prompt": text, "signature": agents.prompt_signature(req.model_dump(), text),
+            "perspective": route.perspective, "prompt": text, "signature": agents.prompt_signature(req.model_dump(), text),
         })
     return result
 
@@ -393,17 +404,21 @@ def sample(store, db, mid, cmd, source, group, rules):
     members = []
     db.execute("SAVEPOINT samples")
     try:
-        for lens, req in draws(cmd, rules):
-            if "card" in group:
+        for route, req in draws(cmd, rules):
+            if route.exposure:
                 group["card"] = len(members) + 1
+            else:
+                group.pop("card", None)
             task = queue(store, db, mid, req, source, group=group)
             if req.expected_prompt:
                 from . import agents
 
                 agents.prompt(store, db, find(db, "tasks", task))
             members.append({
-                "task": task, "perspective": lens, "provider": req.provider,
+                "task": task, "perspective": route.perspective, "provider": req.provider,
                 "model": req.model, "effort": req.effort,
+                "exposure": {"fresh": "blind", "review": "scoped"}.get(req.context, "context"),
+                "strategy": route.strategy,
             })
     except ValueError:
         db.execute("ROLLBACK TO samples")
@@ -417,7 +432,7 @@ def sample(store, db, mid, cmd, source, group, rules):
             db,
             group["channel"],
             "sample_card",
-            {**meta, "goal": mid, "sample": ident, "instruction": cmd.instruction},
+            {**meta, "goal": mid, "sample": ident, "instruction": cmd.instruction, "members": members},
             source,
         )
     return ident

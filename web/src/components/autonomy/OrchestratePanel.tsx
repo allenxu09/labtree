@@ -8,12 +8,10 @@ import type {
 import { ModelControls } from './ModelControls';
 import { Button } from '../ui/button';
 import { ActionForm, Disclosure, Field, columns, control, providerName } from './ActionForm';
-import { contexts, type Approach, type DrawMaterial } from '../../autonomy/sampling';
-import { DrawPlanner } from './DrawPlanner';
+import { contexts } from '../../autonomy/sampling';
 import { canHandoff } from './ExecutionBar';
 
 const modes = {
-  sample: '批量采样',
   agent: '派发 Agent',
   run: '运行实验',
   handoff: '交接任务',
@@ -21,8 +19,7 @@ const modes = {
 type Mode = keyof typeof modes;
 export type OrchestratePreset = {
   evidence?: string; role?: 'rebut'; kind?: Mode; node?: string; idea?: string; task?: string;
-  approach?: Approach; context?: ContextMode; instruction?: string; method?: string;
-  ideas?: string[]; inputs?: string[]; count?: number; mission?: string; material?: DrawMaterial;
+  instruction?: string; inputs?: string[]; mission?: string;
 };
 
 export interface OrchestratePanelProps {
@@ -65,8 +62,8 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
   const { client, receiver, snapshot, index, isDemo, preset, onClose, onSettings, onExecuteAction } = props;
   const { spec, state } = snapshot.mission;
   const providers = spec.providers.filter((name) => index.providers.includes(name));
-  const [kind, setKind] = useState<Mode>(preset?.kind ?? (providers.length ? 'sample' : 'run'));
-  const [context, setContext] = useState<ContextMode>(kind === 'sample' ? 'fresh' : preset?.role==='rebut'?'review':'informed');
+  const [kind, setKind] = useState<Mode>(preset?.kind ?? (providers.length ? 'agent' : 'run'));
+  const [context, setContext] = useState<ContextMode>(preset?.role==='rebut'?'review':'informed');
   const preferred = spec.subagent?.rules?.[preset?.role||'explore']?.provider||spec.subagent?.provider||index.routing?.[preset?.role||'explore']?.provider||index.routing?.any?.provider;
   const providerOptions = providers.map(p=>({value:p,label:providerName[p]}));
   const [tool, setTool] = useState<Provider|undefined>(preferred||undefined);
@@ -87,8 +84,8 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
   const [handoffTool, setHandoffTool] = useState(destination);
   const modelTool = kind === 'handoff' ? handoffTool : tool;
   const maxGPU = Math.min(spec.limits.gpus, machine?.devices.filter(id=>!machine.reserved?.includes(id)).length ?? 0);
-  const dispatch = kind === 'sample' || kind === 'agent' || kind === 'run';
-  const agent = kind === 'sample' || kind === 'agent';
+  const dispatch = kind === 'agent' || kind === 'run';
+  const agent = kind === 'agent';
   const inherited = agent && context !== 'fresh';
   const ideas = index.project?.ideas ?? snapshot.ideas;
   const dependencies = snapshot.tasks
@@ -123,7 +120,6 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
     let cmd: AutonomyCommand;
     try {
       if (!instruction) throw new Error('请填写任务。');
-      if (kind === 'sample') return;
       if (kind === 'agent') {
         cmd = { op: 'dispatch', kind, instruction, node: node || null, context, edit,role:inherited?preset?.role:undefined,
           idea: inherited ? idea || null : null, inputs: inherited&&preset?.evidence?[...new Set([preset.evidence,...all('inputs')])]:all('inputs'), provider, model, effort, after: all('after') };
@@ -146,7 +142,7 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
 
   const changeKind = (next: Mode) => {
     setKind(next);
-    setContext(next === 'sample' ? 'fresh' : 'informed');
+    setContext('informed');
     setEdit(false);
     setError(null);
   };
@@ -162,7 +158,6 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
         </div>
       </div>
   );
-  if (kind === 'sample' && !issue) return <DrawPlanner {...props} tabs={tabs}/>;
 
   return (
     <ActionForm
@@ -197,7 +192,7 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
               </Field>
               <Field label="上下文">
                 <SelectField variant="field" label="上下文" value={context} onChange={v=>{setContext(v);setEdit(false)}}
-                  options={(Object.keys(contexts) as ContextMode[]).map(value=>({value,label:contexts[value]}))}/>
+                  options={(Object.keys(contexts) as (keyof typeof contexts)[]).map(value=>({value,label:contexts[value]}))}/>
               </Field>
             </div>}
             {kind==='agent'&&inherited&&preset?.evidence&&<p className="text-copy-13 text-ink-2">引用的论点 · {snapshot.events.find(e=>e.id===preset.evidence)?.body.text}</p>}

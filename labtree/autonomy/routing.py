@@ -157,6 +157,10 @@ def policy(db, spec, channel, once=None):
                 if choice := layer.get(r) or layer.get("any"):
                     rules[r] = choice
                     break
+    if not rules.get("explore", {}).get("locked") and not ({"explore", "any"} & (once or {}).keys()):
+        pool = [r.model_dump() for r in spec.subagent.explore_pool] or settings.get("explore_pool")
+        if pool:
+            rules["explore_pool"] = pool
     return rules
 
 
@@ -170,8 +174,8 @@ def purpose(cmd):
     return role(cmd.instruction)
 
 
-def check_rules(rules, providers):
-    for rule in rules.values():
+def check_rules(rules, providers, pool=()):
+    for rule in (*rules.values(), *pool):
         if rule.provider not in providers:
             raise ValueError("该分工使用了未授权的工具。")
 

@@ -37,3 +37,17 @@ test('a missing or transferred batch cannot swallow another batch’s public del
   assert.equal(cards.size,0);
   assert.equal(covered.size,0);
 });
+
+test('linked cards show the exposure mix and model tags without leaking instructions',()=>{
+  const members=['blind','scoped','context'].map((exposure,i)=>({
+    task:['a','b','c'][i],exposure,provider:'codex',model:'m'+i,strategy:'role'+i,perspective:'lens'+i,
+    prompt:'private prompt',
+  }));
+  const event={...card,body:{...card.body,members}};
+  const rows=drawMessages([event],work,[]).cards.get('card');
+  assert.equal(drawProgress(rows),'抽卡中 1/3 · 1 盲抽 · 1 带观察 · 1 带历史');
+  assert.deepEqual(rows.map(r=>r.model),['m0','m1','m2']);
+  assert.equal(rows[1].strategy,'role1');
+  assert.equal(rows[2].perspective,'lens2');
+  assert.doesNotMatch(JSON.stringify(rows),/prompt/);
+});
