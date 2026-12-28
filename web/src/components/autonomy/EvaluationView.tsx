@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Boxes, ChevronRight, Database, FlaskConical, History, Play, Plus, RefreshCw } from 'lucide-react';
+import type { Reference } from '../../autonomy/resultObservations';
 import { groupCells } from '../../autonomy/runs';
 import { catalog, describeParams, recipe, type GroupEvent } from '../../autonomy/evaluation';
 import { formatUnixTime, TASK_STATE_META } from '../../autonomy/lineage';
@@ -30,7 +31,7 @@ interface Props {
   metric:string;
   setMetric:(key:string)=>void;
   onNode: (id:string)=>void;
-  onReference: (ids:string[],prompt:string)=>void;
+  onReference: Reference;
   onStart: ()=>Promise<unknown>;
 }
 
@@ -137,7 +138,7 @@ export function EvaluationView({ snapshot,index,nodes,client,isDemo,onExecute,on
         {isDemo?'该目标还没有评分。':data.current.length?'选择方案和随机种子，预览首批任务。':'还没有评测结果。描述你在意的表现，Agent 会根据可用数据设计评测。'}
       </EmptyState>:
       <ResultMatrix key={groupId} selectedMetric={metric} setMetric={setMetric} snapshot={snapshot} data={data} nodes={nodes} client={client}
-        controls={controls} cells={historical??(command?frozen??plan?.cells??null:null)} onRun={onRun} onPlan={canPlan&&command?fill:undefined} onReference={onReference}/>}
+        readOnly={isDemo || !!client?.preview} controls={controls} cells={historical??(command?frozen??plan?.cells??null:null)} onRun={onRun} onPlan={canPlan&&command?fill:undefined} onReference={onReference}/>}
       {group&&<p className="text-copy-12 text-ink-3">历史记录仅包含该组实际派发的运行及续跑。当前基准会重新检查版本和文件。</p>}
       {!!plan?.blocked&&<p className="text-copy-13 text-orange">{plan.blocked}</p>}
     </>}

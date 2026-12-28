@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { flexRender, getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, ChevronRight, Download, FileSpreadsheet, FileText, GitCompare, Table2 } from 'lucide-react';
-import { type Catalog, type Entry, type MatrixColumn, type MatrixRow, type Measurement, type ResultFile,
+import { type Catalog, type Entry, type MatrixColumn, type MatrixRow, type Measurement,
   buildMatrix, matrixMetrics, comparable, delta, exportMatrix, formatDelta, formatEstimate, measureText } from '../../autonomy/evaluation';
 import { metricName } from '../../autonomy/activity';
 import { TASK_STATE_META } from '../../autonomy/lineage';
@@ -12,15 +12,16 @@ import { Button } from '../ui/button';
 import { EmptyState, SelectField } from '../ui/controls';
 import { ActionMenu, Surface } from '../ui/layers';
 import { StatusPill } from '../ui/primitives';
+import { matrixObservation, type Reference, type SampleSource } from '../../autonomy/resultObservations';
+import { ObservationActions } from '../ObservationActions';
 import { SampleComparison } from './SampleComparison';
 
 type Props = {
   snapshot: MissionSnapshot; client: AutonomyClient|null; nodes: AutonomyNode[]; data: Catalog;
   selectedMetric:string; setMetric:(key:string)=>void;
   controls: ReactNode; cells: BatchCell[]|null; onRun:(id:string)=>void; onPlan?:(keys:string[])=>void;
-  onReference:(ids:string[],prompt:string)=>void;
+  onReference: Reference; readOnly: boolean;
 };
-type Sample = {label:string;artifact:ResultFile};
 const sourceNames: Record<string,string>={human:'人工',agent:'Agent',evaluator:'评测器',program:'自动'};
 
 function stateOf(entry: Entry) {
@@ -67,10 +68,10 @@ function exportFile(rows:MatrixRow[],columns:MatrixColumn[],metric:string,format
   window.setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
-export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,onPlan,onReference,selectedMetric,setMetric}:Props){
+export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,onPlan,onReference,readOnly,selectedMetric,setMetric}:Props){
   const [baseId,setBaseId]=useState('');
   const [selection,setSelection]=useState<{row:string;column:string}|null>(null);
-  const [pair,setPair]=useState<{left:Sample;right?:Sample}|null>(null);
+  const [pair,setPair]=useState<{left:SampleSource;right?:SampleSource}|null>(null);
   const [sorting,setSorting]=useState<SortingState>([]);
   const metrics=useMemo(()=>matrixMetrics(data,cells),[data,cells]);
   const metric=metrics.includes(selectedMetric)?selectedMetric:metrics[0]??'';
@@ -79,6 +80,7 @@ export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,on
   const row=rows.find(r=>r.id===selection?.row);
   const col=columns.find(c=>c.id===selection?.column);
   const current=row && col && row.cells.get(col.id);
+  const item = row && col && matrixObservation(row,col,metric,baseline);
   const available=current?.entries.filter(e=>e.eligible).map(e=>e.key)??[];
   const tableColumns=useMemo<ColumnDef<MatrixRow>[]>(()=>[
     {id:'version',header:'方案版本',accessorFn:r=>r.title,
@@ -146,6 +148,10 @@ export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,on
         <h2 className="text-base font-medium">{row.title} <span className="text-copy-13 text-ink-3">{row.detail}</span></h2>
         <p className="break-words text-ink-2">{[col.protocol.body.dataset,col.protocol.body.dataset_version,col.protocol.body.split,col.protocol.body.conditions].filter(Boolean).join(' · ')}</p>
         <div className="flex justify-between gap-2"><span>{metricName(metric)}</span><strong>{measureText(metric,current)}</strong></div>
+        {item && <ObservationActions item={item} onReference={readOnly ? undefined : observation => {
+          setSelection(null);
+          onReference([], '', observation);
+        }}/>}
         {col.protocol.body.metrics?.[metric]&&<p className="break-words text-copy-12 text-ink-2">
           基于已保存样本复评{col.protocol.body.positive_label&&' · 正类 '+col.protocol.body.positive_label}
           {' · '}{metric==='roc_auc'?'按连续预测分数排序，并列计半分':metric==='recall'?'实际为正的样本中，正确找出的比例':col.protocol.body.metrics[metric].expression}
@@ -164,8 +170,8 @@ export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,on
             {entry.score && <div className="flex flex-wrap gap-3">{Object.entries(entry.score.body.values).map(([name,v])=>
               <span key={name}>{metricName(name)} <strong>{formatEstimate(name,v)}</strong></span>)}</div>}
             {file && <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={()=>setPair({left:{label:row.title,artifact:file}})}>查看样本</Button>
-              {right&&source&&<Button className="max-w-full" size="sm" variant="outline" onClick={()=>setPair({left:{label:row.title,artifact:file},right:{label:source.title,artifact:right}})}>
+              <Button size="sm" variant="outline" onClick={()=>setPair({left:{label:row.title,node:row.node,artifact:file}})}>查看样本</Button>
+              {right&&source&&<Button className="max-w-full" size="sm" variant="outline" onClick={()=>setPair({left:{label:row.title,node:row.node,artifact:file},right:{label:source.title,node:source.node,artifact:right}})}>
                 <GitCompare size={14}/><span className="truncate">与 {source.title} 逐样本对照</span></Button>}
             </div>}
             {[...entry.attempts].reverse().map(id=>{
@@ -181,7 +187,7 @@ export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,on
       </div>}
     </Surface>
     <Surface title={pair?.right?'逐样本对照':'样本详情'} open={!!pair} sheet full onClose={()=>setPair(null)}>
-      {pair&&<SampleComparison {...pair} client={client} onReference={(ids,text)=>{setPair(null);setSelection(null);onReference(ids,text)}}/>}
+      {pair&&<SampleComparison {...pair} client={client} onReference={(ids,text,item)=>{setPair(null);setSelection(null);onReference(ids,text,item)}}/>}
     </Surface>
   </>;
 }

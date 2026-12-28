@@ -2,18 +2,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Inbox, MessageSquare, Search } from 'lucide-react';
 import type { AutonomyClient } from '../../autonomy/client';
 import { alignSamples, loadSamples, samplePrompt, searchSamples, type Sample, type SampleRow } from '../../autonomy/samples';
-import type { ArtifactBody, JournalEvent } from '../../autonomy/types';
+import { sampleObservation, type Reference, type SampleSource } from '../../autonomy/resultObservations';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { EmptyState, SectionTabs, SelectField } from '../ui/controls';
 import { StatusPill } from '../ui/primitives';
 
-type Source = { label: string; artifact: JournalEvent<ArtifactBody> };
 interface Props {
-  left: Source;
-  right?: Source;
+  left: SampleSource;
+  right?: SampleSource;
   client: AutonomyClient | null;
-  onReference: (ids: string[], prompt: string) => void;
+  onReference: Reference;
 }
 
 export function SampleComparison({ left, right, client, onReference }: Props) {
@@ -26,7 +25,7 @@ export function SampleComparison({ left, right, client, onReference }: Props) {
     let cancelled = false;
     setRows(null);
     setError('');
-    async function read(source: Source, side: string) {
+    async function read(source: SampleSource, side: string) {
       try {
         return await loadSamples(source.artifact, client);
       } catch (err) {
@@ -100,7 +99,8 @@ function SampleList({ rows, left, right, onReference }: Omit<Props, 'client'> & 
       </label>
       {!!selected.length && <Button variant="ghost" size="sm" onClick={() => {setSelected([]);setIncludeData(false)}}>清空选择</Button>}
       <Button disabled={!selected.length || tooLong}
-        onClick={() => onReference(right ? [left.artifact.id, right.artifact.id] : [left.artifact.id], prompt)}>
+        onClick={() => onReference(right ? [left.artifact.id, right.artifact.id] : [left.artifact.id], prompt,
+          sampleObservation(left, right, selected, includeData ? rows : undefined))}>
         <MessageSquare size={14}/>引用到 Lead{selected.length > 0 && ` · ${selected.length}`}
       </Button>
     </div>
