@@ -1,3 +1,6 @@
+import { logObservation } from '../../autonomy/logObservation';
+import type { Reference } from '../../autonomy/resultObservations';
+import { ObservationActions } from '../ObservationActions';
 import { SelectField } from '../ui/controls';
 import { changedChatLogin, metricName, metricValue, rejectionReason, taskActivity, taskInstruction, taskResult } from '../../autonomy/activity';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -10,6 +13,7 @@ import type { JournalEvent, MissionSnapshot, TaskRow } from '../../autonomy/type
 import { MISSION_STATE_META, TASK_STATE_META } from '../../autonomy/lineage';
 
 interface LogViewProps {
+  onReference?: Reference;
   snapshot: MissionSnapshot | null;
   filterHost: HTMLDivElement | null;
   timezone?: DisplayTimezone;
@@ -202,7 +206,8 @@ function CopyLog({ value }: { value: string }) {
   );
 }
 
-function Detail({ row, close, jump, wide, format }: {
+function Detail({ row, close, jump, wide, format, onReference }: {
+  onReference?: Reference;
   row: LogRow; close: () => void; jump: (id: string) => void; wide: boolean; format: TimeFormat;
 }) {
   const pane = useRef<HTMLDialogElement>(null);
@@ -219,6 +224,7 @@ function Detail({ row, close, jump, wide, format }: {
     return () => dialog.close();
   }, [wide, close]);
   const payload = JSON.stringify(row.detail, null, 2);
+  const item = useMemo(() => onReference && logObservation(row), [row, onReference]);
   const content = (
       <div className="flex h-full flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
@@ -228,6 +234,12 @@ function Detail({ row, close, jump, wide, format }: {
         </div>
         <div className="min-h-0 space-y-5 overflow-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
           <p className="text-copy-14">{row.message}</p>
+          {item && onReference && <details className="text-copy-13">
+            <summary className="cursor-pointer font-medium text-accent-ink">引用日志片段</summary>
+            <p className="mt-2 text-xs text-ink-2">请核对下方片段，原始记录不随引用发送。</p>
+            <pre className="my-2 max-h-36 overflow-auto whitespace-pre-wrap rounded-md bg-inset p-2 font-mono">{item.facts[0]}</pre>
+            <ObservationActions item={item} onReference={selected => { close(); onReference([], '', selected); }}/>
+          </details>}
           <dl className="grid grid-cols-[4rem_minmax(0,1fr)] gap-y-2 text-copy-13">
             <dt className="text-ink-2">时间</dt><dd className="font-mono">{format.stamp(row.time)} · {format.zone}</dd>
             <dt className="text-ink-2">级别</dt><dd className={levelStyle[row.level]}>{levelText[row.level]}</dd>
@@ -304,7 +316,7 @@ export function LogView(props: LogViewProps) {
   return <LogTable key={props.snapshot.mission.id} {...props} snapshot={props.snapshot} />;
 }
 
-function LogTable({snapshot,isDemo,connected,onJumpToNode,filterHost,timezone='Asia/Shanghai'}: LogViewProps & {snapshot: MissionSnapshot}) {
+function LogTable({snapshot,isDemo,connected,onJumpToNode,onReference,filterHost,timezone='Asia/Shanghai'}: LogViewProps & {snapshot: MissionSnapshot}) {
   const format = useMemo(() => timeFormat(timezone), [timezone]);
   const { clock, stamp, line } = format;
   const wide = useWideDetails();
@@ -461,7 +473,7 @@ function LogTable({snapshot,isDemo,connected,onJumpToNode,filterHost,timezone='A
         {display.length > count && <div className="flex justify-center py-3"><Button variant="outline" onClick={() => setCount((c) => c+500)}>显示更多</Button></div>}
       </div>
       </div>
-      {active && <Detail key={active.id} row={active} close={close} jump={onJumpToNode} wide={wide} format={format} />}
+      {active && <Detail key={active.id} row={active} close={close} jump={onJumpToNode} onReference={onReference} wide={wide} format={format} />}
     </section>
   );
 }
