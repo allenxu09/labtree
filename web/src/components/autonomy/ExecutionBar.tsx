@@ -196,8 +196,12 @@ export function ExecutionBar({
       else sessionStorage.setItem(observationKey,JSON.stringify(value));
     }catch {}
   };
-  const automatic=useMemo(()=>!message&&(embedded||leadOpen)&&selection===undefined&&text.trim()&&!text.startsWith('/')?
-    contextualize?.(text):undefined,[message,embedded,leadOpen,selection,text,contextualize]);
+  // Bind the view on the first keystroke. Pointer travel, changes of tab and later polls
+  // must not substitute a different measurement while the user is still writing.
+  const [draftView,setDraftView]=useState<{read?:typeof contextualize}>();
+  const reader=draftView?draftView.read:contextualize;
+  const automatic=useMemo(()=>!message&&(embedded||leadOpen)&&selection===undefined&&!text.startsWith('/')?
+    reader?.(text):undefined,[message,embedded,leadOpen,selection,text,reader]);
   const observation=message?undefined:selection??automatic;
   const capture=useRef<{key:string;value:string} | null>(null);
   async function saveObservation(item:Observation) {
@@ -226,9 +230,7 @@ export function ExecutionBar({
   const activeWork=managedWork.filter(w=>w.tasks.some(t=>!['done','failed','cancelled','interrupted'].includes(t.state)));
   const history=[...(snapshot.earlier??[]),...events];
   const items=new Map(history.filter(e=>e.kind==='observation').map(e=>[e.id,e.body as Observation]));
-  const cited=new Set(history.map(e=>e.body.observation).filter(Boolean));
   const conversation=history.filter(e=>
-    e.kind==='observation' ? !cited.has(e.id) :
     e.kind==='delivery' ? !e.body.batch || !managedWork.some(w=>w.id===e.body.work) :
     (e.kind==='sample'||e.kind==='sample_card') ? !!manager&&managedWork.some(w=>w.id===e.body.work) :
     e.kind==='native_result'||e.kind==='separator'||e.kind==='lead' || e.kind==='lead_reply' || (e.kind==='message'&&!e.body.targets?.length));
@@ -250,11 +252,14 @@ export function ExecutionBar({
     ...tasks.map(t=>({id:t.id,label:taskInstruction(t)||t.id,type:'任务'})),
   ];
   const selectedNode=observation?.node??focus;
-  const target=nodes.find(n=>n.id===selectedNode);
   const blocked=!message && (native?'请先退出原生终端':!provider||spec.mode==='manual'?'请先设置模型':
     !followUp&&!active?'正在结束当前任务':null);
   const needWorker=active && !personal && !linked && !workerRunning && !isDemo;
   const setText=(value:string)=>{
+    if(!message){
+      if(!value.trim())setDraftView(undefined);
+      else if(!text.trim())setDraftView({read:contextualize});
+    }
     setDrafts(d=>({...d,[recipient]:value}));
     try { if (value) sessionStorage.setItem(draftKey,value); else sessionStorage.removeItem(draftKey); } catch {}
   };
@@ -324,7 +329,7 @@ export function ExecutionBar({
   function card(item:Observation,id?:string){
     const draft=!id;
     return <ObservationCard item={item} automatic={draft&&!!automatic}
-      onUse={!busy&&!message?(value)=>{pin(value);composer.current?.focus()}:undefined}
+      onUse={!busy&&!message?(value)=>{pin(value);setReferencing(false);composer.current?.focus()}:undefined}
       onRemove={draft&&!busy?()=>pin(null):undefined}
       onRestore={hasRecords&&item.kind==='chart'&&item.metric&&nodes.some(n=>n.id===item.node)?()=>onRestore(item):undefined}
       onExplore={onExplore&&(()=>onExplore(item,id))}/>;
@@ -393,8 +398,6 @@ export function ExecutionBar({
               <span className="shrink-0 text-ink-2">{draw?draw.completed+' / '+draw.count+' · '+draw.mechanisms+' 种机制 · 新增 '+draw.new:'已完成 '+done+' / '+group.tasks.length}</span><ChevronRight size={14}/>
             </button>
           }
-          if(event.kind==='observation')return <div key={event.id}>{card(event.body,event.id)}</div>;
-          const evidence=items.get(event.body.observation);
           if(event.kind==='separator')return <div key={event.id} className="flex items-center gap-3 text-xs text-ink-2 before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">{event.body.text}</div>;
           const mine=event.kind==='lead'||(event.kind==='message'&&event.source==='human');
           const task=mine?tasks.find(t=>t.origin===event.id):jobs.get(event.body.task);
@@ -430,7 +433,6 @@ export function ExecutionBar({
             <div className={cn('min-w-0 break-words',mine?'max-w-[90%] rounded-2xl bg-hover px-4 py-2.5':'w-full')}>
               <MarkdownView text={answer}/>
             </div>
-            {evidence&&card(evidence,event.body.observation)}
             {mine&&manager&&!ongoing&&<button className="inline-flex items-center gap-1 text-xs text-ink-2 hover:text-ink [@media(hover:hover)]:opacity-0 group-hover/entry:opacity-100 focus:opacity-100"
               onClick={()=>revise('fork',event.id)} disabled={busy}><GitBranch size={13}/>从这里分叉</button>}
             {event.body.targets?.length>0&&<span className="text-xs text-ink-2">
@@ -448,7 +450,7 @@ export function ExecutionBar({
             {failed&&<div className="flex flex-wrap items-center justify-end gap-2 text-copy-13 text-ink-2">
               {changedChatLogin(snapshot,task)?'上次未通过验证，已切换到本机对话':task.summary||'上次请求未完成'}
               {!text&&!references.length&&!busy&&!message&&event.source==='human'&&['discuss','suggest'].includes(event.body.intent)&&
-                <button className="text-accent-ink hover:underline" onClick={()=>{fill(answer,event.body.targets);pin(evidence??null)}}>填回输入框</button>}
+                <button className="text-accent-ink hover:underline" onClick={()=>{fill(answer,event.body.targets);pin(items.get(event.body.observation)??null)}}>填回输入框</button>}
             </div>}
             {mentioned.length>0&&<div className="flex flex-wrap gap-2">
               {mentioned.map(n=><Button key={n.id} size="sm" variant="outline" title={n.title}
@@ -469,7 +471,16 @@ export function ExecutionBar({
           onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();setReferencing(false);composer.current?.focus()}}}/>
           <Button size="sm" variant="ghost" onClick={()=>{setReferencing(false);composer.current?.focus()}}>完成</Button>
         </div>
-        <div className="max-h-[32dvh] overflow-y-auto">
+        <div className="max-h-[min(52dvh,450px)] overflow-y-auto overscroll-contain">
+          {!message&&!query&&observation&&<div className="my-1">{card(observation)}</div>}
+          {!message&&!query&&selection!==undefined&&contextualize&&<button type="button" className="lt-menu-item text-copy-13"
+            onClick={()=>{pin(undefined);setDraftView({read:contextualize})}}>跟随当前画面</button>}
+          {!message&&items.size>0&&<details className="text-copy-13">
+            <summary className="flex min-h-8 cursor-pointer items-center gap-1 px-2 text-ink-2"><History size={14}/>之前的观察</summary>
+            <div className="grid gap-1">{[...items].reverse().filter(([,o])=>
+              (o.title+' '+o.summary).toLowerCase().includes(query.trim().toLowerCase())).map(([id,o])=>
+              <div key={id}>{card(o,id)}</div>)}</div>
+          </details>}
           {manager&&manager.index.providers.filter(p=>providerName[p].toLowerCase().includes(query.toLowerCase())).map(p=>
             <button key={p} className="lt-menu-item text-copy-13" onClick={()=>{setText('@'+p+' '+text.replace(/^@/,''));setReferencing(false);composer.current?.focus()}}>
               <Bot size={14}/>{providerName[p]}<span className="ms-auto text-ink-2">邀请协作</span>
@@ -502,19 +513,7 @@ export function ExecutionBar({
         <span className="break-words">{notice}</span><button onClick={()=>setNotice('')} aria-label="关闭提示"><X size={14}/></button>
       </div>}
       <form onSubmit={send} className="rounded-xl border border-line-strong bg-surface p-2 shadow-btn focus-within:border-ink-3">
-        {observation&&<div className="mb-1">{card(observation)}</div>}
-        {(references.length>0||target||message)&&<div className="flex flex-wrap items-center gap-1 px-1 pb-1 text-copy-13 text-ink-2">
-          {target&&!observation&&<button type="button" className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded px-1 tabular-nums hover:bg-hover" title={target.title}
-            onClick={()=>open(hasRecords?'overview':'explore',target.id)}>
-            <GitBranch size={13} className="shrink-0"/>
-            <span className="truncate">{versionCaption(target.title).tag||target.title}</span>
-            {runProgress(target)&&<span className="shrink-0">· {runProgress(target)}</span>}
-            {!!target.queue?.running&&<span className="ms-1 inline-flex shrink-0 items-center gap-1.5 text-green">
-              <span className="size-1.5 rounded-full bg-current"/>
-              {target.queue.step!=null ? '运行中 '+target.queue.step+'/'+target.queue.steps+' 步' : target.queue.running+' 项运行中'}
-            </span>}
-            <ChevronRight size={13} className="shrink-0 text-ink-3"/>
-          </button>}
+        {(references.length>0||message)&&<div className="flex flex-wrap items-center gap-1 px-1 pb-1 text-copy-13 text-ink-2">
           {message&&<span className="truncate">给任务留言 · {message.id}</span>}
           {references.map(id=><button key={id} type="button" onClick={()=>toggle(id)} className="flex max-w-52 items-center gap-1 rounded-md bg-hover px-2 py-1">
             <span className="truncate">@{refs.find(r=>r.id===id)?.label||id}</span><X size={12}/></button>)}
@@ -532,7 +531,7 @@ export function ExecutionBar({
           }}
           onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();e.currentTarget.form?.requestSubmit()}}}/>
         <div className="mt-1 flex min-w-0 items-center gap-1">
-          {!message&&<Button type="button" variant="ghost" size="icon" aria-label="引用项目资料" title="引用项目资料"
+          {!message&&<Button type="button" variant="ghost" size="icon" aria-label="引用项目资料" title="查看当前画面、引用资料或邀请协作"
             onClick={()=>{setQuery('');setReferencing(!referencing)}}><AtSign size={16}/></Button>}
           <button type="button" onClick={manager?()=>manager.show('switch'):onSettings} title={manager?'切换负责人或模型':'模型设置'} aria-label={manager?'切换负责人或模型':'模型设置'}
             className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-copy-13 hover:bg-hover">

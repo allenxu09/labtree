@@ -29,7 +29,7 @@ export function ObservationCard({item,automatic,onRestore,onUse,onExplore,onRemo
       <button type="button" className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 px-1 text-left"
         aria-expanded={open} onClick={()=>setOpen(v=>!v)} title={item.summary}>
         <ChevronRight size={14} className={'shrink-0 text-ink-2 '+(open?'rotate-90':'')}/>
-        <span className="shrink-0 text-ink-2">{automatic?'当前图表':onRemove?'已固定':'引用'}</span>
+        <span className="shrink-0 text-ink-2">{automatic?'当前画面':onRemove?'已固定':'引用'}</span>
         <span className="truncate font-medium">{item.title}</span>
       </button>
       {automatic&&onUse&&<Button type="button" variant="ghost" size="icon" aria-label="固定这份观察" title="固定这份观察"
