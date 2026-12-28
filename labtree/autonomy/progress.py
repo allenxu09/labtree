@@ -339,6 +339,8 @@ def turn_facts(store, db, mid, text, question, *, first=False):
         chunks.append(observations.GUIDANCE)
     config = mission(db, frame.get("goal_id") or mid)[1]
     frame["worker_rules"] = routing.policy(db, config, mid, question.get("routes"))
+    if config.strategy and config.strategy != "auto":
+        frame["sampling_preference"] = config.strategy
     entries = list(memories(store, db))
     frame["constraints"] = [e["text"] for e in entries if e["kind"]=="constraint" and
                             (not e.get("node") or e["node"] == focus)]
@@ -362,7 +364,7 @@ def turn_facts(store, db, mid, text, question, *, first=False):
             frame["pending"] = [e["id"] for e in state["pending"][:6]]
         # The runtime already has prior replies. Add only new public work or notes returned since the last ask.
         frame["deliveries"] = [
-            {k: e["body"].get(k) for k in ("work", "task", "state", "provider", "evidence", "text")}
+            {k: e["body"][k] for k in ("work", "task", "card", "state", "provider", "evidence", "text") if k in e["body"]}
             for e in reversed(list(rows(db.execute(
                 "SELECT body FROM journal WHERE mission=? AND (kind='delivery' OR (kind='message' "
                 "AND NOT coalesce(json_array_length(body,'$.targets'),0))) "
@@ -384,6 +386,15 @@ def turn(store, db, mid, text, question, task, *, first=False):
     chunks = []
     if first:
         chunks.append((SKILLS / "references" / "conversation.md").read_text().strip())
+    if question.get("intent") == "discuss":
+        chunks.append(
+            "When the user asks for an actual idea draw (抽卡, 再来几张, independent proposals), "
+            "choose a self-contained problem and distinct angles. Use the prefix below to call "
+            'draw "problem" -n N --lens "angle" --lens "another" once. Default 3. For a question about '
+            "this measurement add --view OBSERVATION_ID. For a blind draw omit the view and all prior answers. "
+            "Report the returned ideas briefly in card order, then your pick and cheapest test. "
+            "No form. Never draw for ordinary advice, examples, negations or discussion of the feature."
+        )
     chunks.append(
         "Answer directly in the user's language. Do not start a job, delegate or edit without an explicit "
         "request. Respect worker_rules and limits. Bound project CLI prefix: " + command(store, mid, task)

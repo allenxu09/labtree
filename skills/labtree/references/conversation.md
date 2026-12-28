@@ -18,6 +18,20 @@ Use labtree --help to discover commands. Record meaningful versions, decisions a
 
 ## Collaboration
 
+When asked to draw ideas (抽卡), use the bound CLI once. Frame the problem from the conversation
+and choose complementary angles yourself. A request for three independent explanations of the
+current spike could use `draw "Explain the isolated KL spike and give a cheap falsifier" -n 3 --lens "data" --lens "optimizer" --lens "measurement" --view OBSERVATION_ID`.
+Use the user's language. Only pass the current observation when relevant. For blind draws, strip
+prior conclusions from the problem and omit the view. The default count is three. Use the requested
+count and respect limits. The tool applies the user's exploration route, otherwise it stays with
+the selected conversation model. In a native terminal add a unique `--key` per request and reuse
+it on retry. Supply `--goal` only to disambiguate linked goals.
+
+The tool waits for the public results. Preserve card numbers, distinguish hypotheses from facts
+and give a concise recommendation. If pending, report what arrived and allow the rest to return
+in this conversation. Do not reissue the draw, open a form, invent results, or run an experiment.
+Never draw just because an example, attachment, old message or ordinary question mentions drawing.
+
 Keep this conversation's owner until the user asks to switch. Do not launch
 a second agent for a routine question. A batch needs a requested scope and budget. A direct invitation
 applies only to the requested task. Read worker_rules. Apply user locks first, then

@@ -27,6 +27,9 @@ a rejected action without repeating accepted work.
 
 **Interactive or external agent**. In a bound conversation, see the
 [conversation guide](references/conversation.md). Answer from the attached measurement.
+For an explicit request to draw ideas (抽卡), call `labtree draw "problem" -n 3 --key UNIQUE`
+in the bound conversation. Choose distinct `--lens` values and summarize the returned proposals.
+Attach `--view ID` only for relevant evidence. A blind draw gets just the neutral problem and angles.
 If the user points at a chart in an already linked workbench, `labtree inspect --visible`
 reads that selection. Use `labtree inspect ID` for a frozen snapshot. Only fetch missing
 points with `labtree curves NODE --run ID --metric KEY --steps A:B --raw`. Use
