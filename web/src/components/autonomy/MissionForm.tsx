@@ -38,7 +38,7 @@ const fields: { key: keyof Budget; label: string; min: number; step?: number }[]
   { key: 'cost_usd', label: '费用（美元）', min: 0, step: 0.01 },
 ];
 
-const defaults: Budget = { seconds: 3600, parallel: 2, runs: 20, turns: 30, task_seconds: 900, gpus: 0, gpu_hours: null, cost_usd: null };
+const defaults: Budget = { seconds: 3600, parallel: null, runs: 20, turns: 30, task_seconds: 900, gpus: 0, gpu_hours: null, cost_usd: null };
 
 export function MissionForm({
   client, availableProviders, isDemo, scope, index, onboarding, ideas, mission, onCreate, onUpdate, onClose, onNew,
@@ -90,7 +90,7 @@ export function MissionForm({
   const login = !isDemo && !index?.agy_local && onboarding && index?.project?.path && providers.includes('agy')
     ? autonomyCli(index.project.path, onboarding) + 'login agy' : '';
   const budgetLabel = ['本轮预算', effective.seconds == null ? '不限时' : +(effective.seconds / 60).toFixed(2)+' 分钟',
-    '并行 '+effective.parallel+' 项', effective.gpus ? effective.gpus+' GPU' : ''].filter(Boolean).join(' · ');
+    effective.parallel ? '并行 '+effective.parallel+' 项' : '不限并发', effective.gpus ? effective.gpus+' GPU' : ''].filter(Boolean).join(' · ');
   const [error, setError] = useState<string | null>(null);
   const manual = mode === 'manual';
   const instruction = manual ? '' : budget.instruction;

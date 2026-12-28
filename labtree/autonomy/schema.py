@@ -73,7 +73,7 @@ MAX_PARALLEL = 64
 
 class Budget(Model):
     seconds: int | None = Field(default=3600, gt=0)
-    parallel: int | None = Field(default=2, ge=1, le=MAX_PARALLEL)
+    parallel: int | None = Field(default=None, ge=1, le=MAX_PARALLEL)
     runs: int | None = Field(default=20, ge=0)
     turns: int | None = Field(default=30, ge=0)
     task_seconds: int = Field(default=900, gt=0)
