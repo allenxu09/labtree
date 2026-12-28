@@ -233,6 +233,7 @@ def summarize(view):
                     states[idea] = {
                         "status": "recheck" if e.get("review") else outcome,
                         "ref": e["id"],
+                        "run": body.get("run"),
                         "text": body["text"],
                     }
     for job in tasks.values():
@@ -245,6 +246,7 @@ def summarize(view):
             "failed": "implementation_failed",
             "done": "insufficient",
             "cancelled": "deferred",
+            "interrupted": "implementation_failed",
         }.get(job["state"], "testing")
         states[idea] = {"status": status, "run": job["id"]}
     names = {}
@@ -264,11 +266,18 @@ def summarize(view):
         members = [tasks[m["task"]] for m in body["members"] if m["task"] in tasks]
         refs = [i for t in members for i in by_task.get(t["id"], [])]
         distinct = {normalize(states[i]["mechanism"]) for i in refs} - {""}
-        novel = {
-            k
-            for k in distinct
-            if earliest[k] > event["seq"] and any(ideas[i]["seq"] == earliest[k] for i in refs)
-        }
+        novel = set()
+        conclusive = set()
+        observations = set()
+        for ident in refs:
+            state = states[ident]
+            key = normalize(state["mechanism"])
+            if key and earliest[key] == ideas[ident]["seq"] > event["seq"]:
+                novel.add(key)
+                state["new"] = True
+            if state["status"] in ("verified", "refuted") and state.get("run"):
+                conclusive.add(ideas[ident]["source"])
+                observations.add(state["run"])
         finished = sum(t["state"] in ("failed", "interrupted", "done", "cancelled") for t in members)
         count = Counter(states[i]["status"] for i in refs)
         batches.append(
@@ -278,7 +287,7 @@ def summarize(view):
                 "method": body.get("method")
                 or (
                     "多视角"
-                    if body["perspectives"]
+                    if any(member.get("perspective") for member in body["members"])
                     else "独立采样"
                     if body["context"] == "fresh"
                     else "定向探索"
@@ -286,7 +295,10 @@ def summarize(view):
                 "instruction": body["instruction"],
                 "count": body["count"],
                 "completed": finished,
-                "failures": sum(t["state"] == "failed" for t in members),
+                "attempts": sum(t.get("started") is not None for t in members),
+                "conclusive_attempts": len(conclusive),
+                "observations": len(observations),
+                "failures": sum(t["state"] in ("failed", "interrupted") for t in members),
                 "ideas": refs,
                 "mechanisms": len(distinct),
                 "new": len(novel),

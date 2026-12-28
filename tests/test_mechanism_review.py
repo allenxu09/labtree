@@ -52,3 +52,46 @@ class MechanismReviewTest(unittest.TestCase):
         self.assertEqual(len(self.pool()["ideas"]), 6)
         self.send("idea", text="A new spelling", mechanism="Chain of Thought")
         self.assertTrue(any("曾用分类" in c["reason"] for c in self.pool()["candidates"]))
+
+    def test_shared_probe_counted_once_while_both_predictions_get_their_outcome(self):
+        from labtree.autonomy import insights, service
+        from labtree.autonomy.schema import Access, Idea, Target
+        from labtree.autonomy.storage import authorize, database
+
+        authorize(self.store, Access(
+            providers=["codex"], targets={"local": Target(commands={"tilt": ["fixture_only"]})},
+        ))
+        self.start(providers=["codex"])
+        self.send("sample", instruction="One test", method="contrast", count=3,
+                  routes=[{"provider": "codex", "model": "test-model", "perspective": "cost"}])
+        first, failed, _ = self.state()["tasks"]
+        with database(self.store) as db:
+            for job, state in ((first, "done"), (failed, "failed")):
+                db.execute("UPDATE tasks SET started=created,state=? WHERE id=?", (state, job["id"]))
+            a, b = [
+                service.apply(self.store, db, self.mid, Idea(text=label, mechanism=label), source=first["id"])
+                for label in ("width", "mass")
+            ]
+        protocol = self.send("protocol", name="angle", dataset_version="v1", directions={"tilt": "max"})
+        run = self.send("dispatch", kind="run", idea=a, command="tilt", instruction="fixture", protocol=protocol)
+        with database(self.store) as db:
+            db.execute("UPDATE tasks SET started=created,state='done' WHERE id=?", (run,))
+        score = self.send("score", run=run, protocol=protocol, values={"tilt": 30})
+        self.send("verification", predictions={a: "high", b: "low"}, outcomes={a: "verified", b: "refuted"},
+                  text="fixture", evidence=[score])
+        batch = self.pool()["batches"][0]
+        self.assertEqual((batch["count"], batch["attempts"], batch["failures"]), (3, 2, 1))
+        self.assertEqual((batch["mechanisms"], batch["new"]), (2, 2))
+        self.assertEqual((batch["observations"], batch["conclusive_attempts"]), (1, 1))
+        self.assertEqual(batch["outcomes"], {"verified": 1, "refuted": 1})
+        group, = insights.strategies(self.state())["strategies"]
+        self.assertEqual((group["method"], group["model"], group["perspective"]), ("contrast", "test-model", "cost"))
+        self.assertEqual(group["refs"]["observations"], [run])
+        self.assertEqual(group["refs"]["conclusive_attempts"], [first["id"]])
+        self.assertEqual(group["counts"]["new_mechanisms"], 2)
+        self.send("protocol", name="angle", dataset_version="v2", supersedes=protocol)
+        view = self.state()
+        with database(self.store, write=False) as db:
+            exploration.annotate(self.store, db, view)
+        self.assertEqual(view["exploration"]["batches"][0]["conclusive_attempts"], 0)
+        self.assertEqual(insights.strategies(view)["strategies"][0]["counts"]["observations"], 0)

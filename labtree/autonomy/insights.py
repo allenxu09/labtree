@@ -130,10 +130,11 @@ def strategies(view):
     task_groups = {}
     mechanism_groups = defaultdict(list)
     samples = {}
+    methods = {batch["id"]: batch["method"] for batch in pool["batches"]}
     for e in events:
         if e["kind"] == "sample":
             for member in e["body"]["members"]:
-                samples[member["task"]] = member["perspective"]
+                samples[member["task"]] = (member["perspective"], methods[e["id"]])
 
     def group(key):
         if key not in groups:
@@ -141,6 +142,10 @@ def strategies(view):
                 k: set()
                 for k in (
                     "tasks",
+                    "attempts",
+                    "conclusive_attempts",
+                    "observations",
+                    "new_mechanisms",
                     "ideas",
                     "mechanisms",
                     "nodes",
@@ -171,16 +176,19 @@ def strategies(view):
         if job["kind"] == "run":
             continue
         strategy, model = execution.get(ident, ("auto", ""))
-        lens = samples.get(ident, "")
+        lens, method = samples.get(ident, ("", ""))
         key = (
             strategy,
             job["provider"] or job["request"]["provider"],
-            model,
+            model or job["request"].get("model", ""),
             job["request"]["context"],
             lens,
+            method,
         )
         task_groups[ident] = key
         group(key)["tasks"].add(ident)
+        if ident in samples and job.get("started") is not None:
+            group(key)["attempts"].add(ident)
 
     def lineage(ident):
         pending = [ident]
@@ -199,7 +207,7 @@ def strategies(view):
             if event["source"] in task_groups:
                 origins.add(task_groups[event["source"]])
             elif not body.get("replaces"):
-                origins.add(("manual", "human", "", "", ""))
+                origins.add(("manual", "human", "", "", "", ""))
         return origins
 
     for idea in view["ideas"]:
@@ -209,12 +217,22 @@ def strategies(view):
         normalized = exploration.normalize(result["mechanism"])
         if normalized:
             mechanism_groups[normalized].append(ident)
+        # A derivative may credit multiple ancestors, but only the originating draw earned this yield.
+        source = idea["source"]
+        if source in samples and source in task_groups:
+            direct = group(task_groups[source])
+            if result.get("new"):
+                direct["new_mechanisms"].add(normalized)
+            if result["status"] in ("verified", "refuted") and result.get("run"):
+                direct["conclusive_attempts"].add(source)
         for k in origins:
             group(k)["ideas"].add(ident)
             if result["status"] in ("verified", "refuted", "recheck", "implementation_failed"):
                 group(k)[result["status"]].add(ident)
             if result.get("run"):
                 group(k)["runs"].add(result["run"])
+                if result["status"] in ("verified", "refuted"):
+                    group(k)["observations"].add(result["run"])
             if normalized:
                 group(k)["mechanisms"].add(normalized)
     nodes = {}
@@ -260,7 +278,7 @@ def strategies(view):
     result = []
     for key, g in groups.items():
         result.append(
-            dict(zip(("strategy", "provider", "model", "context", "perspective"), key))
+            dict(zip(("strategy", "provider", "model", "context", "perspective", "method"), key))
             | {
                 "counts": {name: len(ids) for name, ids in g.items()},
                 "refs": {name: sorted(ids) for name, ids in g.items()},

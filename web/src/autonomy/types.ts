@@ -396,10 +396,12 @@ export interface DrawPreview extends Required<DrawRoute> {
 }
 export interface Draw {
   id:string; work?:string; instruction:string; method:string; count:number; completed:number;
-  failures:number; ideas:string[]; mechanisms:number; new:number; unclassified:number; outcomes:Partial<Record<Outcome,number>>;
+  attempts?:number; conclusive_attempts?:number; observations?:number;
+  failures:number; ideas:string[]; mechanisms:number; new:number; unclassified:number;
+  outcomes:Partial<Record<Outcome | 'untested' | 'recheck',number>>;
 }
 export interface Exploration {
-  ideas:Record<string,{mechanism:string;status:Outcome|'untested'|'recheck';ref?:string;text?:string}>;
+  ideas:Record<string,{mechanism:string;status:Outcome|'untested'|'recheck';ref?:string;text?:string;run?:string|null;new?:boolean}>;
   batches:Draw[];
   mechanisms:Record<string,number>;
   candidates?: {left:string; right:string; reason:string}[];
@@ -457,12 +459,17 @@ export interface BudgetPreviewResponse {
 
 export interface StrategyInsight {
   strategy: string;
+  method?: string;
   provider: string;
   model: string;
   context: string;
   perspective: string;
   counts: {
     tasks: number;
+    attempts?: number;
+    conclusive_attempts?: number;
+    observations?: number;
+    new_mechanisms?: number;
     ideas: number;
     mechanisms: number;
     nodes: number;
