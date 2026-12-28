@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import { ChartSeriesPanel, type SeriesListProps } from './Sidebar';
 import { Button } from './ui/button';
+import { emaSmooth } from '../lib/chartInspection';
 import { metricLabel } from '../lib/experimentData';
 import { armLabel, regimeLabel } from '../lib/aliases';
 import { publishHoverReadout } from '../lib/hoverStore';
@@ -43,16 +44,6 @@ interface SeriesStats {
   max: number;
   mean: number;
   count: number;
-}
-
-function emaSmooth(points: CurvePoint[], alpha: number): CurvePoint[] {
-  if (alpha <= 0.01 || points.length <= 2) return points;
-  let prev = points[0].value;
-  return points.map((p, i) => {
-    if (i === 0) return p;
-    prev = alpha * prev + (1 - alpha) * p.value;
-    return { ...p, value: prev };
-  });
 }
 
 function fmtNum(val: number, unit: string): string {

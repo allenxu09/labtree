@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { inspectChart } from '../src/lib/chartInspection.ts';
+import { observationText } from '../src/lib/observation.ts';
+
+const metric = { key: 'train/kl', label: 'KL', unit: '' };
+const series = (id, values, regime = '') => ({
+  id, arm: id, regime, metrics: { [metric.key]: values.map(([step, value, n = 1]) => ({step, value, n})) },
+});
+const select = (visible, extra = {}) => ({
+  node: {id:'v7', title:'GRAZE'}, metric, mode:'grouped', smoothing:0, logScale:false,
+  visible, label:s => s.id, runs:[], ...extra,
+});
+
+test('a KL peak keeps exact neighbours, the chosen series and the same-step contrast after refresh', () => {
+  const a = series('passing_s43', [[27,.029944],[28,.063844],[29,.014011]]);
+  const b = series('graze_s43', [[28,.006877]]);
+  const view = select([b,a], {smoothing:.5, source:'panel', runs:[
+    {id:'panel/a', arm:a.arm, regime:'', seed:'43',config:{probe_layer:27}},
+    {id:'panel/b', arm:b.arm, regime:'', seed:'',config:{probe_layer:27}},
+  ]});
+  const {observation, rows} = inspectChart(view, {start:28, end:28, focus:a.id});
+  const snapshot = observationText(observation);
+  assert.deepEqual(observation.series, [a.id,b.id]);
+  assert.equal(rows[0].delta, '+0.056967');
+  assert.equal(rows[1].value, '0.063844');
+  assert.equal(rows[1].displayed, '0.046894');
+  assert.match(snapshot, /局部峰值/);
+  assert.match(snapshot, /Step 27 0.029944.*\+0.0339.*Step 29 0.014011.*-0.049833/);
+  assert.match(snapshot, /Seed 43（名称标记）/);
+  assert.match(snapshot, /probe_layer=27/);
+  a.metrics[metric.key][1].value = 99;
+  view.runs[0].config.probe_layer = 42;
+  assert.equal(observationText(observation),snapshot);
+});
+
+test('a range compares only common samples and distinguishes missing points from a measured zero', () => {
+  const a = series('a', [[0,0],[3,2],[6,10]]);
+  const b = series('b', [[0,3],[1,99],[3,1]]);
+  const c = series('c', [[3,4]], 'another');
+  const {rows, observation} = inspectChart(select([a,b,c,series('none',[])]), {start:0,end:6});
+  assert.deepEqual(observation.steps,[0,6]);
+  assert.equal(rows[0].value,'4');
+  assert.equal(rows[0].min,'Step 0 0');
+  assert.equal(rows[1].delta,'-1 · 2 步');
+  assert.equal(rows[1].trend,'端点缺测');
+  assert.equal(rows[2].delta,'条件不同');
+  assert.equal(rows[3].value,'缺测');
+  const missing = inspectChart(select([a,b]),{start:1,end:1,focus:'a'});
+  assert.equal(missing.rows[0].value,'缺测');
+  assert.equal(missing.rows[1].delta,'无共同点');
+});
+
+test('the grouped point count is independent of which Seeds supplied it', () => {
+  const data = series('arm', [[28,1,2]]);
+  const runs = [0,43].map(seed => ({arm:'arm', regime:'', id:String(seed), seed:'', config:{seed}}));
+  const runSeries = [series('0',[[28,0],[28,2]]),series('43',[[29,8]])];
+  const pin = {start:28,end:28};
+  const grouped = inspectChart(select([data],{runs,runSeries}),pin).rows[0];
+  assert.equal(grouped.seed,'均值 n=2 · Seed 0、Seed 43 缺测');
+  const single = inspectChart(select([runSeries[0]],{runs,runSeries,mode:'seeds'}),pin).rows[0];
+  assert.equal(single.seed,'Seed 0');
+  assert.equal(single.value,'2');
+});
