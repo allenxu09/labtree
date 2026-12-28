@@ -78,6 +78,18 @@ def context(store, *, thread=None, visible=False):
         }
         if selected:
             result.update(thread=thread, channel=channel, mode=selected.get("mode"))
+            result["cursor"] = db.execute(
+                "SELECT coalesce(max(seq),0) FROM journal WHERE mission=?", (channel,)
+            ).fetchone()[0]
+            _, owner = mission(db, channel)
+            if owner.providers:
+                provider = owner.providers[0]
+                result["agent"] = {
+                    "provider": provider,
+                    "model": owner.models.get(provider, ""),
+                    "effort": owner.efforts.get(provider, ""),
+                }
+            result["native_agent"] = access.native_agent and not owner.ideas_only
             goals = selected["goals"] or [channel]
         else:
             # Titles can be inferred from private prompts. Only return public associations.
@@ -115,7 +127,10 @@ def context(store, *, thread=None, visible=False):
                     "open_tasks": [
                         dict(t)
                         for t in db.execute(
-                            "SELECT id,kind,state,node FROM tasks WHERE mission=? AND kind!='lead' "
+                            "SELECT id,kind,state,node,json_extract(request,'$.role') AS role,"
+                            "coalesce(provider,json_extract(request,'$.provider')) AS provider,"
+                            "json_extract(request,'$.model') AS model "
+                            "FROM tasks WHERE mission=? AND kind!='lead' "
                             "AND state NOT IN ('done','failed','interrupted','cancelled') ORDER BY created",
                             (mid,),
                         )
