@@ -16,7 +16,7 @@ test('a KL peak keeps exact neighbours, the chosen series and the same-step cont
   const a = series('passing_s43', [[27,.029944],[28,.063844],[29,.014011]]);
   const b = series('graze_s43', [[28,.006877]]);
   const view = select([b,a], {smoothing:.5, source:'panel', runs:[
-    {id:'panel/a', arm:a.arm, regime:'', seed:'43',config:{probe_layer:27}},
+    {id:'panel/a', arm:a.arm, regime:'', seed:'43',config:{probe_layer:27,access_key:'PRIVATE',model:'/PRIVATE/dir',cmd:'private script'}},
     {id:'panel/b', arm:b.arm, regime:'', seed:'',config:{probe_layer:27}},
   ]});
   const {observation, rows} = inspectChart(view, {start:28, end:28, focus:a.id});
@@ -29,6 +29,7 @@ test('a KL peak keeps exact neighbours, the chosen series and the same-step cont
   assert.match(snapshot, /Step 27 0.029944.*\+0.0339.*Step 29 0.014011.*-0.049833/);
   assert.match(snapshot, /Seed 43（名称标记）/);
   assert.match(snapshot, /probe_layer=27/);
+  assert.doesNotMatch(snapshot, /private/i);
   a.metrics[metric.key][1].value = 99;
   view.runs[0].config.probe_layer = 42;
   assert.equal(observationText(observation),snapshot);

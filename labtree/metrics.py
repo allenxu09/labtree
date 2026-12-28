@@ -436,9 +436,9 @@ def _read_run_extras(run: ExperimentRun) -> tuple[dict[str, Any], str]:
         cmd_file = run.path / "command.txt"
         if cmd_file.is_file() and not cmd_file.is_symlink():
             try:
-                command = cmd_file.read_text(encoding="utf-8").strip().splitlines()[0][:240]
-            except Exception:
-                pass
+                command = cmd_file.read_text(encoding="utf-8").strip().partition("\n")[0][:240]
+            except (OSError, UnicodeError):
+                command = ""
     return config, command
 
 

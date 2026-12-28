@@ -18,7 +18,12 @@ export function difference(delta: number, unit: string) {
 }
 
 export function configText(config: Runs[number]['config']) {
-  return Object.entries(config ?? {}).map(([k, v]) => k + '=' + v).join(', ');
+  // Probe metadata can come directly from a launcher. Never include arbitrary strings or commands.
+  return Object.entries(config ?? {}).filter(([key,value])=>{
+    if (/secret|passw|auth|token$|api.?key|access.?key|private|credential|cookie|cmd|command|path|dir$/i.test(key))return false;
+    return typeof value==='number'||typeof value==='boolean'||
+      (typeof value==='string'&&/^[\w.+:%-]{1,64}$/.test(value));
+  }).map(([k, v]) => k + '=' + v).join(', ');
 }
 
 export function measurementSource(run: Runs[number]) {
