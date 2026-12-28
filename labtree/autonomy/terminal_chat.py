@@ -142,7 +142,7 @@ def run(store, mid, ident=None, *, native=False, observation=None):
         else:
             click.echo("未附带观察。")
 
-    if selection:
+    if selection and not native:
         show_selection()
 
     def enter_native():
@@ -151,8 +151,6 @@ def run(store, mid, ident=None, *, native=False, observation=None):
             click.echo(
                 "原生界面打开时，网页暂停发送。" + ("退出后同步 agy 的新问答。" if provider == "agy" else "")
             )
-            if selection and provider=="agy":
-                click.echo(f"agy 不自动发送。粘贴观察，或请它运行 labtree inspect {selection['id']}。")
             native_chat.handoff(store, mid, ident, observation=(selection or {}).get("id"))
             selection = None
             click.secho("已返回双向同步对话。", fg="green")

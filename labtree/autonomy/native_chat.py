@@ -7,11 +7,12 @@ import json
 import shlex
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from labtree.store import LabTreeStore
 
-from . import agy_acp, goal_chat, observations, progress
+from . import agy_acp, agy_view, goal_chat, observations, progress
 from .storage import database, encode, key, mission, record
 
 
@@ -127,10 +128,20 @@ def _agy_import(store, mid, ident, run_id, before, after):
         _, spec = mission(db, mid)
         if goal_chat.check(store, mid, spec, ident) != "agy":
             return
+        shared = [observations.resolve(db, mid, row[0]) for row in db.execute(
+            "SELECT json_extract(body,'$.observation') FROM journal WHERE mission=? AND kind='native_view' "
+            "AND json_extract(body,'$.run')=? ORDER BY seq", (mid, run_id)
+        )]
         for pair in after[len(before) :]:
             text = pair["question"].removeprefix("/plan ").strip()
+            selected = None
+            for item in shared:
+                injected = agy_view.message(item)
+                if injected in text:
+                    text = text.replace(injected, "").strip()
+                    selected = item
             if text:
-                q = _question(db, mid, ident, "agy", run_id, text)
+                q = _question(db, mid, ident, "agy", run_id, text, selected)
                 if pair["answer"]:
                     _answer(db, mid, "agy", q, pair["answer"])
 
@@ -185,10 +196,16 @@ def handoff(store, mid, ident, *, observation=None):
                 argv += ["--model", spec.models[provider]]
             if spec.efforts.get(provider):
                 argv += ["--effort", spec.efforts[provider]]
+            auto_view = provider == "agy" and workspace
+            context = agy_view.during_handoff(cwd, env, run_id, ident, observation) if auto_view else nullcontext(False)
             try:
-                result = subprocess.run(argv, cwd=cwd, env=env, check=False)
+                with context as attached:
+                    if provider=="agy" and observation and not attached:
+                        print(f"保留原项目配置。可让 agy 运行 labtree inspect {observation} 读取本次观察。")
+                    result = subprocess.run(argv, cwd=cwd, env=env, check=False)
             finally:
                 if provider == "agy":
+                    path.with_suffix(".view").unlink(missing_ok=True)
                     _agy_import(store, mid, ident, run_id, before, _history(session, cwd, env))
             if result.returncode:
                 raise ValueError("原生界面已退出，请在终端检查该工具的提示。")

@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
-from . import codex_chat, continuity, observations, profiles, progress
+from . import agy_view, codex_chat, continuity, observations, profiles, progress
 from .storage import access_for, atomic, database, encode, mission, operator, record
 
 NAMES = {"claude": "Claude Code", "agy": "Antigravity"}
@@ -89,7 +89,7 @@ def status(store, mid, spec, *, db=None):
     if provider not in access_for(store).providers:
         return None
     path = _file(store, mid, provider)
-    _, key = session_settings(store, spec, provider)
+    workspace, key = session_settings(store, spec, provider)
     link = _binding(path, key)
     can_resume = bool(db is not None and not link.get("id") and _continuation(store, db, mid, spec, provider))
     # The native session stays private to the operator. The public ID only
@@ -99,6 +99,7 @@ def status(store, mid, spec, *, db=None):
         "enabled": link["enabled"],
         "id": link.get("id"),
         "native": native_active(path),
+        "auto_view": bool(provider == "agy" and workspace and agy_view.available(store.root)),
         "ready": can_resume or bool(link.get("session") and not link.get("full")),
     }
 
