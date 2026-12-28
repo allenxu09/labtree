@@ -39,6 +39,52 @@ function mean(points: CurvePoint[]) {
   return points.length ? points.reduce((sum, p) => sum + p.value, 0) / points.length : null;
 }
 
+// Rollout numbers and update positions are identifiers. A grouped average cannot establish either.
+function updateContext(series: CurveSeries, metric: MetricSpec, step: number, members: CurveSeries[], grouped: boolean) {
+  if (!metric.key.startsWith('train/') || !members.length) return '';
+  const point = (trace: CurveSeries, key: string, at: number) => {
+    const rows = trace.metrics[key]?.filter(p => p.step === at);
+    return rows?.length === 1 && Number.isFinite(rows[0].value) ? rows[0] : undefined;
+  };
+  function value(key: string, at: number) {
+    const p = point(series,key,at);
+    if (!p || p.n !== members.length) return;
+    const counter = key === 'rollout' || key === 'sub_step';
+    if (counter && (!Number.isSafeInteger(p.value) || p.value < 0)) return;
+    for (const trace of members) {
+      const raw = point(trace,key,at);
+      if (!raw || raw.n !== 1 || (counter && raw.value !== p.value)) return;
+    }
+    return p.value;
+  }
+  if (value(metric.key,step) == null) return '';
+  const parts: string[] = [];
+  const rollout = value('rollout',step);
+  const update = value('sub_step',step);
+  const stepKL = metric.key === 'train/kl' ? value('train/step_kl',step) : undefined;
+  const source = grouped ? '同组未平滑均值' : '单 Seed 原始值';
+  if (stepKL != null) parts.push(source + ' · 同点 train/step_kl ' + reading(stepKL));
+  if (rollout != null && update != null) {
+    parts.unshift('Step ' + step + ' rollout=' + rollout + '，sub_step=' + update + '（更新序号）');
+    const next = value('rollout',step + 1);
+    const first = value('sub_step',step + 1);
+    if (next != null && next > rollout && first != null) {
+      parts.push('Step ' + (step + 1) + ' 进入 rollout=' + next + '，sub_step=' + first);
+    }
+    // Match recorded coordinates, never a presumed fixed number of updates per rollout.
+    const later = new Set(series.metrics.rollout.filter(p => p.step > step && p.value === rollout + 1).map(p => p.step));
+    const matches = series.metrics.sub_step.filter(p => p.value === update && later.has(p.step));
+    if (matches.length === 1) {
+      const at = matches[0].step;
+      const raw = value(metric.key,at);
+      if (raw != null && value('rollout',at) === rollout + 1 && value('sub_step',at) === update) {
+        parts.push('下一 rollout 同位置 Step ' + at + ' ' + metric.key + ' ' + reading(raw,metric.unit) + '（' + source + '）');
+      }
+    }
+  }
+  return parts.join(' · ');
+}
+
 function localValues(series: CurveSeries, { start, end }: ChartPin, view: Selection) {
   const { metric, smoothing, mode, runs, runSeries, label } = view;
   const { key, unit } = metric;
@@ -59,10 +105,12 @@ function localValues(series: CurveSeries, { start, end }: ChartPin, view: Select
   const related = runs.filter(r => mode === 'seeds' ? r.id === series.id :
     r.arm === series.arm && r.regime === series.regime);
   const contributors: Runs = [];
+  const members: CurveSeries[] = [];
   const seeds = related.map(run => {
     const trace = runSeries?.find(s => s.id === run.id);
     const measured = trace?.metrics[key]?.filter(p => p.step >= start && p.step <= end).length ?? 0;
     if (measured || (!trace && related.length === 1 && slice.length)) contributors.push(run);
+    if (trace && measured) members.push(trace);
     let detail = '';
     if (mode === 'grouped') {
       if (trace || runSeries) detail = measured ? range ? ' ×' + measured : '' : ' 缺测';
@@ -92,6 +140,7 @@ function localValues(series: CurveSeries, { start, end }: ChartPin, view: Select
       '终点 ' + reading(last?.value, unit), '变化 ' + trend, '最低 ' + at(min), '最高 ' + at(max)].join(' · '),
     anomaly, view.logScale && slice.some(p => p.value <= 0) && '对数轴不显示非正原始值',
     '前一记录 ' + before + ' · 后一记录 ' + after,
+    !range && first && updateContext(series, metric, start, mode === 'seeds' ? [series] : members, mode === 'grouped'),
   ].filter(Boolean).join(' · ');
   return { series, related, contributors, slice, seed, value, displayed, anomaly, trend, before, after,
     min: at(min), max: at(max), baseline: baseline ? reading(raw[0].value, unit) : '', label: label(series), facts };

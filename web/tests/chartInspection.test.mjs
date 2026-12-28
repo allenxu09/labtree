@@ -134,3 +134,53 @@ test('large chart selections retain the focus and a direct control while disclos
   assert.ok(Buffer.byteLength(JSON.stringify(item))<6000);
   assert.ok(item.refs.length<=64 && item.facts.length<=128);
 });
+
+function traceWithUpdates(id, peak, paired, stepKL) {
+  const s = series(id, [[28,peak],[29,.01],[32,paired]]);
+  const at = (step,value) => ({step,value,n:1});
+  s.metrics.rollout = [at(28,7),at(29,8),at(32,8)];
+  s.metrics.sub_step = [at(28,4),at(29,1),at(32,4)];
+  s.metrics['train/step_kl'] = [at(28,stepKL)];
+  return s;
+}
+
+test('KL evidence keeps each displayed method’s rollout, single-update KL and raw next-rollout counterpart', () => {
+  const visible = [traceWithUpdates('a',.063844,.011094,.000416),traceWithUpdates('b',.006877,.009565,.000471)];
+  const runs = visible.map(s => ({arm:s.arm, regime:s.regime, id:'run/'+s.arm, seed:'43'}));
+  const runSeries = visible.map((s,i)=>({...s,id:runs[i].id,seed:'43'}));
+  const view = select(visible,{runs,runSeries,metrics:[{...metric,smooth:true}],smoothing:.5});
+  const item = contextualChart('KL Step 28',view);
+  assert.equal(item.mode,'grouped');
+  assert.deepEqual(item.steps,[28]);
+  assert.match(observationText(item),/rollout=7，sub_step=4.*train\/step_kl 0.000416.*Step 29 进入 rollout=8，sub_step=1.*同位置 Step 32 train\/kl 0.011094/);
+  assert.match(observationText(item),/train\/step_kl 0.000471.*同位置 Step 32 train\/kl 0.009565/);
+  assert.doesNotMatch(observationText(item),/单 Seed 原始值/);
+});
+
+test('a true single seed follows actual update coordinates, even with a nonuniform cadence or missing step KL', () => {
+  const s=series('run-a',[[7,4],[8,8],[10,1],[20,0]]);
+  const at=(step,value)=>({step,value,n:1});
+  s.metrics.rollout=[at(7,2),at(8,3),at(10,3),at(20,4)];
+  s.metrics.sub_step=[at(7,2),at(8,1),at(10,2),at(20,2)];
+  const view=select([s],{mode:'seeds'});
+  const inspect=()=>observationText(inspectChart(view,{start:7,end:7}).observation);
+  assert.match(inspect(),/rollout=2，sub_step=2.*Step 8 进入 rollout=3.*同位置 Step 10 train\/kl 1/);
+  assert.doesNotMatch(inspect(),/train\/step_kl/);
+  s.metrics['train/kl']=s.metrics['train/kl'].filter(p=>p.step!==10);
+  assert.doesNotMatch(inspect(),/同位置/);
+});
+
+test('a grouped mean of different rollout positions is not an actual update', () => {
+  const a=traceWithUpdates('a',2,4,.001), b=traceWithUpdates('b',4,8,.003);
+  a.metrics.rollout[0].value=6;
+  b.metrics.rollout[0].value=8;
+  const s=traceWithUpdates('aggregate',3,6,.002);
+  for (const points of Object.values(s.metrics)) for (const p of points) p.n=2;
+  const runs=[a,b].map((r,i)=>({arm:s.arm,regime:s.regime,id:r.id,seed:String(i)}));
+  const view=select([s],{runs,runSeries:[a,b]});
+  const inspect=()=>observationText(inspectChart(view,{start:28,end:28}).observation);
+  assert.match(inspect(),/同组未平滑均值.*train\/step_kl 0.002/);
+  assert.doesNotMatch(inspect(),/rollout=|sub_step=|同位置/);
+  b.metrics['train/step_kl']=[];
+  assert.doesNotMatch(inspect(),/train\/step_kl/);
+});
