@@ -1,0 +1,107 @@
+"""Start a new local agent without launching a provider or importing other conversations."""
+
+import json
+import os
+import shlex
+import unittest
+from unittest.mock import patch
+
+from click.testing import CliRunner
+
+from labtree.autonomy import dialogues, intro, service
+from labtree.autonomy.schema import Access, Dispatch, Start
+from labtree.autonomy.storage import authorize, database, history, record, tasks
+from labtree.cli import main
+from tests import test_autonomy as fixtures
+
+
+class NativeContextTest(unittest.TestCase):
+    def setUp(self):
+        fixtures.AutonomyTest.setUp(self)
+        authorize(self.store, Access(providers=["agy", "codex"], native_agent=True))
+        self.store.add_node(node_id="v1", title="First")
+        with database(self.store) as db:
+            self.goal = service.start(
+                self.store,
+                db,
+                Start(
+                    goal="mechanism",
+                    providers=["agy", "codex"],
+                    limits={"turns": 3},
+                    subagent={
+                        "rules": {"review": {"provider": "codex", "locked": True}}
+                    },
+                ),
+                discussion=True,
+            )
+            self.other = service.start(
+                self.store,
+                db,
+                Start(goal="contrast", providers=["agy"]),
+                discussion=True,
+            )
+            self.thread = dialogues.update(
+                self.store,
+                db,
+                None,
+                dialogues.Edit(
+                    action="new",
+                    goals=[self.goal],
+                    provider="agy",
+                ),
+            )
+            record(db, self.thread["channel"], "lead", {"text": "private question"})
+            self.job = service.apply(
+                self.store,
+                db,
+                self.goal,
+                Dispatch(kind="agent", role="review", instruction="private task"),
+            )
+
+    def test_start_and_select_without_leaking_or_mutating(self):
+        def counts():
+            with database(self.store, write=False) as db:
+                return [
+                    (len(tasks(db, mid)), len(history(db, mid)))
+                    for mid in [self.goal, self.other, self.thread["channel"]]
+                ]
+
+        initial = counts()
+        result = CliRunner().invoke(main, ["--repo", str(self.store.root), "context"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        first = json.loads(result.output)
+        self.assertNotIn("private question", result.output)
+        self.assertNotIn("private task", result.output)
+        self.assertNotIn("LABTREE_GOAL", first["cli"])
+        self.assertEqual(len(first["goals"]), 2)
+        self.assertEqual(first["version"]["id"], "v1")
+        data = intro.context(self.store, thread=self.thread["id"], visible=True)
+        self.assertIsNone(data["observation"])
+        self.assertEqual(len(data["goals"]), 1)
+        self.assertIn(
+            "LABTREE_GOAL=" + self.thread["channel"], shlex.split(data["cli"])
+        )
+        detail = data["goals"][0]
+        self.assertEqual(detail["remaining_turns"], 2)
+        self.assertTrue(detail["worker_rules"]["review"]["locked"])
+        self.assertEqual(detail["open_tasks"][0]["id"], self.job)
+        self.assertNotIn("private question", json.dumps(data))
+        self.assertNotIn("private task", json.dumps(data))
+        self.assertEqual(initial, counts())
+
+    def test_bound_session_cannot_switch_or_reuse_a_stale_segment(self):
+        with patch.dict(os.environ, LABTREE_GOAL=self.thread["channel"]):
+            with self.assertRaises(ValueError):
+                intro.context(self.store, thread=self.other)
+            with database(self.store) as db:
+                changed = dialogues.update(
+                    self.store, db, self.thread["id"], dialogues.Edit(action="clear")
+                )
+            with self.assertRaises(ValueError):
+                intro.context(self.store)
+        self.assertEqual(
+            intro.context(self.store, thread=self.thread["id"])["channel"],
+            changed["channel"],
+        )
+        with patch.dict(os.environ, LABTREE_TASK=self.job), self.assertRaises(ValueError):
+            intro.context(self.store)

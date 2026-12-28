@@ -156,6 +156,17 @@ def follow(store, source, through):
     return "Following project records read-only."
 
 
+@click.command("context")
+@click.option("--thread", help="Select a stable conversation ID to obtain its current bound CLI.")
+@click.option("--visible", is_flag=True, help="Include a currently shared view for this thread only.")
+@command
+def project_context(store, thread, visible):
+    """Show goals, active work and worker assignments without importing a chat or calling a model."""
+    from .intro import context as orientation
+
+    return orientation(store, thread=thread, visible=visible)
+
+
 @click.command("progress")
 @click.option("--goal", envvar="LABTREE_GOAL")
 @click.option("--version")
@@ -801,6 +812,7 @@ def install(main):
         worker,
         missions,
         report,
+        project_context,
         project_progress,
         inspect_curves,
         compare_runs,
