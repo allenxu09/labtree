@@ -10,6 +10,11 @@ from typing import Any
 
 CONFIG_FILES = ("config.json", "args.json", "hparams.json")
 RUN_FILES = {*CONFIG_FILES, "summary.json", "metrics.jsonl"}
+# These identify a launch, not its experimental conditions.
+LAUNCH_KEYS = {
+    "seed", "run_dir", "output_dir", "run_id", "run_name", "log_dir", "fingerprint",
+    "timestamp", "created_at", "updated_at", "command", "cmd",
+}
 
 
 def run_files(base: Path):
@@ -40,6 +45,11 @@ class ExperimentRun:
     summary: dict[str, Any]
     has_trace: bool
     mtime: float
+
+    @property
+    def setup(self) -> dict[str, Any]:
+        # The table only renders a handful of values. Compare the entire nested config.
+        return {k: v for k, v in self.config.items() if k not in LAUNCH_KEYS}
 
     @property
     def status(self) -> str:
@@ -81,4 +91,13 @@ def discover_runs(base: Path) -> list[ExperimentRun]:
             directory, regime, arm, str(seed), config, summary,
             "metrics.jsonl" in files, max(files.values()),
         ))
+    # A shared parent directory alone cannot establish a multi-seed experiment.
+    groups: dict[tuple[str, str], list[ExperimentRun]] = {}
+    for run in runs:
+        groups.setdefault((run.regime, run.arm), []).append(run)
+    for group in groups.values():
+        seeds = [r.seed for r in group if r.seed]
+        if len(seeds) != len(set(seeds)) or any(r.setup != group[0].setup for r in group[1:]):
+            for run in group:
+                run.arm = str(run.path.relative_to(base))
     return runs

@@ -194,19 +194,13 @@ def active_metric_specs(cfg: ProjectConfig, sample_rows: list[dict[str, Any]] | 
 
 def _extract_summary_metric(d: dict[str, Any], spec: MetricSpec) -> float | None:
     flat = _flatten_dict(d)
-    candidates: list[str] = []
-    for base in (spec.summary_key, spec.key):
-        if not base:
-            continue
-        candidates.append(base)
-        short = base.split("/")[-1]
-        if short != base:
-            candidates.append(short)
-        candidates.append(f"final_{base}")
-        candidates.append(f"final_{short}")
-        candidates.append(f"{base}/auc")
-        candidates.append(f"final_{base}/auc")
-        candidates.append(f"final_{short}/auc")
+    base = spec.key
+    short = base.split("/")[-1]
+    # An explicitly selected evaluation must not silently fall back to a different split.
+    candidates = [spec.summary_key] if spec.summary_key else [
+        base, short, f"final_{base}", f"final_{short}",
+        f"{base}/auc", f"final_{base}/auc", f"final_{short}/auc",
+    ]
     for candidate in candidates:
         if candidate in flat:
             v = _num(flat.get(candidate))

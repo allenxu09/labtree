@@ -53,3 +53,24 @@ class ExperimentDiscovery(unittest.TestCase):
         self.assertEqual([s["arm"] for s in final["series"]], ["new"])
         rows = load_metrics_from_source(self.root, "runs", self.cfg)
         self.assertEqual({r.arm for r in rows}, {"old", "new"})
+
+    def test_same_named_runs_with_different_nested_conditions_are_not_averaged(self):
+        for seed in (42, 43):
+            folder = f"dataset/router/{seed}"
+            self.write(folder, "config.json", {"seed": seed, "model": {"layer": 7 if seed == 42 else 9}})
+            self.write(folder, "summary.json", {"final_score": seed})
+            self.write(folder, "metrics.jsonl", {"step": 1, "eval": {"score": seed}})
+        data = self.curves()
+        self.assertEqual(len(data["series"]), 2)
+        rows = load_metrics_from_source(self.root, "runs", self.cfg)
+        self.assertEqual({r.values["eval/score"] for r in rows}, {42, 43})
+        self.write("dataset/router/43", "config.json", {"seed": 43, "model": {"layer": 7}})
+        self.assertEqual(self.curves()["series"][0]["metrics"]["eval/score"][0]["n"], 2)
+        self.write("dataset/router/43", "config.json", {"seed": 42, "model": {"layer": 7}})
+        self.assertEqual(len(self.curves()["series"]), 2)
+
+    def test_explicit_summary_path_does_not_use_another_evaluations_score(self):
+        self.cfg.metrics[0].summary_key = "greedy/score"
+        self.write("old", "summary.json", {"score": 7, "sampled": {"score": 8}})
+        self.assertEqual(load_metrics_from_source(self.root, "runs", self.cfg), [])
+        self.assertEqual(self.curves()["runs"][0]["summary"], {})
