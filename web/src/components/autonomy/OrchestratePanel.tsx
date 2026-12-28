@@ -8,7 +8,7 @@ import type {
 import { ModelControls } from './ModelControls';
 import { Button } from '../ui/button';
 import { ActionForm, Disclosure, Field, columns, control, providerName } from './ActionForm';
-import type { Approach, DrawMaterial } from '../../autonomy/sampling';
+import { contexts, type Approach, type DrawMaterial } from '../../autonomy/sampling';
 import { DrawPlanner } from './DrawPlanner';
 import { canHandoff } from './ExecutionBar';
 
@@ -36,10 +36,6 @@ export interface OrchestratePanelProps {
   onSettings: (tab: 'mission' | 'evaluations') => void;
   onExecuteAction: (cmd: AutonomyCommand) => Promise<{ id: string }>;
 }
-
-const contexts: Record<ContextMode, string> = {
-  fresh: '独立思考', informed: '参考项目历史', focused: '聚焦当前路线', review: '只读评审',
-};
 
 function CheckList({ name, items }: { name: string; items: { id: string; title: string }[] }) {
   return (

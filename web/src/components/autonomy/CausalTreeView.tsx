@@ -2,7 +2,7 @@ import { SelectField } from '../ui/controls';
 import type { VersionSource } from './VersionForm';
 import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
 import { RunTimeline } from './RunTimeline';
-import { DrawHistory } from './DrawHistory';
+import { DrawHistory, SentPrompt } from './DrawHistory';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Controls,
@@ -41,6 +41,7 @@ import type {
   AutonomyCommand,
   AutonomyNode,
   AutonomyNodeStatus,
+  ContextMode,
   FeedbackBody,
   IdeaBody,
   JournalEvent,
@@ -52,7 +53,7 @@ import { Button } from '../ui/button';
 import { StatusPill, Switch } from '../ui/primitives';
 import type { OrchestratePreset } from './OrchestratePanel';
 import type { ProbeSelection } from '../../autonomy/probe';
-import { approaches } from '../../autonomy/sampling';
+import { approaches, contexts, materialLabel } from '../../autonomy/sampling';
 import { MarkdownView } from './MarkdownView';
 import { CompareIdeas, EvidenceReview, MechanismReview, outcomeName } from './EvidenceReview';
 import { providerName } from './ActionForm';
@@ -371,9 +372,11 @@ export function CausalTreeView({
     showIdeas(false);
   };
 
-  const handleAddIdea = async (e: React.FormEvent) => {
+  const handleAddIdea = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!newIdeaText.trim()) return;
+    const form = e.currentTarget, data = new FormData(form);
+    const value = (name:string) => String(data.get(name) || '').trim();
     setActionErr(null);
     try {
       await onExecuteAction({
@@ -382,7 +385,11 @@ export function CausalTreeView({
         mechanism: newIdeaMech.trim(),
         probe: newIdeaProbe.trim(),
         prediction: newPrediction.trim(),
+        assumptions: value('assumptions'),
+        falsifier: value('falsifier'),
+        difference: value('difference'),
       });
+      form.reset();
       setNewIdeaText('');
       setNewIdeaProbe('');
       setNewPrediction('');
@@ -438,7 +445,13 @@ export function CausalTreeView({
   const canCollect=!!snapshot&&!client?.preview&&snapshot.mission.state!=='draft';
   const pool=snapshot?.exploration;
   const mechanisms = pool?.mechanisms||snapshot?.mechanisms || {};
-  const authors=new Map(snapshot?.tasks.map(t=>[t.id,t.provider?providerName[t.provider]:null]));
+  const eventsById = new Map(snapshot?.events.map(e=>[e.id,e]));
+  const providers = new Map(snapshot?.events.filter(e=>e.kind==='provider').map(e=>[e.body.task,e.body]));
+  const authors = new Map(snapshot?.tasks.map(t=>{
+    const actual = providers.get(t.id);
+    const origin = [t.provider && providerName[t.provider], actual?.model || t.request.model, actual?.effort || t.request.effort];
+    return [t.id,{model:origin.filter(Boolean).join(' · '),context:contexts[t.request.context as ContextMode]}];
+  }));
   const totalIdeas = snapshot?.ideas.length || 0;
   const mechCount = Object.keys(mechanisms).filter(k=>k!=='未分类').length;
   const mechFilter = Object.hasOwn(mechanisms, selection) ? selection : '全部';
@@ -791,7 +804,7 @@ export function CausalTreeView({
                   {filteredIdeas.map((idea) => (
                     <div key={idea.id} className="flex flex-col gap-1 py-2.5">
                       <div className="flex items-center justify-between text-ink-3">
-                        <span className="min-w-0 truncate">{[pool?.ideas[idea.id]?.mechanism||idea.body.mechanism||'未分类',authors.get(idea.source)].filter(Boolean).join(' · ')}</span>
+                        <span className="min-w-0 truncate">{[pool?.ideas[idea.id]?.mechanism||idea.body.mechanism||'未分类',authors.get(idea.source)?.model].filter(Boolean).join(' · ')}</span>
                         {!samplingPrefs.hidePriorVerdicts && <span className={cn('text-copy-13',
                           pool?.ideas[idea.id]?.status==='recheck'&&'text-orange',pool?.ideas[idea.id]?.status==='verified'&&'text-green')}>
                           {pool?.ideas[idea.id]?outcomeName[pool.ideas[idea.id].status]:idea.body.status}
@@ -812,8 +825,21 @@ export function CausalTreeView({
                           分叉
                         </button>
                       </div>
-                      {pool && <details className="pt-1 text-copy-13">
-                        <summary className="cursor-pointer text-ink-2">基于这条想法抽卡</summary>
+                      {pool && <details className="pt-1 text-copy-13 text-ink-2 [overflow-wrap:anywhere]">
+                        <summary className="cursor-pointer">想法详情与抽卡</summary>
+                        <div className="mt-1 grid gap-1">
+                          {idea.body.assumptions && <p>前提 · {idea.body.assumptions}</p>}
+                          {idea.body.falsifier && <p>反证条件 · {idea.body.falsifier}</p>}
+                          {idea.body.difference && <p>与已知路线的差异 · {idea.body.difference}</p>}
+                          {authors.has(idea.source) && <>
+                            <p>来源 · {authors.get(idea.source)?.model || '工具默认模型'} · {authors.get(idea.source)?.context}</p>
+                            {client && !client.preview && !isDemo && <SentPrompt client={client} task={idea.source}/>}
+                          </>}
+                          {idea.body.sources?.map(ref=>{
+                            const entry=eventsById.get(ref);
+                            return <p key={ref}>引用 · {entry && materialLabel(entry) || ref}</p>;
+                          })}
+                        </div>
                         <div className="flex flex-wrap gap-2 pt-2">
                           {(['inherit','challenge','mutate','fuse','gap'] as const).map(approach=>
                             <Button type="button" key={approach} size="sm" variant="outline"
@@ -911,6 +937,14 @@ export function CausalTreeView({
                   </div>
                   <input type="text" value={newPrediction} onChange={e=>setNewPrediction(e.target.value)}
                     aria-label="想法预测" placeholder="可检验的预测（可选）" className="h-9 rounded-md border border-line px-2"/>
+                  <details className="min-w-0">
+                    <summary className="cursor-pointer text-ink-2">补充前提、反证和路线差异</summary>
+                    <div className="mt-2 grid gap-2">
+                      {[['assumptions','依赖的假设'],['falsifier','什么结果会推翻它'],['difference','与已知路线的差异']].map(([name,label])=>
+                        <textarea key={name} name={name} aria-label={label} placeholder={label} rows={2} maxLength={32000}
+                          className="min-w-0 rounded-md border border-line px-2 py-1.5"/>)}
+                    </div>
+                  </details>
                   <Button size="sm" type="submit" disabled={!newIdeaText.trim()}>
                     <Send className="size-3" />
                     写入想法池

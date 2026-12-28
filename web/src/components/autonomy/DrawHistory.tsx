@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AutonomyClient } from '../../autonomy/client';
-import type { MissionSnapshot, StrategyInsight } from '../../autonomy/types';
+import type { ContextMode, MissionSnapshot, StrategyInsight } from '../../autonomy/types';
+import { contexts } from '../../autonomy/sampling';
 import { Button } from '../ui/button';
 import { providerName } from './ActionForm';
 import { ObservationCard } from './ObservationCard';
@@ -12,7 +13,7 @@ type Props = {
   onSample: (preset: OrchestratePreset) => void;
 };
 
-function SentPrompt({client,task}:{client:AutonomyClient;task:string}) {
+export function SentPrompt({client,task}:{client:AutonomyClient;task:string}) {
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(false);
   return <details className="pt-1 text-ink-2" onToggle={async e=>{
@@ -67,7 +68,7 @@ export function DrawHistory({snapshot,client,onSample}:Props) {
         <div className="divide-y divide-line-soft">
           {groups.map((g,i)=><div key={i} className="grid gap-1 py-2 tabular-nums">
             <p className="font-medium">{[g.method,g.provider,g.model || '工具默认模型',g.perspective].filter(Boolean).join(' · ')}</p>
-            <p className="text-ink-2">{({fresh:'独立',informed:'继承',focused:'聚焦路线',review:'只读评审'} as Record<string,string>)[g.context]} · {g.strategy}</p>
+            <p className="text-ink-2">{contexts[g.context as ContextMode]} · {g.strategy}</p>
             <p>{g.counts.conclusive_attempts ?? 0}/{g.counts.attempts ?? 0} 次尝试有结论 · 新机制 {g.counts.new_mechanisms ?? 0} 种</p>
             <p className="text-ink-2">相关观察 {g.counts.observations ?? 0} 次 · 支持 {g.counts.verified ?? 0} · 证伪 {g.counts.refuted ?? 0} · 待复核 {g.counts.recheck ?? 0}</p>
           </div>)}
