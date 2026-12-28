@@ -300,11 +300,14 @@ def router(current, *, local_project: str | None = None, file_changes=None):
 
     @api.post("/missions/{mid}/chat/{provider}")
     def configure_chat(mid: str, provider: Provider, enabled: bool, request: Request,
-                       open_app: bool = False, native: bool = False, store=auth):
+                       open_app: bool = False, native: bool = False, observation: str | None = None, store=auth):
         try:
+            if observation:
+                with database(store, write=False) as db:
+                    observations.resolve(db, mid, observation)
             chat = goal_chat.configure(store, mid, provider, enabled, native=native)
             if open_app and enabled and local_ui(request):
-                chat["opened"] = terminal_chat.launch(store, mid, chat, native=native)
+                chat["opened"] = terminal_chat.launch(store, mid, chat, native=native, observation=observation)
             return chat
         except (KeyError, ValueError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc

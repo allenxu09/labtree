@@ -13,19 +13,24 @@ import time
 
 import click
 
-from . import goal_chat, native_chat, scheduler
+from . import goal_chat, native_chat, observations, scheduler
 from .schema import Lead
 from .service import CHAT_ONLY
 from .storage import atomic, database, home, key, mission
 
 
-def launch(store, mid, chat, *, native=False):
+def launch(store, mid, chat, *, native=False, observation=None):
     """Open a fixed, generated command in Terminal.app without passing prompts or tokens."""
     if sys.platform != "darwin":
         return False
     provider = chat["provider"]
     directory = goal_chat._file(store, mid, provider).parent
-    script = directory / ("Native.command" if native else "LabTree.command")
+    suffix = ""
+    if observation:
+        with database(store, write=False) as db:
+            observations.resolve(db, mid, observation)
+        suffix = "-" + observation
+    script = directory / (("Native" if native else "LabTree") + suffix + ".command")
     cli = shutil.which(provider)
     if not cli:
         return False
@@ -43,6 +48,7 @@ def launch(store, mid, chat, *, native=False):
             "--link",
             chat["id"],
             *(["--native"] if native else []),
+            *(["--observation", observation] if observation else []),
         ]
     )
     content = (
@@ -100,7 +106,11 @@ def updates(store, mid, ident, cursor):
         return provider, row["state"], spec.goal, messages
 
 
-def run(store, mid, ident=None, *, native=False):
+def run(store, mid, ident=None, *, native=False, observation=None):
+    selection = None
+    if observation:
+        with database(store, write=False) as db:
+            selection = observations.resolve(db, mid, observation)
     if not ident:
         with database(store, write=False) as db:
             _, spec = mission(db, mid)
@@ -112,14 +122,30 @@ def run(store, mid, ident=None, *, native=False):
     name = goal_chat.NAMES[provider]
     click.secho(f"LabTree  /  {name}" + (" · ACP" if provider == "agy" else ""), bold=True)
     click.echo(clean(goal))
-    click.secho("与工作台同步  ·  /native 原生界面  ·  /history 历史  ·  /exit 退出\n", dim=True)
+    click.secho("与工作台同步  ·  /native 原生界面  ·  /context 观察  ·  /history 历史  ·  /exit 退出\n", dim=True)
+
+    def show_selection():
+        if selection:
+            click.secho(clean(selection["title"] + "  ·  " + selection["summary"]), fg="cyan")
+            click.echo(clean("\n".join(selection["facts"])))
+            if not native:
+                click.echo("下一条提问将引用此观察，输入 /detach 移除。")
+        else:
+            click.echo("未附带观察。")
+
+    if selection:
+        show_selection()
 
     def enter_native():
+        nonlocal selection
         try:
             click.echo(
                 "原生界面打开时，网页暂停发送。" + ("退出后同步 agy 的新问答。" if provider == "agy" else "")
             )
-            native_chat.handoff(store, mid, ident)
+            if selection and provider=="agy":
+                click.echo("agy 不自动发送。在原生界面粘贴观察或让它运行 labtree inspect 后再提问。")
+            native_chat.handoff(store, mid, ident, observation=(selection or {}).get("id"))
+            selection = None
             click.secho("已返回双向同步对话。", fg="green")
         except KeyboardInterrupt:
             click.echo("已返回同步对话。")
@@ -173,6 +199,13 @@ def run(store, mid, ident=None, *, native=False):
             if text == "/native":
                 enter_native()
                 continue
+            if text == "/detach":
+                selection = None
+                click.echo("已移除观察。")
+                continue
+            if text == "/context":
+                show_selection()
+                continue
             if text == "/history":
                 cursor = 0
                 continue
@@ -182,10 +215,13 @@ def run(store, mid, ident=None, *, native=False):
                 action = Lead(
                     intent="discuss",
                     text=text,
+                    observation=(selection or {}).get("id"),
+                    focus=(selection or {}).get("node"),
                     chat_id=ident,
                     after_completion=state in CHAT_ONLY,
                 )
                 waiting = scheduler.submit_action(store, mid, action, key("terminal"))
+                selection = None
                 click.secho(f"{name} 正在回复…", dim=True)
             except (ValueError, OSError) as exc:
                 click.secho(clean(exc), fg="yellow")

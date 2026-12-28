@@ -340,6 +340,39 @@ assert sys.argv[1]""")
         with self.assertRaises(ValueError):
             native_chat._agy_import(self.store, self.mid, ident, "mismatch", before, client.history[1:])
 
+    def test_explicit_observation_is_carried_once_without_launching_a_turn(self):
+        import io
+        from labtree.autonomy.storage import database, record
+
+        ident=self.bind("claude")
+        goal_chat.remember(self.store,self.mid,"claude",ident,"valid-session")
+        with database(self.store) as db:
+            ref=record(db,self.mid,"observation",{"node":"v7","title":"KL","summary":"Step 28","facts":["0.063844"]})
+        path=goal_chat._file(self.store,self.mid,"claude")
+
+        def invoke(argv, **_):
+            self.assertIn(ref,argv[argv.index("--settings")+1])
+            self.assertNotIn("0.063844",str(argv))
+            run=path.with_suffix(".lock").read_text()
+            def hook(question):
+                return native_chat.claude_hook(self.store,self.mid,ident,run,
+                    {"session_id":"valid-session","hook_event_name":"UserPromptSubmit","prompt":question},ref)
+            self.assertIn("0.063844",hook("why")["hookSpecificOutput"]["additionalContext"])
+            self.assertIsNone(hook("more"))
+            return subprocess.CompletedProcess(argv,0)
+
+        with patch.object(native_chat.subprocess,"run",side_effect=invoke):
+            native_chat.handoff(self.store,self.mid,ident,observation=ref)
+        questions=[e["body"] for e in self.state()["events"] if e["kind"]=="lead"]
+        self.assertEqual([q.get("observation") for q in questions],[ref,None])
+        with patch.object(terminal_chat.sys,"stdin",io.StringIO("/context\n/exit\n")), \
+            patch.object(terminal_chat.select,"select",return_value=([1],[],[])), \
+            patch.object(terminal_chat.click,"echo") as echo:
+            terminal_chat.run(self.store,self.mid,ident,observation=ref)
+            self.assertIn("0.063844",str(echo.call_args_list))
+        self.assertEqual(self.state()["tasks"],[])
+        self.assertEqual(self.client.post(self.url+"/chat/claude?enabled=true&observation=invalid").status_code,409)
+
     def test_mac_launcher_contains_no_token_or_user_text(self):
         ident = self.bind("claude")
         chat = self.client.get(self.url).json()["agent_chat"]

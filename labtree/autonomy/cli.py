@@ -293,12 +293,13 @@ def context(store, task):
 @click.argument("mission")
 @click.option("--link", help="Require an existing linked conversation.")
 @click.option("--native", is_flag=True, help="Resume in the original terminal UI after the first turn.")
+@click.option("--observation", help="An observation in this channel to share with the next prompt.")
 @command
-def chat(store, mission, link, native):
+def chat(store, mission, link, native, observation):
     """Open the current goal's Claude Code or Antigravity ACP discussion."""
     from . import terminal_chat
 
-    terminal_chat.run(store, mission, link, native=native)
+    terminal_chat.run(store, mission, link, native=native, observation=observation)
 
 
 @group.command("attach")

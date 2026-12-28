@@ -11,11 +11,11 @@ from pathlib import Path
 
 from labtree.store import LabTreeStore
 
-from . import agy_acp, goal_chat, progress
+from . import agy_acp, goal_chat, observations, progress
 from .storage import database, encode, key, mission, record
 
 
-def _question(db, mid, ident, provider, run_id, text):
+def _question(db, mid, ident, provider, run_id, text, selection=None):
     return record(
         db,
         mid,
@@ -27,6 +27,7 @@ def _question(db, mid, ident, provider, run_id, text):
             "targets": [],
             "chat_provider": provider,
             "native_run": run_id,
+            **({"observation": selection["id"], "focus": selection["node"]} if selection else {}),
         },
         provider,
     )
@@ -36,7 +37,7 @@ def _answer(db, mid, provider, question, text):
     record(db, mid, "lead_reply", {"target": question, "intent": "discuss", "text": text[:32000]}, provider)
 
 
-def claude_hook(store, mid, ident, run_id, data):
+def claude_hook(store, mid, ident, run_id, data, observation=None):
     if data.get("agent_id") or data.get("hook_event_name") not in ("UserPromptSubmit", "Stop"):
         return
     with database(store) as db:
@@ -54,7 +55,16 @@ def claude_hook(store, mid, ident, run_id, data):
         ):
             return
         if data["hook_event_name"] == "UserPromptSubmit" and data.get("prompt"):
-            _question(db, mid, ident, "claude", run_id, data["prompt"])
+            selected = None
+            if observation and not db.execute(
+                "SELECT 1 FROM journal WHERE mission=? AND kind='lead' AND source='claude' "
+                "AND json_extract(body,'$.native_run')=?", (mid, run_id)
+            ).fetchone():
+                selected = observations.resolve(db, mid, observation)
+            _question(db, mid, ident, "claude", run_id, data["prompt"], selected)
+            if selected:
+                return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                               "additionalContext": observations.GUIDANCE + "\n" + encode(selected)}}
         if data["hook_event_name"] == "Stop" and data.get("last_assistant_message"):
             question = db.execute(
                 "SELECT id FROM journal WHERE mission=? AND kind='lead' AND source='claude' "
@@ -71,9 +81,9 @@ def claude_hook(store, mid, ident, run_id, data):
                 _answer(db, mid, "claude", question[0], data["last_assistant_message"])
 
 
-def _claude_args(store, mid, ident, run_id, session):
+def _claude_args(store, mid, ident, run_id, session, observation=None):
     command = shlex.join(
-        [sys.executable, "-I", "-m", "labtree.autonomy.native_chat", str(store.root), mid, ident, run_id]
+        [sys.executable, "-I", "-m", "labtree.autonomy.native_chat", str(store.root), mid, ident, run_id, *([observation] if observation else [])]
     )
     hooks = {
         name: [{"hooks": [{"type": "command", "command": command}]}] for name in ("UserPromptSubmit", "Stop")
@@ -123,7 +133,7 @@ def _agy_import(store, mid, ident, run_id, before, after):
                     _answer(db, mid, "agy", q, pair["answer"])
 
 
-def handoff(store, mid, ident):
+def handoff(store, mid, ident, *, observation=None):
     """Only one client writes a native session at a time, including during handoff."""
     with database(store, write=False) as db:
         _, spec = mission(db, mid)
@@ -134,6 +144,8 @@ def handoff(store, mid, ident):
         with database(store) as db:
             _, spec = mission(db, mid)
             goal_chat.check(store, mid, spec, ident)
+            if observation:
+                observations.resolve(db, mid, observation)
             link = goal_chat._read(path)
             session = link.get("session")
             workspace = goal_chat.session_key(store, spec, provider)
@@ -159,7 +171,7 @@ def handoff(store, mid, ident):
             if workspace:
                 env = progress.environment(store, mid, env)
             if provider == "claude":
-                argv = _claude_args(store, mid, ident, run_id, session)
+                argv = _claude_args(store, mid, ident, run_id, session, observation)
                 if workspace:
                     argv[argv.index("--permission-mode") + 1] = "bypassPermissions"
             else:
@@ -185,5 +197,7 @@ def handoff(store, mid, ident):
 
 
 if __name__ == "__main__":
-    root, mid, ident, run_id = sys.argv[1:]
-    claude_hook(LabTreeStore(Path(root)), mid, ident, run_id, json.load(sys.stdin))
+    root, mid, ident, run_id, *refs = sys.argv[1:]
+    result = claude_hook(LabTreeStore(Path(root)), mid, ident, run_id, json.load(sys.stdin), refs[0] if refs else None)
+    if result:
+        print(encode(result))
