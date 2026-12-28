@@ -73,6 +73,7 @@ interface CausalTreeViewProps {
   selectedNodeId: string | null;
   onSelectNode: (id: string) => void;
   onConversation: (task?: string) => void;
+  onDraw?: () => void;
   onExplore:(scope:{nodes:string[]; ideas:string[]})=>void;
   onOrchestrate:(preset:OrchestratePreset)=>void;
   highlightedFeedbackId: string | null;
@@ -254,7 +255,7 @@ export function CausalTreeView({
   isDemo,
   lastVisitedSec,
   selectedNodeId: requestedNode,
-  onSelectNode, onExplore, onOrchestrate, onConversation,
+  onSelectNode, onExplore, onOrchestrate, onConversation, onDraw,
   highlightedFeedbackId,
   onHighlightFeedback,
   onJumpToCompare,
@@ -759,7 +760,7 @@ export function CausalTreeView({
                 <div className="flex flex-col gap-2 pb-4">
                   <div className="font-medium text-ink">
                     {totalIdeas} 个想法 · {mechCount} 种机制
-                    <Button variant="outline" size="sm" className="ml-3" onClick={()=>onOrchestrate({kind:'sample'})}>抽卡</Button>
+                    <Button variant="outline" size="sm" className="ml-3" onClick={onDraw ?? (()=>onOrchestrate({kind:'sample'}))}>抽卡</Button>
                   </div>
                   <div className="flex flex-wrap gap-1">
                     <button

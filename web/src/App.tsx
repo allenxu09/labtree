@@ -1183,6 +1183,8 @@ export default function App() {
   };
   const referenceObservation = !demo && !autonomy.preview && chats.enabled ?
     (item:Observation)=>reference([],'',item) : undefined;
+  const canAskForIdeas = referenceObservation && chats.snapshot && autonomy.index.native_agent &&
+    !chats.snapshot.mission.spec.ideas_only && !chats.snapshot.agent_chat?.native;
   const restoreChart=(item:Observation)=>{
     if(!item.metric||!state?.nodes.some(n=>n.id===item.node))return;
     setLeadOpen(false);
@@ -1463,6 +1465,10 @@ export default function App() {
               onSelectNode={pickNode}
               onConversation={openConversation}
               onExplore={createExploration}
+              onDraw={canAskForIdeas ? ()=>{
+                const topic=autonomy.snapshot?.mission.spec.goal.split('\n')[0].slice(0,80);
+                reference([], '帮我围绕'+(topic?'「'+topic+'」':'当前目标')+'抽几个新思路，推荐一个最值得先验证的。');
+              } : undefined}
               onOrchestrate={openDispatch}
               highlightedFeedbackId={highlightedFeedbackId}
               onHighlightFeedback={setHighlightedFeedbackId}

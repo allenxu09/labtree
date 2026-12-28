@@ -355,11 +355,17 @@ export function ExecutionBar({
   const model=provider && (modelName || spec.models[provider] || providerName[provider]);
   function card(item:Observation,id?:string){
     const draft=!id;
+    const askForIdeas = !busy && !message && manager && personal && !spec.ideas_only && !native && !isDemo;
     return <ObservationCard item={item} automatic={draft&&!!automatic}
       onUse={!busy&&!message?(value)=>{pin(value);setReferencing(false);composer.current?.focus()}:undefined}
       onRemove={draft&&!busy?()=>pin(null):undefined}
       onRestore={hasRecords&&item.kind==='chart'&&item.metric&&nodes.some(n=>n.id===item.node)?()=>onRestore(item):undefined}
-      onExplore={onExplore&&(()=>onExplore(item,id))}/>;
+      onExplore={askForIdeas ? ()=>{
+        pin(item);
+        setReferencing(false);
+        setText([text.trim()==='@'?'':text, '针对这里，帮我抽几个不同的解释，先别跑实验。'].filter(Boolean).join('\n'));
+        composer.current?.focus();
+      } : onExplore&&(()=>onExplore(item,id))}/>;
   }
   const titleNode=manager ? <button type="button" aria-label={'选择对话，'+title} title={title}
       className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-copy-13 font-medium hover:bg-hover" onClick={()=>manager.show('list')}>
@@ -438,7 +444,7 @@ export function ExecutionBar({
             {historical&&<span title={historical} className="inline-flex items-center gap-1.5 text-xs text-ink-2">
               <History size={13}/>历史回复 · {historical.split('-')[0]} 已不在当前版本列表
             </span>}
-            {!mine&&calls?.length&&<details className="w-full min-w-0 text-copy-13 text-ink-2">
+            {!mine&&calls?.some(name=>name!=='labtree draw')&&<details className="w-full min-w-0 text-copy-13 text-ink-2">
               <summary className="w-fit cursor-pointer hover:text-ink">已调用 {calls.length} 次项目命令</summary>
               <ol className="mt-1 grid gap-1 border-l border-line pl-3">
                 {[...new Set(calls)].map(name=>{
@@ -567,7 +573,8 @@ export function ExecutionBar({
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('list')}><History size={14}/>全部对话</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('edit')}>标题与分类</button>
                 {canSample&&<button type="button" className="lt-menu-item" title={'当前目标 · '+goalTitle}
-                  onClick={()=>onOrchestrate({kind:'sample',approach:'independent',mission:workspaceGoal})}>手动抽卡</button>}
+                  onClick={()=>selection&&onExplore ? onExplore(selection) :
+                    onOrchestrate({kind:'sample',approach:'independent',mission:workspaceGoal})}>手动抽卡</button>}
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('work')}>协作记录</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('rules')}>子 Agent 分工</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('switch')}>切换负责人</button>
