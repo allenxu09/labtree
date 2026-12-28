@@ -51,6 +51,8 @@ import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { StatusPill, Switch } from '../ui/primitives';
 import type { OrchestratePreset } from './OrchestratePanel';
+import type { ProbeSelection } from '../../autonomy/probe';
+import { approaches } from '../../autonomy/sampling';
 import { MarkdownView } from './MarkdownView';
 import { CompareIdeas, EvidenceReview, MechanismReview, outcomeName } from './EvidenceReview';
 import { providerName } from './ActionForm';
@@ -282,6 +284,8 @@ export function CausalTreeView({
   const [newIdeaText, setNewIdeaText] = useState('');
   const [newIdeaMech, setNewIdeaMech] = useState('');
   const [newIdeaProbe, setNewIdeaProbe] = useState('');
+  const [newPrediction, setNewPrediction] = useState('');
+  const [probe, proposeProbe] = useState<ProbeSelection>();
   const [samplingPrefs, setSamplingPrefs] = useState<SamplingPreferences>({
     auto: true,
     independence: 60,
@@ -377,9 +381,11 @@ export function CausalTreeView({
         text: newIdeaText.trim(),
         mechanism: newIdeaMech.trim(),
         probe: newIdeaProbe.trim(),
+        prediction: newPrediction.trim(),
       });
       setNewIdeaText('');
       setNewIdeaProbe('');
+      setNewPrediction('');
     } catch (err) {
       setActionErr(err instanceof Error ? err.message : '记录想法失败');
     }
@@ -778,7 +784,8 @@ export function CausalTreeView({
 
                 {pool&&<DrawHistory key={snapshot.mission.id} snapshot={snapshot} client={isDemo ? null : client} onSample={onOrchestrate}/>}
                 {pool&&<MechanismReview snapshot={snapshot} save={onExecuteAction}/>}
-                {pool&&<EvidenceReview snapshot={snapshot} save={onExecuteAction} onReview={onOrchestrate}/>}
+                {pool&&<EvidenceReview snapshot={snapshot} save={onExecuteAction} onReview={onOrchestrate} onProbe={proposeProbe}/>}
+                {pool&&<CompareIdeas snapshot={snapshot} save={onExecuteAction} request={probe} onPrepare={onOrchestrate}/>}
                 {/* Flat idea list */}
                 <div className="divide-y divide-line-soft pt-2">
                   {filteredIdeas.map((idea) => (
@@ -796,7 +803,7 @@ export function CausalTreeView({
                       {!samplingPrefs.hidePriorVerdicts&&pool?.ideas[idea.id]?.text&&<p className="text-copy-13 text-ink-2">{pool.ideas[idea.id].text}</p>}
                       <div className="flex flex-wrap gap-3 pt-2 text-[13px]">
                         <button type="button" onClick={()=>onExplore({nodes:[],ideas:[idea.id]})}>以此新建目标</button>
-                        <button type="button" onClick={()=>onOrchestrate({kind:'run',idea:idea.id})}>低成本验证</button>
+                        <button type="button" onClick={()=>pool ? proposeProbe({ideas:[idea.id]}) : onOrchestrate({kind:'run',idea:idea.id})}>低成本验证</button>
                         <button
                           type="button"
                           disabled={!canFork} onClick={() => onCreateVersion({idea,parent:selectedNodeId??undefined})}
@@ -805,10 +812,19 @@ export function CausalTreeView({
                           分叉
                         </button>
                       </div>
+                      {pool && <details className="pt-1 text-copy-13">
+                        <summary className="cursor-pointer text-ink-2">基于这条想法抽卡</summary>
+                        <div className="flex flex-wrap gap-2 pt-2">
+                          {(['inherit','challenge','mutate','fuse','gap'] as const).map(approach=>
+                            <Button type="button" key={approach} size="sm" variant="outline"
+                              onClick={()=>onOrchestrate({kind:'sample',approach,ideas:[idea.id]})}>
+                              {approaches[approach].name}
+                            </Button>)}
+                        </div>
+                      </details>}
                     </div>
                   ))}
                 </div>
-                {pool&&<CompareIdeas snapshot={snapshot} save={onExecuteAction}/>}
                 <details className="py-3 text-copy-13"><summary className="cursor-pointer font-medium">采样偏好</summary>
                 <div className="flex flex-col gap-2.5 pt-3">
                   <div className="flex items-center justify-between">
@@ -893,6 +909,8 @@ export function CausalTreeView({
                       className="h-9 rounded-md border border-line px-2"
                     />
                   </div>
+                  <input type="text" value={newPrediction} onChange={e=>setNewPrediction(e.target.value)}
+                    aria-label="想法预测" placeholder="可检验的预测（可选）" className="h-9 rounded-md border border-line px-2"/>
                   <Button size="sm" type="submit" disabled={!newIdeaText.trim()}>
                     <Send className="size-3" />
                     写入想法池

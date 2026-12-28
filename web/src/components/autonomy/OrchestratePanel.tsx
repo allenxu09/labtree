@@ -132,6 +132,7 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
           idea: inherited ? idea || null : null, inputs: inherited&&preset?.evidence?[...new Set([preset.evidence,...all('inputs')])]:all('inputs'), provider, model, effort, after: all('after') };
       } else if (kind === 'run') {
         cmd = { op: 'dispatch', kind, instruction, node: node || null, idea: idea || null, target,
+          inputs: preset?.kind === 'run' ? preset.inputs : undefined,
           command: value('command'), protocol: value('protocol') || null, params: params(value('params')),
           gpus: Number(value('gpus')), after: all('after') };
       } else {
