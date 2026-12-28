@@ -129,3 +129,30 @@ class SamplingTest(unittest.TestCase):
         self.start(providers=self.providers)
         with self.assertRaisesRegex(ValueError, "outside"):
             self.send("idea", text="Test", sources=[ref])
+
+    def test_channel_preview_uses_linked_routing_without_queuing_against_the_workspace(self):
+        self.start(providers=self.providers, subagent={
+            "rules": {"explore": {"provider": "claude", "model": "fixed", "locked": True}}
+        })
+        goal = self.mid
+        result = self.project_client().post("/api/autonomy/conversations", json={
+            "action": "new", "goals": [goal], "provider": "codex",
+        })
+        self.assertEqual(result.status_code, 200, result.text)
+        self.mid = result.json()["channel"]
+        idea = self.send("idea", text="Only in this conversation")
+        spec = {
+            "instruction": "A focused variation", "count": 1, "inputs": [idea],
+            "context": "focused", "routes": [{"provider": "claude"}],
+        }
+        with database(self.store, write=False) as db:
+            preview, = service.preview_sample(self.store, db, self.mid, Sample(**spec))
+        self.assertEqual(preview["model"], "fixed")
+        self.send("sample", **spec, confirmations=[preview["signature"]])
+        job = self.state()["tasks"][0]
+        with database(self.store, write=False) as db:
+            prompt = agents.prompt(self.store, db, find(db, "tasks", job["id"]))
+        self.assertEqual(preview["prompt"], prompt)
+        self.assertIn("Only in this conversation", prompt)
+        self.mid = goal
+        self.assertFalse(self.state()["tasks"])

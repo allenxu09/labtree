@@ -322,6 +322,14 @@ def draws(cmd, rules=None):
         yield lens, req
 
 
+def dispatch_rules(db, mid, spec, channel, once=None):
+    if dialogues.hidden(mid):
+        thread = dialogues.by_channel(db, mid)
+        if thread and len(thread["goals"]) == 1:
+            spec = mission(db, thread["goals"][0])[1]
+    return routing.policy(db, spec, channel, once)
+
+
 def preview_sample(store, db, mid, cmd):
     """Render through the worker's prompt builder without creating or starting tasks."""
     from . import agents
@@ -335,7 +343,7 @@ def preview_sample(store, db, mid, cmd):
         if cmd.node and not store.get_node(cmd.node):
             raise ValueError("Unknown node")
         check_inputs(db, mid, cmd)
-        rules = routing.policy(db, spec, mid)
+        rules = dispatch_rules(db, mid, spec, mid)
         if not routing.resolve(cmd, rules, operator=True):
             raise ValueError("请选择采样工具。")
     elif cmd.context != "fresh" or cmd.node or not set(cmd.providers) <= set(access.providers):
@@ -408,11 +416,7 @@ def dispatch(store, db, mid, cmd, source, *, channel=None, operator=False):
         raise ValueError("只有操作者可以逐项分配采样模型。")
     if cmd.op == "sample" or cmd.kind == "agent":
         once = routing.request(db, group["turn"])
-        thread = dialogues.by_channel(db, mid)
-        assigned = spec
-        if dialogues.hidden(mid) and thread and len(thread["goals"]) == 1:
-            assigned = mission(db, thread["goals"][0])[1]
-        rules = routing.policy(db, assigned, group["channel"], once)
+        rules = dispatch_rules(db, mid, spec, group["channel"], once)
         if not routing.resolve(cmd, rules, operator=source == "human" or operator):
             return routing.pending(db, mid, cmd, source, group["channel"])
     if cmd.op == "sample":

@@ -13,7 +13,11 @@ type Route = Omit<DrawRoute, 'provider'> & { provider: Provider | '' };
 export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, onClose, onExecuteAction, tabs}:
   Omit<OrchestratePanelProps, 'onSettings'> & {tabs: ReactNode}) {
   const {spec, id} = snapshot.mission;
-  const providers = spec.providers.filter(p => index.providers.includes(p));
+  const channel = snapshot.thread && !index.missions.some(goal=>goal.id===id);
+  const linked = channel && snapshot.thread?.goals.length===1
+    ? index.missions.find(goal=>goal.id===snapshot.thread?.goals[0])?.spec : undefined;
+  const providers = channel ? index.providers : spec.providers.filter(p=>index.providers.includes(p));
+  const worker = (linked || spec).subagent;
   const initialRefs = [...new Set([...(preset?.inputs || []), ...(preset?.ideas || []),
     ...(preset?.idea ? [preset.idea] : []), ...(preset?.evidence ? [preset.evidence] : [])])];
   const initial = preset?.approach ?? (preset?.role === 'rebut' ? 'challenge' :
@@ -28,8 +32,8 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
   const [constraints, setConstraints] = useState('');
   const [count, setCount] = useState(preset?.count ?? (approach === 'independent' ? 3 : 1));
   const role = approach === 'challenge' ? 'rebut' : 'explore';
-  const rule = snapshot.directions?.[role] || spec.subagent?.rules?.[role] || spec.subagent?.rules?.any ||
-    spec.subagent?.provider && spec.subagent || index.routing?.[role] || index.routing?.any;
+  const rule = snapshot.directions?.[role] || worker?.rules?.[role] || worker?.rules?.any ||
+    worker?.provider && worker || index.routing?.[role] || index.routing?.any;
   const [routes, setRoutes] = useState<Route[]>([{
     provider: rule?.provider && providers.includes(rule.provider) ? rule.provider : '',
     model: rule?.model || '', effort: rule?.effort || '',
