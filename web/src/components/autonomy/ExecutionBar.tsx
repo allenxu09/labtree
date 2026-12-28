@@ -188,7 +188,7 @@ export function LeadStatusBar({snapshot,label,onOpen,autonomous,onOpenGoal}:{
       {waiting?<LoaderCircle size={15} className="shrink-0 animate-spin"/>:<PanelRightOpen size={15} className="shrink-0"/>}
       <span className="shrink-0 font-medium text-ink">{waiting?'处理中':'Lead'}</span>
       <span className="hidden truncate sm:inline">{label}</span>
-      <kbd className="hidden rounded border border-line px-1.5 text-xs leading-4 text-ink-3 lg:block">⌘ J</kbd>
+      <kbd className="hidden shrink-0 whitespace-nowrap rounded border border-line px-1.5 text-xs leading-4 text-ink-3 lg:block">⌘J</kbd>
     </button>
     {item && <AutonomousStatus key={item.lead_task ?? item.id} item={item} extra={autonomous.length-1} onOpenGoal={onOpenGoal}/>}
     <span className="shrink-0"><ContextWindow snapshot={snapshot}/></span>
