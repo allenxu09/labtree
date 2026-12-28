@@ -18,7 +18,7 @@ curl -fsS -H "Authorization: Bearer $LT_TOKEN" "$LT_API"
 
 **数据边界**　`fork` 和 `verdict` 会改变同一项目目录的实验树。独立的服务和操作员目录无法替代单独的项目目录。旧项目的只读快照、独立导入、跨标签页写入检查与升级兼容性见[接入说明](LEGACY.md)。
 
-API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地操作员授权，切换项目后换令牌并重连。只在内存持有，不放在 URL、打包环境变量、浏览器长期存储或日志中。请求体使用 `application/json`。时间均为 Unix 秒。
+API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地操作员授权，切换项目后换令牌并重连。只在内存持有，不放在 URL、打包环境变量、浏览器长期存储或日志中。请求体使用 `application/json`。事件时间为 Unix 秒，观察中的 `observedAt` 使用带时区的 ISO 8601 时间。
 
 **本机自动连接**　单人电脑上，已启用的项目可用 `labtree --repo "$PROJECT" ui --local-connect --port 8876 --no-open` 启动完整版工作台。直接打开 [本机工作台](http://127.0.0.1:8876) 即可。刷新、新开标签页和服务重启都不用粘贴令牌。此选项不会启用新权限或启动任务，去掉它重启即可恢复手动连接。
 
@@ -46,7 +46,11 @@ API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地�
 | POST /missions/{mid}/plan | 只读展开一份 `batch`，返回组合、已有尝试、可派发项数、额度和 `plan_id` |
 | POST /missions/{mid}/actions | 一次一条动作。成功 200 返回 `{"id":"…"}`。可传 `Idempotency-Key` 防止重发 |
 | GET /missions/{mid}/report | 可选 `node`、`since`、`until`，返回 `{"markdown":"…"}` |
-| GET /tasks/{ident}/context | `{prompt, sent, revision}`。排队任务为预览，执行后保留实际组装的提示。计算作业的 prompt 为空 |
+| POST /sample/preview?mission_id=MID | 预览每份采样题面和工具配置，不创建任务 |
+| POST /missions/{mid}/observations | 将明确选中的观察保存到当前段或目标，返回 `{id}`，支持 `Idempotency-Key` |
+| GET /missions/{mid}/observations/{ident} | 读取指定段或目标下已保存的观察 |
+| GET /missions/{mid}/tasks/{ident}/live | 运行中的 Lead 讨论或建议的公开正文片段、工具次数与已有计时。没有片段时为 `null` |
+| GET /tasks/{ident}/context | `{prompt, recorded, sent, estimated_prompt_tokens, revision}`。排队中的子任务可预览，计算作业的 prompt 为空 |
 | GET /memory | 支持按 q 和 node 检索，返回匹配度较高的前 12 项。不传参数时返回项目与显式全局的有效知识条目。旧版本在各自任务的事件中 |
 | GET /artifacts/{ident} | 文件字节流。检查版本后以附件返回。使用事件中的 name 选择受控预览器 |
 | GET /events?after=0 | 认证 SSE。只传变更通知，按事件序号增量恢复 |
@@ -115,7 +119,7 @@ curl -fsS "$LT_API/missions/$MID" -H "Authorization: Bearer $LT_TOKEN"
 
 - `fork` 的 node 是调用方提供的唯一节点 ID，返回的 id 是事件 ID。parent 与 contributions 指向已有节点。revision 可引用父节点的一次已保存执行。只记录贡献不会自动合并代码。
 - `dispatch` 已派发时返回任务 ID，待分工时返回决定 ID。after 依赖成功完成，inputs 显式选取证据。fresh 不接受继承材料。review 只读。新任务排队不等于已运行。command、target、evaluator 都是本地策略中已登记的名称，网页不能上传任意 shell 命令。
-- `idea` 和 `memory` 使用 replaces 指向历史 ID。想法使用 sources 表示灵感来源。偏好默认属于项目。旧条目保留，撤回记忆时提交一条带 replaces 和 withdrawn 的记录。
+- `idea` 和 `memory` 使用 replaces 指向历史 ID。想法用 `sources` 引用公开来源，可填写机制 `mechanism`、条件 `assumptions`、预测 `prediction`、反例 `falsifier`、检验方法 `probe` 和与其他路线的差异 `difference`。偏好默认属于项目。旧条目保留，撤回记忆时提交一条带 replaces 和 withdrawn 的记录。
 - 盲评由前端打乱顺序并在选择前隐藏证据信息。winner 是固定候选 ID 或 both、neither、skip。location 是可扩展的 JSON 对象。图片坐标均为 0–1，曲线使用 metric、start、end，文本使用 quote，PDF 使用 page。
 - `reply` 回应反馈、决策或消息。回复和实际调整预算是独立操作。阻塞分支恢复时检查 held 队列。消息在后续调用读取，不注入已发送的提示词。
 - 已有历史不会因修改目标重算。换协议用新 protocol 的 supersedes。自动评测和人工评价分开。运行文件以该次 output 目录为根。小文件自动快照，大文件用 reference 登记并在读取时比对摘要。
@@ -214,7 +218,7 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 
 **来源和效果**。读取 `GET /missions/{mid}/insights` 或 `labtree insights MID`。
 
-- strategies 按 strategy、provider、model、context、perspective 分组。counts 提供 tasks、ideas、mechanisms、nodes、runs、scored、kept、rejected、frontier_scores 的数量。refs 用相同的键给出原始 ID 或机制名。未显式选模型时 model 可为空。
+- `strategies` 按 strategy、provider、model、context、perspective、method 分组。`counts` 统计任务、提案、机制、实验、评分及验证结果，`refs` 给出对应 ID 或机制名。未指定模型时 model 可为空。`attempts` 只计已启动的抽卡任务，`conclusive_attempts` 计有验证或证伪结果的尝试，`observations` 按支撑这些结论的运行 ID 去重。
 - mechanisms 将统一大小写、空白和字符宽度的标签映射到候选 ID。机制由人或 Agent 判断。组合方案经 sources、replaces、parent、contributions、idea 回溯，单组内去重。不同组的结果可能重叠。对比只表明关联。unexplored 包括待验证、待复核、证据不足和执行失败的想法。分叉本身不构成验证。
 - preferences 是同项目中明确选择的候选。至少两次胜出且占有效比较过半才展示，保留 evidence、scope 和 provisional。一次性偏好、跳过、两者都行或都不行不计入。纠正使用 `{"op":"feedback","kind":"correction","targets":["feedback-ID"],"text":"这次选择作废"}`。依赖该反馈的临时偏好退出后续检索，原始记录保留。
 - `GET /memory?q=小样本&node=branch-a` 以相关度、分支和时间排序。fresh 保持独立，不注入偏好或历史想法。
@@ -255,13 +259,19 @@ data: {"seq":17,"id":"result-…","mission":"mission-…","kind":"result"}
 
 响应的 id 指向 lead 事件。queued 事件的 source 对应此 id，body.task 是所排任务。完成后读取 lead_reply 事件的 body.target、intent、task 和 text。回执中的文字是负责人回答，实际执行情况应核对后续任务、证据和 rejected 事件。目标可以引用本项目节点、任务或事件，原始会话不跨模型传递。
 
+- `/tasks/{ident}/context` 中 `recorded` 表示已保存本轮实际构造的提示词。`sent` 还需要任务完成、运行时用量或提交、正文事件等依据。`estimated_prompt_tokens` 只估算附加提示的长度。
+- `/missions/{mid}/tasks/{ident}/live` 返回当前可公开的 `text`、`tools` 和已有计时，最终答案以 `lead_reply` 为准。任务 `usage.submitted_seconds`、`usage.first_text_seconds` 分别从任务开始计到提交工具、首次收到非空公开正文，均不含入队等待。缺少事件时保留未知，不能用任务总时长代替。
+- `usage.cost_usd` 取自工具报告。整组 `reported_usd` 缺失表示无法核实总额。不要把 token 估算或原生子任务的自报回执换算成账单。
+
 **继续对话**　在 `discussion`、`paused`、`completed` 和 `stopped` 中，可传 `{"op":"lead","after_completion":true,"intent":"discuss","text":"这次为什么保留这条路线？"}`。使用单次超时，重试同一请求时复用 `Idempotency-Key`。追问本身不恢复派发、不重启旧轮次，也不消耗新一轮预算。完整权限下模型可执行本机命令。仅用于查询的请求应保持只读。
 
 ### 原生 Agent 的本机命令
 
 已授权项目用 `labtree autonomy enable --native-agent` 开启，用 `--restricted` 恢复限制。仅能由本机操作员设置。完整权限允许 Agent 以本机用户权限操作文件和终端。独立工作目录不构成操作系统沙箱，预算约束托管任务。
 
-- `labtree progress [--goal MID] [--version ID]` 读取版本、最新指标、结论、分工和托管任务。`labtree curves ID --last 3` 返回最近的曲线点。
+- `labtree progress [--goal MID] [--version ID]` 读取版本、指标、结论和托管任务。按运行、Seed 和步数查询见[实验记录](EXPERIMENTS.md)。
+- `labtree inspect ID` 读取一条已保存的观察，`labtree inspect --thread THREAD` 读取当前段最近一次观察。`labtree observe @item.json --thread THREAD --key KEY` 只保存所提供的观察。已绑定的客户端可省略 `--thread`。
+- `labtree evidence ID` 查询公开证据，绑定后按当前段与关联目标检查范围。`labtree recall QUERY [--version ID] [--scope project|global]` 默认查项目记忆。
 - `labtree action MID PAYLOAD --start --key KEY` 将 `dispatch` 或 `sample` 交给调度器。`labtree run --goal MID --version ID -- COMMAND ARGS` 在本机托管独立工作目录中的命令，参数保留在操作员目录。成果写到 `LABTREE_OUTPUT`。不要把凭据放入命令行。
 - 上述两种显式派发可为辅助探索中的讨论目标开启一轮，沿用已有预算。项目对话本身没有实验预算。远端仍使用已登记的命令。浏览器无法提交任意命令行参数。
 
@@ -283,39 +293,39 @@ LabTree 将 CLI 历史放在 `$LABTREE_HOME/runtimes/` 下。Codex 使用独立�
 
 要让当前工作台所有已获授权的 agy 调用沿用本机登录，使用 `labtree autonomy login agy --profile local --status`。命令先由 agy 检查登录，成功后才将选择保存到同一 `LABTREE_HOME`，重启后仍然有效。需要恢复独立环境时使用 `labtree autonomy login agy --profile isolated`。网页索引的 `agy_local` 表示当前选择，不保证登录永不过期。设置只影响 agy，不授予项目额外权限，也不重发历史消息。
 
-- 每个目标保留自动执行会话，交互会话按对话段隔离，编辑任务按分支续接。独立采样和评审每次重新开始。切换模型、权限、工作版本或工具时，从当前目标的公开证据重建。跨工具交接不传原生会话。
+- 每个目标保留自动执行会话，交互会话按对话段隔离，编辑任务按分支续接。独立采样和托管评审每次重新开始。切换模型、权限、工作版本或工具时，从当前目标的公开证据重建。跨工具交接不传原生会话。
 - 首轮发送完整的必要上下文，后续从上轮**输入快照**的序号追加新事件，包含推理期间到达的结果。并行任务完成后最多合并等待两秒。只在确认找不到原生会话且尚未推理时允许只读任务重建一次，编辑任务不自动重放。
-- Codex 的规划和分支编辑优先走本机 App Server 的 stdio 和持久线程。设置 `LABTREE_CODEX_TRANSPORT=exec` 可使用 CLI。无工具讨论、独立提案使用 CLI。Claude Code 使用 `--resume`。agy 的 CLI 模式使用 `--conversation`，ACP 模式使用 `session/load`。具体适用范围见 [Agent 适配](AGENTS.md)。运行时自己管理历史压缩，收到真实窗口且上次请求接近上限时会从证据重建。
+- Codex 的规划和分支编辑优先走本机 App Server 的 stdio 和持久线程。设置 `LABTREE_CODEX_TRANSPORT=exec` 可使用 CLI。无工具讨论、托管独立提案和只读评审使用 CLI。Claude Code 使用 `--resume`。agy 的 CLI 模式使用 `--conversation`，ACP 模式使用 `session/load`。具体适用范围见 [Agent 适配](AGENTS.md)。运行时自己管理历史压缩，收到真实窗口且上次请求接近上限时会从证据重建。
 - 工作台按 o200k_base 估算每次附加提示的 token，最多 16,000。首用 tiktoken 时需要缓存词表。该估算不包含工具自己的系统消息和历史。任务的 `usage` 保留报告值并统一输入口径（Claude 输入加缓存读写）。最近请求、窗口、首请求缓存与压缩次数仅在工具报告时显示。缺失值不参与对应比率。会话续接不承诺命中缓存。
 
 ## 7　在已有 Coding Agent 会话中讨论
 
 ### 在 Codex 桌面端继续对话
 
-本机授权 Codex 并将它设为对话负责人后，在「对话」或 Lead 面板点「在 Codex 打开」。首次打开会为当前对话段创建并命名专属会话，附上目标、近期公开讨论和评测摘要作为上下文，不调用模型。再次点击会打开同一条对话。项目和操作员不同，绑定也不同。桌面端与工作台应使用同一个本机 Codex 配置目录。
+本机授权 Codex 并将它设为对话负责人后，在「对话」或 Lead 面板点「在 Codex 打开」。首次打开会为当前对话段创建并命名专属会话，按当前接力方式附上公开资料，不调用模型。重复打开前检查项目、目标、模型、推理强度与工作区权限。配置变化或旧绑定缺少证明时需重新接入，已有工作台记录保留。项目和操作员不同，绑定也不同。桌面端与工作台应使用同一个本机 Codex 配置目录。
 
-- 同步开启后，工作台的 `discuss` 和 `suggest` 立即单独发送到该对话，不启动项目调度器。活跃目标沿用调用预算和超时。桌面端占用会话时使用 Codex 自己的消息队列，可能要等数秒。两端以消息 ID 去重。桌面端直接发起的对话遵循桌面端的权限与计费，工作台不会再发起一次调用。
+- 同步开启后，工作台的 `discuss` 和 `suggest` 由同一对话处理，不启动项目调度器。活跃目标沿用调用预算和超时。桌面端占用会话时使用 Codex 自己的消息队列，可能要等数秒。两端以消息 ID 去重。桌面端直接发起的对话遵循桌面端的权限与计费，工作台不会再发起一次调用。
 - 界面服务运行期间约每两秒检查本项目已绑定目标的新消息，重启后自动补读。仅导入用户文本和助手最终回复，来源为 `codex`。不复制原生工具输出和内部推理，也不解析回复中的动作。图片、附件和逐字流式输出不在同步范围。执行、评测和子任务仍使用隔离环境。
 - 「接入 → 暂停同步」保留现有两边的记录。再次点「在 Codex 打开」后跳过暂停期间的消息。已送达 Codex 的请求可能仍会完成。
-- 对已授权项目，`GET /api/autonomy/missions/{mid}` 的 `codex_chat` 返回 `enabled`，已绑定时还有 `id` 和 `error`。调用 `POST /api/autonomy/missions/{mid}/codex?enabled=true` 创建或恢复，传 `false` 暂停。服务端只接受本机为该目标创建的对话，不允许指定任意私人会话 ID。同源本机界面显式传 `open_app=true` 时可在 macOS 唤起已绑定对话。其他环境使用 [Codex 对话链接](https://learn.chatgpt.com/docs/reference/commands)。
+- 对已授权项目，`GET /api/autonomy/missions/{mid}` 的 `codex_chat` 返回 `enabled`，已绑定时还有 `id` 和 `error`。调用 `POST /api/autonomy/missions/{mid}/codex?enabled=true` 创建或恢复，传 `false` 暂停。可附 `observation=ID` 将同段已保存的观察加入上下文，不发送草稿。桌面端占用写入时，按提示复制观察。服务端只接受本机为该目标创建的对话，不允许指定任意私人会话 ID。同源本机界面显式传 `open_app=true` 时可在 macOS 唤起已绑定对话。其他环境使用 [Codex 对话链接](https://learn.chatgpt.com/docs/reference/commands)。
 - 使用 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 读取分页记录。通过 Codex CLI 0.179.0 验证。跨进程消息队列依赖该版本的实验性 `thread/queue/add`，不支持的客户端会报错，不自动重复发送。
 
 ### Claude Code 与 agy 的终端对话
 
-在已授权的本机项目里把 Claude Code 或 agy 设为对话负责人，打开「对话」或 Lead 面板。点击对应终端按钮，macOS 会打开 Terminal.app。也可以在「接入」里选择「仅启用同步」或复制命令。只打开同步终端不调用模型，首条问题才创建工具会话。其他终端可以直接运行以下命令，将 MID 换成当前对话段的 channel，并沿用服务的 `LABTREE_HOME` 和项目路径。
+在已授权的本机项目里把 Claude Code 或 agy 设为对话负责人，打开「对话」或 Lead 面板。点击对应终端按钮，macOS 会打开 Terminal.app。也可以在「接入」里选择「仅启用同步」或复制命令。只打开同步终端不调用模型。已授权完整权限且有兼容的本机 Lead 讨论时可直接续接，agy 还需本机配置与 ACP 会话相符。没有可续接会话时，首条问题才创建工具会话。其他终端可以直接运行以下命令，将 MID 换成当前对话段的 channel，并沿用服务的 `LABTREE_HOME` 和项目路径。
 
 ```sh
 labtree --repo /path/to/project autonomy chat MID
 ```
 
-同步终端与网页轮流使用同一个模型会话。两端都能发起讨论，显示对方发送的消息与最终回复。输入 `/history` 查看记录，`/exit` 退出终端。关窗不清除绑定。暂停同步后旧终端停止接收，已提交的请求可能仍会完成。模型报错或没有确认会话 ID 时，平台不会自动补发或换模型。切回相同工具会恢复该目标之前的绑定。
+同步终端与网页轮流使用同一个模型会话。两端都能发起讨论，显示对方发送的消息与最终回复。命令可附 `--observation ID`，用 `/context` 核对、`/detach` 移除。同步终端只在下一次提问时附上这条观察。用 `/history` 查看记录，`/exit` 退出终端。关窗不清除绑定。暂停同步后旧终端停止接收，已提交的请求可能仍会完成。模型报错或没有确认会话 ID 时，平台不会自动补发或换模型。仅在项目、目标、工具、模型及工作区权限仍匹配时恢复原绑定。
 
-首轮回复后，可从「接入 → 原生界面」或终端的 `/native` 进入工具原有的交互界面，也可以在上述命令后加 `--native`。此时原生客户端独占写入，网页暂停发送，退出后恢复。原生操作遵循工具自身的权限、登录和计费，不经 LabTree 的调度和预算系统。请勿在其他终端另行启动同一个会话的写入进程。
+当 `ready` 为真时，可从「接入 → 原生界面」或终端的 `/native` 进入工具原有的交互界面，也可以在上述命令后加 `--native`。此时原生客户端独占写入，网页暂停发送，退出后恢复。原生操作遵循工具自身的权限、登录和计费，不经 LabTree 的调度和预算系统。请勿在其他终端另行启动同一个会话的写入进程。
 
 - Claude Code 在同步模式中使用固定会话 ID 和 `--resume`。原生模式仅为本次进程设置 [UserPromptSubmit 和 Stop 钩子](https://code.claude.com/docs/en/hooks)，将当前目标的用户提问和最终回复写回。不会修改全局设置或收集子 Agent 输出。若本机策略禁用钩子，原生消息可能无法同步。
 - agy 在同步模式中走 [ACP](https://antigravity.google/docs/ide/extensions/acp/)，要求支持 `session/load`。原生模式用 `agy --conversation` 续接，退出后通过 ACP 回放，只补入新增问答。如果原有历史被改写，平台会停止回填并提示。Antigravity App 与 CLI 的历史分开，[Web Hub 不支持指定会话启动](https://antigravity.google/docs/cli/hub/)。
 - 按项目、对话段和工具分别保存本机绑定。网页读不到 Claude Code 和 agy 的原生会话 ID。执行、评测和子任务继续使用独立运行环境。受信模式会在工作台每次发消息时刷新项目状态。
-- `GET /api/autonomy/missions/{mid}` 的 `agent_chat` 包含 `provider`、`enabled` 和绑定标识 `id`，终端工具还返回 `ready` 和 `native`。调用 `POST /api/autonomy/missions/{mid}/chat/{provider}?enabled=true`，其中 provider 为 `claude` 或 `agy`。传 `false` 暂停。同源本机网页可加 `open_app=true` 打开终端，已有会话可再加 `native=true`。返回的 `opened` 表示系统接收了打开请求。
+- `GET /api/autonomy/missions/{mid}` 的 `agent_chat` 包含 `provider`、`enabled` 和绑定标识 `id`，终端工具还返回 `ready` 和 `native`。调用 `POST /api/autonomy/missions/{mid}/chat/{provider}?enabled=true`，其中 provider 为 `claude` 或 `agy`。传 `false` 暂停。同源本机网页可加 `open_app=true` 打开终端，已有可恢复会话时可再加 `native=true`。带入观察时附 `observation=ID`。Claude Code 原生模式通过首个提问的钩子接收观察，agy 原生模式由用户粘贴或按该 ID 查询。返回的 `opened` 仅表示系统接收了打开请求。
 - `lead` 动作的 `discuss` 和 `suggest` 意图可附加 `chat_id`，服务验证它是否仍是当前目标已启用的绑定。终端同步不要求启动后台调度器。讨论目标和已结束目标仍需传 `after_completion=true`。
 
 ### 用 CLI 手动分享讨论结论
@@ -355,6 +365,16 @@ printf '%s\n' '建议先验证基线，再决定是否增加采样。' | labtree
 
 `clear`、`compact`、`switch` 保留对话 ID 并更换当前段。`transfer` 可取 `continue`、`review` 或 `fresh`。`fork` 创建新 ID，只带上截止消息前的内容。对话的 `lead` 动作发到 `/missions/{channel}/actions`，附带 `thread` 可以检测并发换段。`discussion`、`completed`、`paused` 和 `stopped` 的普通提问附加 `after_completion:true`。在 `discussion` 或 `active` 中用 `@Claude 任务` 指派一次协作。已有可续接的工具会话可用 `@agent-ID 追加要求`。原生窗口只绑定原段。
 
+### 保存与引用观察
+
+向 `POST /missions/{mid}/observations` 提交 `item` 和一个接收方。保存到对话时传 `thread`，路径中的 mid 使用该对话当前的 `channel`。保存到探索目标时传 `goal`，值与 mid 相同。复用已保存的观察时可在目标请求中附来源 ID `source`，内容须与原记录一致。服务只复制所选事实并保留来源 ID，不授予原对话访问权。
+
+以下是 `item` 示例。可选 `mode` 为 `grouped` 或 `seeds`。观察过大时缩小曲线、步数或样本范围。保存成功后在 `lead` 动作中传 `observation` 的 ID，如同时提供 `focus`，两者必须指向同一版本。保存和读取本身不调用模型。
+
+```json
+{"kind":"chart","node":"bird-a","title":"稳定性","summary":"Step 28","facts":["倾角 30°"],"metric":"eval/tilt","steps":[28],"series":["base"],"mode":"grouped","smoothing":0,"observedAt":"2026-12-28T10:00:00+08:00"}
+```
+
 ### 分工与交接
 
 `PUT /routing` 用完整项目规则覆盖上一次配置，例如 `{"review":{"provider":"claude","model":"sonnet","effort":"high","locked":true}}`。`subagent.rules` 使用相同结构。角色包括 `any`、`explore`、`review`、`rebut`、`verify`、`implement`、`recover`。没有配置的角色不自动选择工具。`@` 指派只影响一次，分工语句可带「这次」或「以后」。
@@ -370,10 +390,15 @@ printf '%s\n' '建议先验证基线，再决定是否增加采样。' | labtree
 
 ### 独立采样与复核
 
-`POST /sample/preview` 传入 `context:fresh` 的 `sample` 请求，返回每个工具、视角和完整预览，不占用任务额度。问题和 `constraints` 决定可见材料。用 `method` 标注采样方式。`exploration.batches` 记录每批的完成数、失败数、提案、机制覆盖与新增数。新增按同目标已归类标签的首次出现计算，不是语义相似度分数。
+`POST /sample/preview?mission_id=MID` 接受 `sample`，按顺序返回每份的 `provider`、`model`、`effort`、`perspective`、`prompt` 和 `signature`。不指定目标时只支持已授权工具的独立题面，无版本或继承材料。预览不调用模型，不占任务额度。
+
+用户在工作台确认后，客户端把各份 `signature` 按顺序放入 `confirmations`，再向动作端点提交原请求。这个字段在 API 中可选，提供时长度须与 `count` 一致。入队和执行前都会复核题面与工具配置，发生变化需重新预览。可用 `routes` 逐项指定工具、模型、强度和视角。定向采样可在 `inputs` 传同一目标的公开证据 ID，独立采样不接收历史材料。
+
+`exploration.batches` 记录尝试、失败、提案与验证结果。新增机制按同一目标下规范化标签的首次出现计数。`exploration.candidates` 是本地提示。需要模型判断时由操作者显式提交 `grouping_review:true` 的采样，`inputs` 选择 2 至 128 个不同想法。评审只能用 `argument.kind=claim` 提交理由并引用至少两个所选 ID，可附 `suggested_mechanism`。确认建议时 `regroup.proposal` 指向该论点，想法集合和名称要与建议一致。手动归类无需 proposal。撤销时只传原归类 ID 和理由。
 
 ```jsonl
 {"op":"regroup","ideas":["idea-A","idea-B"],"mechanism":"扩大支撑面","reason":"作用方式相同"}
+{"op":"regroup","undo":"regroup-ID","reason":"两种结构的受力方向不同"}
 {"op":"argument","kind":"claim","node":"bird","text":"加宽底座能提高稳定性"}
 {"op":"argument","kind":"challenge","target":"argument-ID","text":"前倾方向可能不变","probe":"分别测两个方向"}
 {"op":"verification","predictions":{"idea-A":"前倾角增加","idea-B":"只有侧倾角增加"},"outcomes":{"idea-A":"refuted","idea-B":"verified"},"text":"两个方向分别测量","evidence":["score-ID"]}

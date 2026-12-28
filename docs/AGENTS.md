@@ -8,16 +8,26 @@
 
 完整权限下，Agent 拥有本机账户可用的系统权限。工作目录、独立副本和提示词都不能强制限制文件访问，任务预算只约束 LabTree 托管的工作。仅在可信项目和个人设备上启用。
 
-[对话](COOPERATION.md)可以关联多个目标与版本。工具会话按对话段隔离。每次请求都带上项目、当前查看的版本、近期记录、目标分工与可执行 CLI 前缀。查询进度优先用 `labtree progress`。原生交互对话返回普通文本。平台只把明确提交给 CLI 的操作当作命令。自动调度器仍有结构化结果协议。详见[对话指引](../skills/labtree/references/conversation.md)。
+[对话](COOPERATION.md)按段隔离。浏览、选中实验、保存观察、预览题面和打开已绑定的原生会话都不发起推理。普通对话等用户发送问题才调用 Lead。已明确启动的持续探索、调度任务和已确认的采样按各自预算执行。
+
+普通接力可带入公开交接摘要、相关记忆和新回执。有选中观察时优先依据那一刻的事实回答，需要核对时再按 ID 查询。原生讨论只回传公开文本，回复里的动作示例不会自动执行。实际动作以 CLI、API 或受调度的结构化任务回执为准。详见[对话指引](../skills/labtree/references/conversation.md)。
+
+### 独立采样与评审
+
+托管的 `fresh` 和 `review` 子任务使用新会话、空工作目录和禁用命令工具的 CLI，不复制项目代码，不续接之前的任务。即使项目已开启完整权限，这些托管子任务仍保留限制。
+
+- `fresh` 只接收本次问题、显式约束和自己的视角，不继承目标记录、同伴回答或引用材料。
+- `review` 接收任务目标、适用约束和明确选中的证据，不自动附上旧判词和项目历史。派发单个 `review` 或 `rebut` 角色的 Agent 时，如未指定上下文，默认采用 `review`。
+- 对话切换时的「独立审查」和「从空白开始」控制交接资料。已授权的原生工具仍有自己的文件和终端权限。需要限制查阅范围时，用托管评审。
 
 ## 现有接入
 
-- **Codex 桌面端**　为对话选择已授权的 Codex，进入「对话」或 Lead 面板，点「在 Codex 打开」。同一对话段反复打开同一条原生对话。新讨论和建议双向同步，执行、评测与子 Agent 沿用隔离会话。在「接入」中可暂停。详见 [API 第 7 节](API.md)。
-- **Claude Code 和 agy**　点「Claude Code 终端」或「agy 终端」打开同步终端。网页和终端共用当前对话段，Claude Code 用 CLI 续接，agy 用 ACP。首轮回复后可用 `/native` 进入原生界面，退出后继续双向聊天。详见 [API 第 7 节](API.md)。
+- **Codex 桌面端**　为对话选择已授权的 Codex，进入「对话」或 Lead 面板，点「在 Codex 打开」。配置相容时，重复打开会回到同一条原生对话。新讨论和建议双向同步，执行、评测与子 Agent 沿用隔离会话。在「接入」中可暂停。详见 [API 第 7 节](API.md)。
+- **Claude Code 和 agy**　同步终端和网页共用当前对话段，Claude Code 用 CLI 续接，agy 用 ACP。已有兼容的本机 Lead 会话时可直接打开原生界面，否则先在同步终端提问，再用 `/native` 切换。详见 [API 第 7 节](API.md)。
 - **命令接入**　需要手动分享结论时，使用工作台顶栏生成的接入指令，或在已启用项目中运行 `labtree autonomy attach MID`。读取讨论与增量，显式 `--post` 才会留言。留言不启动任务，也不会取得 Lead 控制权。详见 [API 第 7 节](API.md)。
 - **平台动作**　CLI 与 HTTP 共用动作校验与预算。由实际事件和回执判断执行状态。模型的文字承诺和历史消息不能授予权限。复用同一个请求标识重试，避免重复派发。
 - **会话**　自动执行与交互对话按目标分开，分支编辑按节点续接。独立采样和审查使用独立上下文。模型、权限、工具或工作版本不兼容时从公开记录重建。交接不跨工具传递原生会话 ID。
-- **凭据**　显式打开的外部对话使用本机工具的登录。后台任务的工具历史保存在操作员目录的 `runtimes/`。Codex 与 Claude Code 可通过单独凭据文件链接复用登录。agy 默认隔离，操作员可用 `labtree autonomy login agy --profile local --status` 在本机验证后选用个人 CLI 登录，适用于同一 `LABTREE_HOME` 下已获授权的 agy 调用。使用 `--profile isolated` 切回独立环境。切换时重新开始原生执行会话，不复制凭据或合并目标历史。
+- **凭据**　新建交互对话使用本机登录。续接已有 Claude Code Lead 时保留原会话所属的配置目录。后台任务默认使用操作员目录的 `runtimes/`。Codex 与 Claude Code 可通过单独凭据文件链接复用登录。agy 默认隔离，操作员可用 `labtree autonomy login agy --profile local --status` 在本机验证后选用个人 CLI 登录，适用于同一 `LABTREE_HOME` 下已获授权的 agy 调用。使用 `--profile isolated` 切回独立环境。切换时重新开始原生执行会话，不复制凭据或合并目标历史。
 
 ### agy 的模型选择
 
@@ -28,8 +38,8 @@
 ### agy 的传输选择
 
 1. 受限执行优先探测 `agy acp --help`。支持所需参数时用 `agy acp --stdio --sandbox --include-default-customizations=false` 启动 Agent Client Protocol。缺少能力或显式设置 `LABTREE_AGY_TRANSPORT=cli` 时，在发送任务前选择 CLI。
-2. 受限且未连接终端时，`fresh` 任务以及只读讨论、建议需要显式禁用工具，继续走带限制设置的 CLI。其原生续接参数是 `--conversation`。
-3. ACP 新建或加载匹配的会话。未声明 loadSession 能力时，每次用新会话从目标记录恢复上下文。先配置模型（`model`）、思考强度（`thought_level`）和模式（`mode`），核实生效值后才发送提示。只读用 `plan`，授权编辑用 `accept-edits`。完整权限使用 `--dangerously-skip-permissions` 和 agy 自带工具。适配器不额外提供客户端文件或终端工具。
+2. 托管的 `fresh`、`review` 子任务和未连接同步终端的受限讨论、建议直接使用带工具限制的 CLI。普通 CLI 会话用 `--conversation` 续接。
+3. ACP 新建或加载匹配的会话。普通任务缺少 `loadSession` 能力时可从公开记录重建。同步终端要求支持 `session/load`，无法确认时停止。先配置模型（`model`）、思考强度（`thought_level`）和模式（`mode`），核实生效值后才发送提示。只读用 `plan`，授权编辑用 `accept-edits`。完整权限使用 `--dangerously-skip-permissions` 和 agy 自带工具。适配器不额外提供客户端文件或终端工具。
 4. 登录或配置错误需要明确处理。已经发送的提示，即使传输断开也不能通过切换 CLI 自动重发。排查时先查看 `provider` 事件中的实际传输、会话和重建原因。CLI 可用性、登录成功、真实推理完成分别验证。窗口占用按最近一次上下文报告展示。请求用量缺失时保留未知。
 
 ## 自主探索（目标行为）
