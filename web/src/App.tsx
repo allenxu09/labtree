@@ -160,6 +160,7 @@ export default function App() {
     if (demo || !state) return projectNodes;
     const loaded = new Map(state.nodes.map(n=>[n.id,n]));
     return projectNodes.map(node=>({...node,metrics:loaded.get(node.id)?.metrics ?? node.metrics,
+      effective_metrics:loaded.get(node.id)?.effective_metrics,
       curve_summary:loaded.get(node.id)?.curve_summary, queue:versionQueue(node.id,gpu)}));
   },[projectNodes,state,demo,gpu]);
   const goalNodes = useMemo(() => nodesForGoal(summaryNodes, autonomy.snapshot), [summaryNodes, autonomy.snapshot]);
@@ -951,16 +952,14 @@ export default function App() {
       return {scene,current:item,previous:old?.scene===scene?old.current:undefined};
     });
   },[scene]);
-  const onSelection=chats.enabled&&!demo&&!autonomy.preview?watchSelection:undefined;
+  const onSelection=autonomy.client&&!demo&&!autonomy.preview&&!readOnly?watchSelection:undefined;
   const [viewport,setViewport]=useState<string[]>([]);
   const reportViewport=useCallback((keys:string[])=>{
     setViewport(old=>old.length===keys.length&&old.every((k,i)=>keys[i]===k)?old:keys);
   },[]);
-  const contextualize=useMemo(()=>{
+  const browserContext=useMemo(()=>{
     if(!onSelection)return;
     const picked=attention?.scene===scene?attention:undefined;
-    if(chats.snapshot?.thread?.mode==='fresh')return;
-    if(chats.snapshot?.thread?.mode==='review')return picked?()=>picked.current:undefined;
     if(nav==='compare'||nav==='overview'||nav==='explore'){
       if(picked)return (q:string)=>compareWithPrevious(q,picked.current,picked.previous);
       if(!node||nav==='compare')return;
@@ -989,9 +988,15 @@ export default function App() {
       return colors?.length?{...resolved,facts:[...resolved.facts.filter(f=>!f.startsWith(colorKey)),colorKey+colors.join('、')]}:resolved;
     };
   },[nav,node,curves,onSelection,attention,scene,activeSeries,hiddenIds,seriesMode,chartMetrics,state?.config.aliases,
-    chartView.smoothing,prefs.defaultSmoothing,chartView.scaleMode,expandedChartKey,viewport,colorMap,viewingIdeas,chats.snapshot?.thread?.mode]);
-  const screenItem=useMemo(()=>contextualize?.(''),[contextualize]);
-  useVisibleObservation(chats,screenItem);
+    chartView.smoothing,prefs.defaultSmoothing,chartView.scaleMode,expandedChartKey,viewport,colorMap,viewingIdeas]);
+  const contextualize=useMemo(()=>{
+    if(!chats.enabled||!onSelection||chats.snapshot?.thread?.mode==='fresh')return;
+    if(chats.snapshot?.thread?.mode==='review')return attention?.scene===scene?()=>attention.current:undefined;
+    return browserContext;
+  },[browserContext,chats.enabled,chats.snapshot?.thread?.mode,attention,scene,onSelection]);
+  const browserItem=useMemo(()=>browserContext?.(''),[browserContext]);
+  const screenItem=contextualize===browserContext?browserItem:contextualize?.('');
+  useVisibleObservation(chats,browserItem);
 
   const formPage = formPages.includes(nav);
   const isAutonomyView = !['overview', 'charts', 'storyline'].includes(nav);
@@ -1340,7 +1345,7 @@ export default function App() {
           {nav === 'explore' && !welcome && (!autonomy.activeMissionId||autonomy.snapshot) && (
             <CausalTreeView key={autonomy.activeMissionId}
               ideas={viewingIdeas} showIdeas={value=>showIdeas(value?autonomy.activeMissionId:null)}
-              nodes={projectNodes} imported={imported} onTask={showTask}
+              nodes={summaryNodes} imported={imported} onTask={showTask}
               onResearch={state && !demo ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}
               snapshot={autonomy.snapshot}
               client={autonomy.client}
@@ -1348,7 +1353,7 @@ export default function App() {
               lastVisitedSec={autonomy.lastVisitedSec}
               selectedNodeId={requestedNodeId}
               onSelectNode={pickNode}
-              onReference={askLead}
+              onReference={hasDock ? reference : undefined}
               onExplore={createExploration}
               onQuote={referenceObservation && chats.snapshot && !chats.snapshot.agent_chat?.native
                 ? id=>reference([id],'') : undefined}

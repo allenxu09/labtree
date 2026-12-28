@@ -215,6 +215,14 @@ export class AutonomyClient {
     return snapshot;
   }
 
+  async showActiveView(tab:string,item:Observation|null){
+    const res=await fetch(this.baseUrl+'/visible',{
+      method:'PUT',headers:buildHeaders(this.token,{'Content-Type':'application/json'}),
+      body:JSON.stringify({tab,item}),keepalive:!item,
+    });
+    if(!res.ok)throw await parseError(res);
+  }
+
   async showView(mid:string,target:{tab:string;thread:string;link:string},item:Observation|null){
     const res=await fetch(this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/visible',{
       method:'PUT',headers:buildHeaders(this.token,{'Content-Type':'application/json'}),

@@ -1,4 +1,4 @@
-"""Frozen, explicitly shared workbench selections. Capturing one never schedules work."""
+"""Ephemeral public browser views and explicitly saved workbench selections."""
 
 from __future__ import annotations
 
@@ -44,11 +44,65 @@ class Capture(Model):
     item: Observation
 
 
-class Visible(Model):
-    thread: ID
-    link: ID
+class ActiveView(Model):
     tab: ID
     item: Observation | None
+
+
+class Visible(ActiveView):
+    thread: ID
+    link: ID
+
+
+def _publish(store, path, update, **scope):
+    if update.item.kind not in ("chart", "experiment", "comparison", "version"):
+        raise ValueError("样本和日志必须手动选择。")
+    data = update.model_dump(exclude_unset=True)
+    if len(encode(data)) > 32000 or estimate(encode(data["item"])) > 6000 or not store.get_node(update.item.node):
+        raise ValueError("画面过大或版本已切换。")
+    atomic(path, encode({**data, **scope, "expires": time.time() + 300}))
+
+
+def publish_active(store, update):
+    if update.item is None:
+        drop_active(store, update.tab)
+    else:
+        _publish(store, operator(store) / "active_view.json", update)
+
+
+def drop_active(store, tab=None):
+    path = operator(store) / "active_view.json"
+    if tab:
+        try:
+            if json.loads(path.read_text())["tab"] != tab:
+                return
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            return
+    path.unlink(missing_ok=True)
+
+
+def active_view(store):
+    try:
+        state = json.loads((operator(store) / "active_view.json").read_text())
+        if state["expires"] > time.time():
+            return state["item"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def shared_view(store, db, channel):
+    return visible(store, db, channel) if channel else active_view(store)
+
+
+def capture_view(store, db, goal, thread=None):
+    item = shared_view(store, db, thread and thread["channel"])
+    if not item:
+        raise ValueError("没有正在共享的画面，请先在浏览器中选择。")
+    if thread and dialogues.hidden(goal):
+        request = Capture(thread=thread["id"], item=item)
+    else:
+        request = Capture(goal=goal, item=item)
+    return capture(store, db, goal, request)
 
 
 def _bound(store, db, mid, thread, link):
@@ -82,12 +136,7 @@ def publish_visible(store, db, mid, update):
         return
     if not _bound(store, db, mid, update.thread, update.link):
         raise ValueError("当前对话未连接可同步画面的本机工具。")
-    if update.item.kind not in ("chart", "experiment", "comparison", "version"):
-        raise ValueError("样本和日志必须手动选择。")
-    data = update.model_dump(exclude_unset=True)
-    if len(encode(data)) > 32000 or estimate(encode(data["item"])) > 6000 or not store.get_node(update.item.node):
-        raise ValueError("画面过大或版本已切换。")
-    atomic(path, encode({**data, "channel":mid, "expires":time.time()+300}))
+    _publish(store, path, update, channel=mid)
 
 
 def visible(store, db, mid, *, save=False):

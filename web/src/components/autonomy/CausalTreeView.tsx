@@ -1,8 +1,9 @@
 import { SelectField } from '../ui/controls';
 import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
+import { buildIterations, type Iteration } from '../../autonomy/iteration';
 import { RunTimeline } from './RunTimeline';
 import { DrawHistory } from './DrawHistory';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Controls,
   Handle,
@@ -16,21 +17,19 @@ import {
 } from '@xyflow/react';
 import dagre from 'dagre';
 import {
-  ChevronDown,
-  ChevronRight,
+  ChartLine,
   GitBranch,
   GitCompare,
-  Lightbulb,
+  MessageSquarePlus,
   X,
 } from 'lucide-react';
 import type { AutonomyClient } from '../../autonomy/client';
 import {
-  buildNodeSummaries, nodesForGoal,
+  nodesForGoal,
   computeFeedbackImpact,
   formatUnixTime,
   NODE_STATUS_CN,
   TASK_STATE_META,
-  type NodeSummary,
 } from '../../autonomy/lineage';
 import type {
   AutonomyCommand,
@@ -72,66 +71,63 @@ interface CausalTreeViewProps {
 }
 
 interface TreeNodeData extends Record<string, unknown> {
-  summary: NodeSummary;
-  compact: boolean;
+  summary: Iteration;
   selected: boolean;
   dimmed: boolean;
   causalHighlighted: boolean;
   shiftComparePicked: boolean;
 }
 
+function MetricRow({metric, detail=false}: {metric:NonNullable<Iteration['metric']>; detail?:boolean}) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-2 text-[13px] tabular-nums" title={metric.key + ' · ' + metric.source}>
+      <span className="mr-auto truncate text-ink-2">{metric.label}</span>
+      {detail && metric.parent && <span className="text-ink-3">{metric.parent} →</span>}
+      <strong className="font-mono font-medium text-ink">{metric.value}</strong>
+      {metric.delta && <span title={'相对父版本 ' + metric.parent} className={cn('font-mono font-medium',
+        metric.improved == null ? 'text-ink-3' : metric.improved ? 'text-green' : 'text-red')}>
+        {metric.delta}
+      </span>}
+    </div>
+  );
+}
+
+const CARD_WIDTH = 264;
+
 function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
   const { summary, selected, dimmed, causalHighlighted, shiftComparePicked } = data;
-  const { node } = summary;
-  const statusMeta = summary.status;
-  const contribCount = Object.keys(node.contributions || {}).length;
-  const latestScore = summary.scores[summary.scores.length - 1];
-  const metricPairs = latestScore ? Object.entries(latestScore.body.values || {}).slice(0, 2) : [];
+  const { node, metric, status, runningCount, ideas, notes } = summary;
+  const change = node.bet || node.verdict;
+  const contributions = Object.keys(node.contributions ?? {}).filter(id=>id!==node.parent && id!==node.id).length;
+  const rebuttals = notes.filter(n=>n.rebuttal).length;
 
   return (
-    <div
-      className={cn(
-        'rounded-md border bg-surface px-3 py-2.5 text-left transition-[border-color,opacity] duration-150',
-        data.compact ? 'flex h-11 w-[360px] items-center gap-2.5' : 'w-[236px]',
-        selected ? 'border-ink shadow-btn' : 'border-line',
-        causalHighlighted && 'border-accent ring-2 ring-accent/20',
-        shiftComparePicked && 'border-green ring-2 ring-green/20',
-        dimmed && 'opacity-30',
-      )}
-    >
+    <div style={{width:CARD_WIDTH}} className={cn(
+      'cursor-pointer rounded-lg border bg-surface px-3.5 py-3 text-left transition-[border-color,opacity]',
+      selected ? 'border-ink shadow-btn' : 'border-line hover:border-ink-3',
+      causalHighlighted && 'border-accent ring-2 ring-accent/20',
+      shiftComparePicked && 'border-green ring-2 ring-green/20',
+      dimmed && 'opacity-30',
+    )}>
       <Handle type="target" position={Position.Top} className="!size-2 !border-line-strong !bg-surface" />
       <Handle type="source" position={Position.Bottom} className="!size-2 !border-line-strong !bg-surface" />
-
-      {data.compact ? <>
-        <StatusPill tone={statusMeta.tone}><span className="sr-only">{statusMeta.label}</span></StatusPill>
-        <span title={node.title} className="min-w-0 truncate text-copy-13 font-medium text-ink">{node.title}</span>
-      </> : <>
-        <div className="flex items-center justify-between gap-2 text-[13px]">
-          <span className="min-w-0 truncate font-mono text-ink-3">{node.id}</span>
-          <StatusPill tone={statusMeta.tone}>{statusMeta.label}</StatusPill>
-        </div>
-
-        <div className="mt-1 line-clamp-2 text-sm font-medium leading-snug text-ink">{node.title}</div>
-
-        <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-line-soft pt-1.5 text-[13px] tabular-nums">
-          {summary.scores.length>1 ? <span className="truncate text-ink-2">{scoreCoverage(summary.scores)}</span> : metricPairs.length > 0 ? (
-            <div className={cn('flex min-w-0 items-center gap-3', node.status === 'dead' && 'line-through text-ink-3')}>
-              {metricPairs.map(([k, v]) => (
-                <span key={k} className="truncate text-ink-2" title={k}>
-                  {metricName(k)} <strong className="font-medium text-ink">{metricValue(k,v)}</strong>
-                </span>
-              ))}
-            </div>
-          ) : summary.runningCount > 0 ? (
-            <span className="font-medium text-green">{summary.runningCount} 运行中</span>
-          ) : summary.queuedCount > 0 ? (
-            <span className="text-ink-3">{summary.queuedCount} 排队中</span>
-          ) : (
-            <span className="truncate text-ink-3">{node.metrics_source ? '实验曲线' : node.metrics?.length ? '已记录指标' : node.verdict ? '已有结论' : '待评测'}</span>
-          )}
-          {contribCount > 0 && <span className="shrink-0 font-medium text-accent-ink">+{contribCount} 融合</span>}
-        </div>
-      </>}
+      <div className="flex items-center justify-between gap-2">
+        <span title={node.id} className="truncate font-mono text-xs text-ink-2">{node.id}</span>
+        <StatusPill className="shrink-0 text-xs" tone={status.tone}>{status.label}</StatusPill>
+      </div>
+      <div title={node.title} className="mt-2 line-clamp-2 break-words text-sm font-semibold leading-5 text-ink">{node.title}</div>
+      {change && <p title={change} className="mt-1 truncate text-[13px] leading-5 text-ink-2">{change}</p>}
+      <div className="mt-2 border-t border-line-soft pt-2">
+        {metric ? <MetricRow metric={metric}/> :
+          <span className="text-xs text-ink-3">{summary.queuedCount ? summary.queuedCount+' 排队中'
+            : node.metrics_source ? '实验曲线' : '暂无评分'}</span>}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1 text-[11px] leading-5 text-ink-2 empty:hidden [&>span]:rounded [&>span]:px-1.5">
+        {runningCount > 0 && <span className="bg-green-tint text-green">{runningCount} 运行中</span>}
+        {contributions > 0 && <span className="bg-accent-tint text-accent-ink">+{contributions} 融合</span>}
+        {ideas.size > 0 && <span className="bg-hover">{ideas.size} 想法</span>}
+        {rebuttals > 0 && <span className="bg-hover">{rebuttals} 反驳</span>}
+      </div>
     </div>
   );
 }
@@ -140,9 +136,8 @@ const NODE_TYPES = { causalNode: CausalNodeCard };
 
 function layoutGraph(
   nodes: AutonomyNode[],
-  summaries: Map<string, NodeSummary>,
+  summaries: Map<string, Iteration>,
   opts: {
-    imported: boolean;
     selectedNodeId: string | null;
     sinceLens: boolean;
     causalNodes: Set<string> | null;
@@ -151,14 +146,11 @@ function layoutGraph(
 ): { rfNodes: Node<TreeNodeData>[]; rfEdges: Edge[] } {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: 'TB', ranksep: 32, nodesep: 34 });
+  g.setGraph({ rankdir: 'TB', ranksep: 48, nodesep: 36 });
 
   const idSet = new Set(nodes.map((n) => n.id));
-  const compact = new Set<string>();
   for (const n of nodes) {
-    const summary = summaries.get(n.id)!;
-    if (opts.imported && !summary.tasks.length && !summary.scores.length && !summary.artifacts.length) compact.add(n.id);
-    g.setNode(n.id, compact.has(n.id) ? { width: 360, height: 44 } : { width: 236, height: 104 });
+    g.setNode(n.id, { width: CARD_WIDTH, height: 184 });
   }
 
   const rfEdges: Edge[] = [];
@@ -171,16 +163,16 @@ function layoutGraph(
         source: n.parent,
         target: n.id,
         type: 'smoothstep',
-        markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13 },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: isCausal ? 'var(--accent)' : 'var(--ink-3)' },
         style: {
-          stroke: isCausal ? 'var(--accent)' : 'var(--line-strong)',
+          stroke: isCausal ? 'var(--accent)' : 'var(--ink-3)',
           strokeWidth: isCausal ? 2 : 1.4,
           opacity: opts.causalNodes && !isCausal ? 0.22 : 1,
         },
       });
     }
     for (const [srcId] of Object.entries(n.contributions || {})) {
-      if (!idSet.has(srcId)) continue;
+      if (!idSet.has(srcId) || srcId === n.parent || srcId === n.id) continue;
       g.setEdge(srcId, n.id);
       const isCausal = opts.causalNodes ? opts.causalNodes.has(srcId) && opts.causalNodes.has(n.id) : false;
       rfEdges.push({
@@ -188,7 +180,12 @@ function layoutGraph(
         source: srcId,
         target: n.id,
         type: 'smoothstep',
-        markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color: 'var(--accent)' },
+        markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: 'var(--accent)' },
+        label: opts.selectedNodeId === n.id || opts.selectedNodeId === srcId ? '融合' : undefined,
+        labelStyle: { fill:'var(--accent-ink)', fontSize:11, fontWeight:500 },
+        labelBgStyle: { fill:'var(--surface)', stroke:'var(--line)' },
+        labelBgPadding: [7,4],
+        labelBgBorderRadius: 10,
         style: {
           stroke: 'var(--accent)',
           strokeWidth: isCausal ? 2.2 : 1.5,
@@ -214,7 +211,6 @@ function layoutGraph(
       position: { x: pos.x - pos.width/2, y: pos.y - pos.height/2 },
       data: {
         summary,
-        compact: compact.has(n.id),
         selected: opts.selectedNodeId === n.id,
         dimmed,
         causalHighlighted: isCausal,
@@ -257,8 +253,7 @@ export function CausalTreeView({
   const [sinceLens, setSinceLens] = useState(false);
   const [view, setView] = useState<'process' | 'graph' | 'list'>();
   const hasRuns = !!snapshot?.tasks.some(t => t.kind==='run' && t.node);
-  const display = highlightedFeedbackId ? 'graph' : view ?? (hasRuns && !outside && !imported ? 'process'
-    : window.innerWidth < (imported ? 1024 : 768) ? 'list' : 'graph');
+  const display = highlightedFeedbackId ? 'graph' : view ?? (window.innerWidth < 768 ? 'list' : 'graph');
   const process = display === 'process' && hasRuns;
   const rightTab=ideas?'ideas':'inspector';
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null);
@@ -272,7 +267,7 @@ export function CausalTreeView({
 
   const [probe, proposeProbe] = useState<ProbeSelection>();
   const summaries = useMemo(
-    () => buildNodeSummaries(nodes, snapshot, lastVisitedSec),
+    () => buildIterations(nodes, snapshot, lastVisitedSec),
     [nodes, snapshot, lastVisitedSec],
   );
   const visibleNodes = missionOnly ? scopedNodes : nodes;
@@ -299,15 +294,19 @@ export function CausalTreeView({
   const { rfNodes, rfEdges } = useMemo(
     () =>
       layoutGraph(visibleNodes, summaries, {
-        imported, selectedNodeId,
+        selectedNodeId,
         sinceLens,
         causalNodes: activeImpact ? activeImpact.affectedNodeIds : null,
         comparePick,
       }),
-    [imported, visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick],
+    [visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick],
   );
 
   const selectedSummary = selectedNodeId ? summaries.get(selectedNodeId) ?? null : null;
+  const inspector = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if (rightTab === 'inspector' && inspector.current) inspector.current.scrollTop = 0;
+  },[rightTab,selectedNodeId]);
 
   useEffect(() => {
     if (!selectedSummary) {
@@ -435,7 +434,7 @@ export function CausalTreeView({
         </div>}
 
         <div className="inline-flex rounded-md border border-line bg-surface p-[3px]">
-          {([['process','运行过程'],['graph','继承关系'],['list','列表']] as const).map(([key,label]) => (
+          {([['process','运行过程'],['graph','演化树'],['list','列表']] as const).map(([key,label]) => (
             (key !== 'process' || hasRuns) && <button type="button" key={key}
               aria-pressed={key === display}
               className="cursor-pointer rounded px-2.5 py-1 text-ink-2 hover:text-ink aria-pressed:bg-hover-2 aria-pressed:text-ink"
@@ -460,7 +459,7 @@ export function CausalTreeView({
       )}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-auto @[640px]/tree:flex-row @[640px]/tree:overflow-hidden">
-        <div className={cn('relative min-h-[174px] min-w-0 shrink-0 bg-page @[640px]/tree:h-full @[640px]/tree:flex-1', process ? '@max-[640px]/tree:h-[56dvh]' : display==='list' ? '@max-[640px]/tree:max-h-[50dvh]' : imported ? '@max-[640px]/tree:h-[60dvh]' : '@max-[640px]/tree:h-[34dvh]')}>
+        <div className={cn('relative min-h-[174px] min-w-0 shrink-0 bg-page @[640px]/tree:h-full @[640px]/tree:flex-1', process ? '@max-[640px]/tree:h-[56dvh]' : display==='list' ? '@max-[640px]/tree:max-h-[50dvh]' : '@max-[640px]/tree:h-[56dvh]')}>
           {visibleNodes.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-[13px] text-ink-2">
               <p>{snapshot?.mission.spec.ideas_only?'当前目标仅收集想法。':'这个目标还没有方案版本。'}</p>
@@ -507,12 +506,14 @@ export function CausalTreeView({
             >
 
               <FitOnResize/>
-              <Controls showInteractive={false} />
+              <Controls position="top-left" showInteractive={false} />
             </ReactFlow>
           )}
-          {display === 'graph' && visibleNodes.some(n=>Object.keys(n.contributions || {}).length) && (
-            <div className="pointer-events-none absolute right-5 bottom-4 hidden text-xs text-ink-3 lg:block">
-              实线表示继承，虚线表示组合。{hasRuns && '运行顺序见「运行过程」。'}
+          {display === 'graph' && rfEdges.length > 0 && (
+            <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full border border-line bg-surface/95 px-3 py-1.5 text-xs text-ink-2">
+              <span className="w-4 border-t-[1.5px] border-ink-3" />实线 继承
+              <span className="text-ink-3">·</span>
+              <span className="w-4 border-t-[1.5px] border-dashed border-accent" />虚线 融合
             </div>
           )}
         </div>
@@ -541,7 +542,7 @@ export function CausalTreeView({
             </button>}
           </div>
 
-          <div className="flex-1 px-4 py-4 text-sm @[640px]/tree:overflow-y-auto">
+          <div ref={inspector} className="min-w-0 flex-1 px-4 py-4 text-sm @[640px]/tree:overflow-y-auto">
             {actionErr && (
               <div className="mb-3 rounded-[5px] border border-red/30 bg-red-tint px-2.5 py-1.5 text-red">
                 {actionErr}
@@ -555,25 +556,51 @@ export function CausalTreeView({
                 <div key={selectedSummary.node.id} className="flex flex-col divide-y divide-line">
                   <div className="flex flex-col gap-3 pb-4">
                     <div className="flex items-start justify-between gap-3">
-                      <h3 title={selectedSummary.node.id} className="text-heading-14 text-ink">{selectedSummary.node.title}</h3>
-                      <StatusPill className="shrink-0" tone={selectedSummary.status.tone || 'neutral'}>
-                        {selectedSummary.status.label || selectedSummary.node.status}
-                      </StatusPill>
+                      <div className="min-w-0">
+                        <code className="block truncate text-xs text-ink-2">{selectedSummary.node.id}</code>
+                        <h3 className="mt-1 break-words text-heading-14 text-ink">{selectedSummary.node.title}</h3>
+                      </div>
+                      <StatusPill className="shrink-0" tone={selectedSummary.status.tone}>{selectedSummary.status.label}</StatusPill>
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-2 empty:hidden">
-                      {selectedParent && <button title={selectedParent.title} className="truncate hover:underline" onClick={() => {
+                    <div className="flex flex-wrap gap-2 empty:hidden">
+                      {onResearch && <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'charts')}>
+                        <ChartLine size={14}/>看曲线
+                      </Button>}
+                      {onReference && <Button variant="outline" size="sm" onClick={() =>
+                        onReference([selectedSummary.node.id], '关于版本 ' + selectedSummary.node.id + '，')}>
+                        <MessageSquarePlus size={14}/>带入对话
+                      </Button>}
+                    </div>
+                    {selectedSummary.node.bet && <div>
+                      <h4 className="mb-1 text-[13px] font-medium">实验假设</h4>
+                      <MarkdownView text={selectedSummary.node.bet}/>
+                    </div>}
+                    {(selectedParent || selectedSummary.metric) && <div className="space-y-2 rounded-md border border-line bg-page p-3">
+                      {selectedParent && <button title={selectedParent.title} className="block max-w-full truncate text-[13px] text-ink-2 hover:underline" onClick={() => {
                         if(!scopedNodes.includes(selectedParent))setMissionOnly(false);
                         handleNodeClick(selectedParent.id,false);
                       }}>
-                        继承自 {selectedParent.title.split(' · ')[0]}
+                        继承自 <code>{selectedParent.id}</code> · {selectedParent.title}
                       </button>}
-                      {selectedSummary.scores.length>0 && <span className="font-medium tabular-nums">{scoreCoverage(selectedSummary.scores)}</span>}
-                    </div>
-                    {selectedSummary.node.bet && <details className="text-ink-2"><summary className="text-[13px]">实验假设</summary><MarkdownView text={selectedSummary.node.bet}/></details>}
-                    {selectedSummary.node.verdict && <details className="text-ink-2"><summary className="text-[13px]">实验结论</summary><MarkdownView text={selectedSummary.node.verdict}/></details>}
-                    {onResearch && imported && <div className="flex flex-wrap gap-2">
-                      <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'overview')}>实验记录</Button>
-                      {selectedSummary.node.metrics_source && <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'charts')}>查看曲线</Button>}
+                      {selectedSummary.metric && <>
+                        <MetricRow metric={selectedSummary.metric} detail/>
+                        <div className="truncate text-xs text-ink-3" title={selectedSummary.metric.source}>
+                          {selectedSummary.metric.source}
+                        </div>
+                      </>}
+                      {selectedParent && !selectedSummary.metric?.parent && <p className="text-xs text-ink-3">暂无可比的父版本指标</p>}
+                      {selectedSummary.scores.length > 0 && <details className="text-xs text-ink-2">
+                        <summary className="cursor-pointer">{selectedSummary.scores.length === 1 ? '评分明细' : scoreCoverage(selectedSummary.scores)}</summary>
+                        {selectedSummary.scores.map(({id,body})=><div key={id} className="mt-2 break-words">
+                          <code>{body.run}</code> · {body.protocol}
+                          <p>{Object.entries(body.values).map(([key,value])=>metricName(key)+' '+metricValue(key,value)).join(' · ')}</p>
+                          {body.text}
+                        </div>)}
+                      </details>}
+                    </div>}
+                    {selectedSummary.node.verdict && <div>
+                      <h4 className="mb-1 text-[13px] font-medium">实验结论</h4>
+                      <MarkdownView text={selectedSummary.node.verdict}/>
                     </div>}
                     {Object.keys(selectedSummary.node.contributions || {}).length > 0 && (
                       <div className="flex flex-col gap-1 text-accent-ink">
@@ -585,8 +612,7 @@ export function CausalTreeView({
                       </div>
                     )}
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {onReference && <Button size="sm" variant="outline" onClick={() =>
-                        onReference([], '请为版本 ' + selectedSummary.node.id + ' 建议一个验证实验。')}>询问 Lead</Button>}
+                      {onResearch && imported && <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'overview')}>实验记录</Button>}
                       {!client?.preview&&<Button size="sm" variant="outline" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>另建目标</Button>}
                       {visibleNodes.length >= 2 && (
                         <Button
@@ -604,6 +630,13 @@ export function CausalTreeView({
                     </div>
                   </div>
 
+                  {selectedSummary.notes.length > 0 && <section className="space-y-3 py-4">
+                    <h4 className="font-medium">观点与反驳 · {selectedSummary.notes.length}</h4>
+                    {selectedSummary.notes.map(note=><p key={note.id} className="whitespace-pre-wrap break-words text-[13px] text-ink-2">
+                      <span className={cn('mr-2 font-medium',note.rebuttal ? 'text-orange' : 'text-ink')}>{note.label}</span>
+                      {note.text}
+                    </p>)}
+                  </section>}
                   {selectedSummary.artifacts.length>0 && <div className="flex flex-col gap-3 py-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium">产物</span>

@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import dialogues, evidence, observations, progress, routing
+from . import dialogues, evidence, observations, progress, routing, service
 from .storage import access_for, atomic, database, encode, home, mission
 
 
@@ -49,20 +49,24 @@ def link_project(store, also_from=None):
     path.chmod(0o600)
 
 
-def context(store, *, thread=None, visible=False):
+def conversation(db, thread=None):
     """Resolve the stable conversation at the time of use. Never pick the latest chat."""
+    bound = os.getenv("LABTREE_GOAL")
+    if bound and not thread:
+        thread = (dialogues.by_channel(db, bound) or {}).get("id", bound)
+    if not thread:
+        return None
+    selected = dialogues.get(db, thread)
+    if selected["archived"] or (bound and selected["channel"] != bound):
+        raise ValueError("这条对话已归档或切换，请重新选择。")
+    return selected
+
+
+def context(store, *, thread=None, visible=False):
     if os.getenv("LABTREE_TASK"):
         raise ValueError("任务已有指定的上下文，请使用本轮提供的材料。")
-    bound = os.getenv("LABTREE_GOAL")
     with database(store, write=False) as db:
-        if bound:
-            active = dialogues.by_channel(db, bound)
-            thread = thread or (active or {}).get("id", bound)
-        selected = dialogues.get(db, thread) if thread else None
-        if selected and (
-            selected["archived"] or (bound and selected["channel"] != bound)
-        ):
-            raise ValueError("这条对话已归档或切换，请重新选择。")
+        selected = conversation(db, thread)
         channel = selected["channel"] if selected else None
         access = access_for(store)
         node = store.active_node()
@@ -75,9 +79,20 @@ def context(store, *, thread=None, visible=False):
             "cli": progress.command(store, channel),
             "native_agent": access.native_agent,
             "goals": [],
+            "view": observations.shared_view(store, db, channel),
+            "running": [
+                dict(t) for t in db.execute(
+                    "SELECT t.id,t.mission AS goal,t.kind,t.state,t.node,"
+                    "coalesce(t.provider,json_extract(t.request,'$.provider')) AS provider,"
+                    "json_extract(t.request,'$.role') AS role FROM tasks t "
+                    "JOIN missions m ON t.mission=m.id WHERE m.state IN ('active','discussion') "
+                    "AND t.state IN (?,?,?,?) ORDER BY t.created", service.LIVE,
+                ) if not dialogues.hidden(t["goal"])
+            ],
+            "explore_pool": routing.project(db).get("explore_pool", []),
         }
         if selected:
-            result.update(thread=thread, channel=channel, mode=selected.get("mode"))
+            result.update(thread=selected["id"], channel=channel, mode=selected.get("mode"))
             result["cursor"] = db.execute(
                 "SELECT coalesce(max(seq),0) FROM journal WHERE mission=?", (channel,)
             ).fetchone()[0]
@@ -137,8 +152,10 @@ def context(store, *, thread=None, visible=False):
                     ],
                 }
             )
+        # With multiple goals keep their distinct pools in worker_rules.
+        opened = [g for g in result["goals"] if g["state"] in ("active", "discussion")]
+        if len(opened) == 1:
+            result["explore_pool"] = opened[0]["worker_rules"].get("explore_pool", [])
         if visible:
-            if not channel:
-                raise ValueError("请用 --thread 指定已连接的对话。")
-            result["observation"] = observations.visible(store, db, channel)
+            result["observation"] = result["view"]
         return result

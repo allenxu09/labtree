@@ -117,6 +117,8 @@ def submit(store, db, channel, source, goal, question, *, instruction, count, le
             raise ValueError("只有带观察的卡片可以指定 view。")
         ref = (card.view or view) if exposure == "scoped" else None
         if ref == "visible":
+            if not visible and source == "human":
+                visible = observations.capture_view(store, db, goal)
             if not visible and source == "native":
                 current = observations.visible(store, db, channel, save=True)
                 visible = current and current["id"]

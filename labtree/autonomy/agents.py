@@ -271,6 +271,13 @@ def _render_prompt(store, db, task, session, req):
             "evidence": [json.loads(find(db, "journal", ref)["body"]) for ref in req["inputs"]],
         })
     if req["context"] == "fresh" and task["kind"] == "agent":
+        if req.get("role") in ("review", "rebut", "verify", "implement"):
+            return bounded_prompt(
+                [BASE, "Work independently in the assigned role. Use only the supplied task and constraints. "
+                 "No tools, project history, external sources or delegation. State what remains unverified."],
+                {"context": "fresh", "role": req["role"], "task": req["instruction"],
+                 "constraints": req.get("constraints", [])},
+            )
         return independent_prompt(req["instruction"], req.get("constraints", []))
     view = overview(db, task["mission"])
     spec = view["mission"]["spec"]

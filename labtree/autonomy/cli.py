@@ -23,6 +23,8 @@ from . import (
     evidence,
     exploration,
     insights,
+    intro,
+    observations,
     profiles,
     progress,
     resources,
@@ -41,7 +43,7 @@ from .schema import (
     Start,
     parse_command,
 )
-from .storage import access_for, authorize, database, find, operator, record
+from .storage import access_for, authorize, database, encode, find, key as new_key, operator, record
 from .storage import mission as load_mission
 
 
@@ -156,13 +158,22 @@ def follow(store, source, through):
 
 @click.command("context")
 @click.option("--thread", help="Select a stable conversation ID to obtain its current bound CLI.")
-@click.option("--visible", is_flag=True, help="Include a currently shared view for this thread only.")
+@click.option("--visible", is_flag=True, help="Also return the current view under the legacy observation key.")
 @command
 def project_context(store, thread, visible):
     """Show goals, active work and worker assignments without importing a chat or calling a model."""
-    from .intro import context as orientation
+    return intro.context(store, thread=thread, visible=visible)
 
-    return orientation(store, thread=thread, visible=visible)
+
+@click.command("view")
+@command
+def project_view(store):
+    """Read the current browser view without saving it or starting a model."""
+    if os.getenv("LABTREE_TASK"):
+        raise ValueError("任务已有指定的上下文，请使用本轮提供的材料。")
+    with database(store, write=False) as db:
+        item = observations.shared_view(store, db, os.getenv("LABTREE_GOAL"))
+    return {"view": item, "guidance": observations.GUIDANCE} if item else {"view": None}
 
 
 @click.command("progress")
@@ -182,15 +193,13 @@ def project_progress(store, goal, version):
 @command
 def inspect_selection(store, observation, thread, visible):
     """Read a frozen workbench selection without starting a model."""
-    from . import observations
-
     with database(store, write=False) as db:
         bound = os.getenv("LABTREE_GOAL")
         if visible:
             channel = dialogues.get(db, thread)["channel"] if thread else bound
-            if observation or not channel or (bound and channel != bound):
+            if observation or (bound and channel != bound):
                 raise ValueError("请指定当前 --thread，查看画面时不要传观察 ID。")
-            return observations.visible(store, db, channel) or {"observation": None}
+            return observations.shared_view(store, db, channel) or {"observation": None}
         return observations.read(db, observation, thread=thread, bound=bound)
 
 
@@ -201,8 +210,6 @@ def inspect_selection(store, observation, thread, visible):
 @command
 def share_selection(store, payload, thread, key):
     """Post a public observation from JSON, @file or stdin. Does not invoke a model."""
-    from . import observations
-
     item = observations.Observation.model_validate(json.load(sys.stdin) if payload == "-" else read_json(payload))
     bound = os.getenv("LABTREE_GOAL")
     with database(store) as db:
@@ -366,11 +373,10 @@ def plan(store, mission, payload):
 @group.command("schema")
 @command
 def schema(store):
-    from .observations import Capture, Visible
-
     return {
-        "observation": Capture.model_json_schema(),
-        "visible": Visible.model_json_schema(),
+        "observation": observations.Capture.model_json_schema(),
+        "visible": observations.Visible.model_json_schema(),
+        "active_view": observations.ActiveView.model_json_schema(),
         "start": Start.model_json_schema(),
         "budget_preview": BudgetPreview.model_json_schema(),
         "actions": parse_command.json_schema(),
@@ -583,6 +589,100 @@ def delegate(
         if time.monotonic() >= deadline:
             return result
         time.sleep(0.25)
+
+
+def ask_goal(db, goal, thread):
+    if goal:
+        if dialogues.hidden(goal):
+            raise ValueError("请用 --goal 指定一个目标。")
+        return goal
+    if thread and (not dialogues.hidden(thread["channel"]) or not thread["goals"]):
+        return thread["channel"]
+    opened = [
+        mid for (mid,) in db.execute("SELECT id FROM missions WHERE state IN ('active','discussion')")
+        if not dialogues.hidden(mid) and (not thread or mid in thread["goals"])
+    ]
+    if not opened:
+        raise ValueError("没有开放的目标，请先创建或启动一个目标。")
+    if len(opened) > 1:
+        raise ValueError("有多个开放的目标，请用 --goal 指定一个。")
+    return opened[0]
+
+
+@click.command()
+@click.argument("instruction")
+@click.option("--to", "provider", type=click.Choice(["codex", "claude", "agy"]))
+@click.option("--role", type=click.Choice(["review", "rebut", "explore", "verify", "implement", "any"]),
+              default="review", show_default=True)
+@click.option("--model", default="")
+@click.option("--effort", default="")
+@click.option("--blind", is_flag=True, help="Use only the instruction, without project history.")
+@click.option("--view", is_flag=True, help="Freeze the current browser view as review evidence.")
+@click.option("--input", "inputs", multiple=True, help="Public evidence ID, repeatable.")
+@click.option("--version", "node")
+@click.option("--edit", is_flag=True, help="Edit an isolated workspace for --version.")
+@click.option("--goal")
+@click.option("--key", help="Reuse this key and the same request to collect the original answer.")
+@click.option("--wait", type=click.IntRange(0, 3600), default=180, show_default=True)
+@command
+def ask(store, instruction, provider, role, model, effort, blind, view, inputs, node, edit, goal, key, wait):
+    """Ask a permitted worker and return its answer and public evidence."""
+    if not access_for(store).native_agent or os.getenv("LABTREE_TASK"):
+        raise ValueError("请从已启用本机 Agent 完整权限的原生会话调用 ask。")
+    edit = edit or (role == "implement" and bool(node))
+    if blind and (view or inputs or edit):
+        raise ValueError("--blind 不能与 --view、--input 或编辑任务一起使用。")
+    if edit and (not node or view):
+        raise ValueError("编辑任务需要 --version，不能与只读的 --view 一起使用。")
+    context = "informed" if edit else "fresh" if blind else "review" if view else None
+    cmd = Dispatch(
+        kind="agent", instruction=instruction, role=role, provider=provider, model=model, effort=effort,
+        node=node, edit=edit, inputs=list(inputs),
+        **({"context": context} if context else {}),
+    )
+    receipt = "ask:" + (key or new_key("request"))
+    with database(store) as db:
+        thread = intro.conversation(db)
+        goal = ask_goal(db, goal, thread)
+        source, channel = caller(db, goal)
+        # Replay the original capture even when the tab has since changed or closed.
+        request = encode([channel, cmd.model_dump(), view])
+        prior = db.execute(
+            "SELECT command,result FROM receipts WHERE mission=? AND request_id=?", (goal, receipt)
+        ).fetchone()
+        if prior:
+            if prior["command"] != request:
+                raise ValueError("该 --key 已用于其他请求。")
+            ident = prior["result"]
+        else:
+            if view:
+                cmd.inputs.append(observations.capture_view(store, db, goal, thread))
+            if edit:
+                state, spec = load_mission(db, goal)
+                if state["state"] == "discussion" and spec.limits.turns is not None and (
+                    evidence.allocated_count(db, goal, False) >= spec.limits.turns
+                ):
+                    raise ValueError("Run or turn budget exhausted")
+                _start_assignment(store, db, goal, cmd)
+            ident = service.ask(store, db, goal, cmd, source, channel)
+            db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (goal, receipt, request, ident))
+    if not prior:
+        scheduler.ensure_worker(store)
+    deadline = time.monotonic() + wait
+    while True:
+        with database(store, write=False) as db:
+            job = find(db, "tasks", ident)
+            pending = job["state"] in service.OPEN
+            remaining = deadline - time.monotonic()
+            if not pending or remaining <= 0:
+                req = json.loads(job["request"])
+                return {
+                    "task": ident, "goal": goal, "state": job["state"],
+                    "provider": job["provider"] or req["provider"], "model": req["model"],
+                    "role": req["role"], "summary": job["summary"],
+                    "evidence": cooperation.evidence_ids(db, ident), "pending": pending,
+                }
+        time.sleep(min(0.25, remaining))
 
 
 @click.command()
@@ -825,6 +925,7 @@ def install(main):
     for cmd in (
         group,
         talk,
+        ask,
         delegate,
         draw,
         inbox,
@@ -834,6 +935,7 @@ def install(main):
         missions,
         report,
         project_context,
+        project_view,
         project_progress,
         inspect_curves,
         compare_runs,

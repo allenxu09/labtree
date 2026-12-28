@@ -5,7 +5,7 @@ export const metricName = (key: string) => ({
   bricks: '积木', contour: '轮廓', variance: '方差', acc: '准确率', accuracy: '准确率', recall: '召回率', precision: '精确率', f1: 'F1', similarity: '相似度',
 } as Record<string, string>)[key] || key;
 
-const ratio = (key: string, value: number) => ['acc','accuracy','recall','precision','f1','specificity','fpr','fnr'].includes(key) && value >= 0 && value <= 1;
+export const ratio = (key: string, value: number) => ['acc','accuracy','recall','precision','f1','specificity','fpr','fnr'].includes(key) && value >= 0 && value <= 1;
 export function metricValue(key: string, value: number) {
   return ratio(key,value) ? (100 * value).toFixed(2) + '%' : String(value);
 }
@@ -43,13 +43,18 @@ export function taskResult(task:TaskRow, text=task.summary) {
 }
 
 // A parent is an experimental control only when evaluation and provenance match.
+export function parentValue(score: ScoreBody, key:string, parent: JournalEvent<ScoreBody>[], tasks?:Map<string,TaskRow>) {
+  if (!score.protocol || !key) return;
+  const seed=(run:string)=>(tasks?.get(run)?.request?.params as Record<string,unknown>|undefined)?.seed;
+  return parent.slice().reverse().find(e => e.body.protocol === score.protocol && e.body.origin === score.origin &&
+    seed(e.body.run)===seed(score.run) && Number.isFinite(e.body.values?.[key]))?.body.values[key];
+}
+
 export function comparison(score: ScoreBody, parent: JournalEvent<ScoreBody>[], protocol?: JournalEvent, tasks?:Map<string,TaskRow>) {
   const [key] = Object.keys(score.values || {});
-  const seed=(run:string)=>(tasks?.get(run)?.request?.params as Record<string,unknown>|undefined)?.seed;
-  const base = parent.slice().reverse().find(e => e.body.protocol === score.protocol && e.body.origin === score.origin &&
-    seed(e.body.run)===seed(score.run) && typeof e.body.values?.[key] === 'number')?.body;
-  if (!base || !key) return;
-  const value = score.values[key], previous = base.values[key];
+  const previous = parentValue(score,key,parent,tasks);
+  if (previous == null) return;
+  const value = score.values[key];
   const percent = ratio(key, value) && ratio(key, previous);
   const diff = (value - previous) * (percent ? 100 : 1);
   const direction = protocol?.body.directions?.[key];

@@ -114,6 +114,17 @@ def takeover(db, mid, cmd):
     return result
 
 
+def evidence_ids(db, task):
+    return [
+        r[0]
+        for r in db.execute(
+            "SELECT id FROM journal WHERE source=? AND kind IN "
+            "('idea','argument','verification','score','artifact','memory','verdict','fork') ORDER BY seq",
+            (task,),
+        )
+    ]
+
+
 def deliver(db, job, state, summary):
     if state == "unknown" or job["kind"] == "lead":
         return
@@ -127,14 +138,6 @@ def deliver(db, job, state, summary):
     ).fetchone():
         return
     _, channel = owner(db, meta["work"])
-    ids = [
-        r[0]
-        for r in db.execute(
-            "SELECT id FROM journal WHERE source=? AND kind IN "
-            "('idea','argument','verification','score','artifact','memory','verdict','fork') ORDER BY seq",
-            (task,),
-        )
-    ]
     record(
         db,
         channel,
@@ -147,7 +150,7 @@ def deliver(db, job, state, summary):
             "state": state,
             "provider": job["provider"] or meta.get("provider"),
             "text": summary[:2400] or "任务已结束。",
-            "evidence": ids,
+            "evidence": evidence_ids(db, task),
             "parent": meta.get("parent"),
             "batch": meta.get("batch"),
             **({"card": meta["card"]} if meta.get("card") else {}),

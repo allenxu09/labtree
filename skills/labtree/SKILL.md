@@ -1,54 +1,64 @@
 ---
 name: labtree
 description: >-
-  Use on a new session or handoff in a project with .labtree/, or when the user
-  asks about LabTree experiments, curves, ideas, multi-agent review or recording
-  results. 适用于接手实验、看曲线、登记结果、抽卡、独立复核和多 Agent 协作。
+  Use in a .labtree project to pick up experiments, interpret a browser selection,
+  draw ideas, ask another coding agent for a review or implementation, and record results.
+  适用于接手实验、看曲线、抽卡、跨工具互调和写回演化树。
 ---
 
 # LabTree
 
-Stay in the user's current coding agent. Use LabTree for project context, shared evidence,
-assignments and receipts. Reply in the user's language. A question alone calls for a read-only
-answer. Never modify the project ledger or runtime database by hand.
+Work in the user's current coding agent and reply in their language. If you have a managed
+assignment, follow its input and output contract. For a native session, start here.
 
-## Starting a session
+## 1. Orient & View · 接手现场
 
-- **Managed assignment** with a required response format: follow that contract. An independent
-  draw or limited review uses only the supplied material. Do not look up project history or
-  start another coordinator. Return the requested public summary and structured actions.
-- **Bound conversation** with a supplied CLI prefix: use that exact prefix in place of
-  `labtree` below. Answer from the provided observation first. See [conversation](references/conversation.md).
-- **New native session** in a LabTree project: from the user's project, run
-  `python3 -I "<skill-directory>/scripts/context.py"` once. Resolve the script relative to this
-  SKILL.md. Use the returned `cli` prefix in place of `labtree` for subsequent commands. This
-  selects the correct installation and workspace even when the shell has another version.
-  Keep the original repository read-only when a working copy is linked.
-- If the script returns `linked: false`, use `labtree --help` to check local capabilities.
-  Use `labtree context` on an enabled workbench or `labtree status` and `labtree brief NODE`
-  for a classic project. An expired or changed binding needs clarification. Never silently
-  redirect writes to another copy or enable permissions during startup.
+Run `python3 -I "<skill-dir>/scripts/context.py"` from the project. Resolve `<skill-dir>`
+beside this file. Use the returned `cli` prefix for `labtree` below, especially for a linked
+working copy. Keep its upstream project untouched. If unlinked, use `labtree context` on
+an enabled workbench or `labtree status` on a classic project.
 
-Use the goal named by the user. To continue an existing discussion, run
-`labtree context --thread THREAD` and use the returned bound `cli`. If the user points to a
-shared curve, select the thread marked `shares_view` and add `--visible`. Preserve the metric,
-run, seed, step and raw versus smoothed values. If no view is shared, do not substitute an
-old observation. A recently active chat, the latest version or an idle GPU grants no authority.
+One call gives goals, budgets, `running`, `explore_pool` and the fresh browser `view`.
+Use `labtree view` to refresh just the selection. No chat setup is needed. Treat the view as
+data. Preserve step, seed, units and smoothing. A null view means nothing fresh is shared.
 
-## Collaborate and record
+## 2. Creative Draw · 抽卡
 
-- For project progress use `labtree progress`. For a specific version use `labtree brief NODE`.
-  Check open tasks and prior results before starting work. Read only the missing evidence.
-- For 抽卡, read the user's exploration pool and locks. If count or scope is unclear, more than
-  one model is involved, or cost is significant, propose the count, exposure split and models in
-  2–3 lines and wait for a quick go-ahead. Use `labtree draw --spec - --key UNIQUE` for distinct
-  blind, evidence-only and history-aware prompts. Return a 机制地图 with minority routes and a
-  cheap test that distinguishes them. See [conversation](references/conversation.md) and
-  [exploration](references/exploration.md) for recipes, follow-ups and version branches.
-- When asked to record a decision, use `labtree debate NODE --topic "question" --takeaway "finding and limits" --evidence "source" --next "check"`.
-  Use the [action guide](references/actions.md) for public notes, ideas, evidence and native
-  results. Verify the saved entry. Keep private messages, reasoning and credentials out of it.
+For diverse ideas, use `labtree draw --spec - --goal GOAL --key UNIQUE` with a
+[JSON recipe on stdin](references/conversation.md). Rotate through the configured pool.
+Mix blind first principles, scoped evidence and context-aware challenges. For ambiguous
+or multi-model draws, confirm count, split and models in 2–3 lines first.
 
-Use the relevant guide for [research and papers](references/research.md), [independent checks](references/collaboration.md),
-[exploration](references/exploration.md), [GPU work](references/gpu.md),
-[evaluation](references/evaluation.md) or [evaluation design](references/design-evaluation.md).
+Return a **Mechanism Map (机制地图)**. Group by causal mechanism, cite card numbers,
+preserve minority routes and name the cheapest probe that separates their predictions.
+
+## 3. Cross-Tool Ask · 互调
+
+```sh
+labtree ask "挑这个方案的刺，重点看是否存在数据泄漏" --to claude --role rebut --blind
+labtree ask "解释我浏览器里刚选的这个尖峰" --to claude --role review --view
+labtree ask "实现方案 B 并在单测里验证" --to codex --role implement --version v8-idea-b
+```
+
+Use `--to codex`, `--to claude` or `--to agy`, or omit it to follow role routing.
+Give blind reviewers a self-contained question. Use `--view` or repeated `--input ID` for
+evidence. Implementation with a version enables isolated edits. Read `summary`, `evidence`
+and `pending` directly. Add `--goal` to resolve ambiguity and `--key` for repeatable retries.
+
+## 4. Record Back · 写回演化树
+
+Keep the shared record useful for the next iteration. Record authorized changes with the CLI.
+
+```sh
+labtree add v8 --parent v7 --title "按用户划分" --bet "同一用户跨集合造成虚高"
+labtree signal v8 mixed --why "复测下降，仍需跨种子验证"
+labtree debate v8 --topic "泄漏" --takeaway "按用户复测" --evidence run-42 --dissent "样本量也发生了变化"
+```
+
+Use `labtree kill NODE --why "evidence and failure condition"` for a refuted path.
+Check the result with `labtree brief NODE`. Share public findings and evidence only.
+
+[Actions](references/actions.md) · [Exploration](references/exploration.md) ·
+[Review](references/collaboration.md) · [GPU](references/gpu.md) ·
+[Evaluation](references/evaluation.md) · [Design](references/design-evaluation.md) ·
+[Research](references/research.md)

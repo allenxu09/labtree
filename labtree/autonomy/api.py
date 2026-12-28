@@ -204,6 +204,14 @@ def router(current, *, local_project: str | None = None, file_changes=None):
         except (ValueError, KeyError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @api.put("/visible")
+    def share_active(update: observations.ActiveView, store=auth):
+        try:
+            observations.publish_active(store, update)
+            return {"ok": True}
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @api.put("/missions/{mid}/visible")
     def share_visible(mid: str, update: observations.Visible, store=auth, db=read):
         observations.publish_visible(store, db, mid, update)
@@ -456,7 +464,7 @@ def isolated_app(store):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PUT"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
     )
     app.include_router(router(lambda: store))

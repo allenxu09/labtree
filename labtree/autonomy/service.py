@@ -351,6 +351,24 @@ def dispatch_rules(db, mid, spec, channel, once=None):
     return routing.policy(db, spec, channel, once)
 
 
+def ask(store, db, mid, cmd, source, channel):
+    """A native one-shot request must resolve immediately, without a pending assignment."""
+    state, spec = mission(db, mid)
+    if state["state"] not in ("active", "discussion"):
+        raise ValueError("当前目标未开放派发。")
+    if pending_blockers(db, mid):
+        raise ValueError("该目标有待决定的事项，未派发任何任务。")
+    rules = dispatch_rules(db, mid, spec, channel or mid)
+    rule = rules.get(routing.purpose(cmd))
+    if rule and cmd.provider == rule["provider"]:
+        # Naming the configured provider still inherits its model and effort.
+        cmd.provider = None
+    if not routing.resolve(cmd, rules, operator=True):
+        raise ValueError("请用 --to 指定工具，或先配置该角色的分工。")
+    group = cooperation.plan(db, mid, source, channel)
+    return queue(store, db, mid, cmd, source, group=group)
+
+
 def preview_sample(store, db, mid, cmd):
     """Render through the worker's prompt builder without creating or starting tasks."""
     from . import agents

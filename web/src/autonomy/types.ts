@@ -323,7 +323,10 @@ export interface AutonomyNode {
   id: string;
   curve_summary?: import('../types').ResearchNode['curve_summary'];
   metrics_source?: string | null;
-  metrics?: { arm: string }[];
+  metrics?: import('../types').MetricRow[];
+  effective_metrics?: import('../types').MetricSpec[];
+  metric_specs?: import('../types').MetricSpec[];
+  debates?: import('../types').DebateNote[];
   parent: string | null;
   contributions?: Record<string, string>;
   title: string;
