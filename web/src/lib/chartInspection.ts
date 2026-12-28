@@ -1,6 +1,12 @@
-import type { CurvePoint, CurveResponse, CurveSeries, MetricSpec, ResearchNode } from '../types';
+import { armLabel, regimeLabel } from './aliases.ts';
+import type { AliasGlossary, CurvePoint, CurveResponse, CurveSeries, MetricSpec, ResearchNode } from '../types';
 import type { Observation } from './observation';
 import { configText, difference, differentConditions, reading, seedName } from './observationValues.ts';
+
+export function isMetricSmoothed(ch: MetricSpec): boolean {
+  if (typeof ch.smooth === 'boolean') return ch.smooth;
+  return !ch.group.toLowerCase().includes('eval');
+}
 
 export function emaSmooth(points: CurvePoint[], alpha: number): CurvePoint[] {
   if (alpha <= 0.01 || points.length <= 2) return points;
@@ -126,4 +132,62 @@ export function inspectChart(view: Selection, pin: ChartPin) {
     observedAt: new Date().toISOString(),
   };
   return { observation, rows };
+}
+
+type ChartContext = Omit<Selection, 'metric' | 'label'> & {
+  metrics: MetricSpec[];
+  aliases?: AliasGlossary;
+  expandedChartKey?: string | null;
+};
+
+function mentions(question: string, name: string) {
+  const token = name.trim().replace(/[↑↓]$/, '').trim().toLowerCase();
+  if (token.length < 2) return false;
+  if (/[\u3400-\u9fff]/.test(token)) return question.includes(token);
+  // Avoid matching KL in StepKL, or an experiment name inside another run ID.
+  for (let i = question.indexOf(token); i >= 0; i = question.indexOf(token, i + 1)) {
+    if (!/[a-z0-9_]/.test(question[i-1] ?? '') && !/[a-z0-9_]/.test(question[i+token.length] ?? '')) return true;
+  }
+  return false;
+}
+
+// An unpinned question can refer to one visible metric, never a hidden run or an inferred checkpoint.
+export function contextualChart(question: string, view: ChartContext): Observation | undefined {
+  const { visible, metrics, aliases, expandedChartKey } = view;
+  const q = question.toLowerCase();
+  const exact = metrics.filter(m => mentions(q, m.key));
+  const matches = exact.length ? exact : metrics.filter(m => m.label.split('·').some(name => mentions(q, name)));
+  const metric = matches.length === 1 ? matches[0] : !matches.length && metrics.find(m => m.key === expandedChartKey);
+  if (!metric || !q.trim()) return;
+  const points = visible.flatMap(s => s.metrics[metric.key] ?? []);
+  if (!points.length) return;
+  const step = q.match(/\bsteps?\s*[:#：]?\s*(\d+)(?:\s*(?:-|–|—|~|至|到)\s*(?:steps?)?\s*(\d+))?/) ??
+    q.match(/第\s*(\d+)(?:\s*步?\s*(?:-|–|—|~|至|到)\s*第?\s*(\d+))?\s*步/);
+  const a = step ? Number(step[1]) : points.reduce((lo,p) => Math.min(lo,p.step), Infinity);
+  const b = step ? Number(step[2] ?? a) : points.reduce((hi,p) => Math.max(hi,p.step), -Infinity);
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return;
+  const named = visible.filter(s => {
+    const name = armLabel(s.arm, aliases);
+    return mentions(q, s.id) || mentions(q, name) || mentions(q, name.split('·').at(-1)!);
+  });
+  const focus = named.length === 1 ? named[0].id : undefined;
+  const result = inspectChart({
+    ...view, metric, smoothing: isMetricSmoothed(metric) ? view.smoothing : 0,
+    mode: view.mode === 'seeds' && visible.some(s => s.seed !== undefined) ? 'seeds' : 'grouped',
+    label: s => [s.regime && regimeLabel(s.regime, aliases), armLabel(s.arm, aliases) + (s.display_suffix || '')]
+      .filter(Boolean).join(' · '),
+  }, { start: Math.min(a,b), end: Math.max(a,b), focus });
+  if (!result) return;
+  const { observation, rows } = result;
+  if (!named.length || named.length > 1) {
+    observation.summary = '当前可见 ' + rows.length + ' 条曲线，' + observation.title;
+    observation.facts.unshift('未指定主曲线，差值以第一条有记录的曲线为准。');
+  }
+  if (!step) {
+    for (const r of rows) {
+      const last = r.slice.at(-1);
+      if (last) observation.facts.push(r.label + ' 最新 Step ' + last.step + ' 原始 ' + reading(last.value, metric.unit));
+    }
+  }
+  return observation;
 }

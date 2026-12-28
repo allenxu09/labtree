@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectChart } from '../src/lib/chartInspection.ts';
+import { inspectChart, contextualChart } from '../src/lib/chartInspection.ts';
 import { observationText } from '../src/lib/observation.ts';
 
 const metric = { key: 'train/kl', label: 'KL', unit: '' };
@@ -61,4 +61,25 @@ test('the grouped point count is independent of which Seeds supplied it', () => 
   const single = inspectChart(select([runSeries[0]],{runs,runSeries,mode:'seeds'}),pin).rows[0];
   assert.equal(single.seed,'Seed 0');
   assert.equal(single.value,'2');
+});
+
+test('contextual chart questions resolve one metric and optional steps without a model', () => {
+  const visible = [series('a', [[0,1],[2,5],[7,0]]), series('b', [[0,3],[2,6]])];
+  const view = select(visible, { metrics:[
+    {...metric, label:'底座偏移 · KL', smooth:false},
+    {...metric, key:'train/step_kl', label:'单步偏移 · StepKL'},
+  ], smoothing:.6 });
+  const summary = contextualChart('底座偏移为什么涨了？', view);
+  assert.equal(summary.metric,'train/kl');
+  assert.equal(summary.smoothing,0);
+  assert.match(observationText(summary),/最高 Step 2 5/);
+  assert.match(observationText(summary),/b 最新 Step 2 原始 6/);
+  assert.deepEqual(contextualChart('第27层的底座偏移',view).steps,[0,7]);
+  assert.deepEqual(contextualChart('KL 第 0 至 2 步',view).steps,[0,2]);
+  assert.deepEqual(contextualChart('train/kl Step 4',view).steps,[4]);
+  assert.match(observationText(contextualChart('KL Step 4',view)),/缺测/);
+  assert.equal(contextualChart('StepKL',view),undefined);
+  assert.equal(contextualChart('KL 和单步偏移',view),undefined);
+  assert.equal(contextualChart('帮我写摘要',view),undefined);
+  assert.equal(contextualChart('这张图呢？',{...view,expandedChartKey:'train/kl'}).metric,'train/kl');
 });

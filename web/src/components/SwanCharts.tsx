@@ -15,7 +15,7 @@ import {
 } from 'recharts';
 import { ChartSeriesPanel, type SeriesListProps } from './Sidebar';
 import { Button } from './ui/button';
-import { emaSmooth, inspectChart, type ChartPin } from '../lib/chartInspection';
+import { emaSmooth, inspectChart, isMetricSmoothed, type ChartPin } from '../lib/chartInspection';
 import type { Observation } from '../lib/observation';
 import { ChartBrush, StepControls, PinnedReadings } from './ChartSelection';
 import { metricLabel } from '../lib/experimentData';
@@ -206,11 +206,6 @@ function splitBaselineRefs(
     };
   });
   return { baselines, curveIds };
-}
-
-function isMetricSmoothed(ch: MetricSpec): boolean {
-  if (typeof ch.smooth === 'boolean') return ch.smooth;
-  return !ch.group.toLowerCase().includes('eval');
 }
 
 function computeSeriesStats(
