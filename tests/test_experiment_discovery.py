@@ -118,6 +118,33 @@ class ExperimentDiscovery(unittest.TestCase):
         self.trial("b", "b", 42, 5, dataset="y")
         self.assertEqual([c["kind"] for c in self.curves()["comparisons"]], ["paired", "paired"])
 
+    def test_project_summary_tracks_archived_versions_and_independent_metric_definitions(self):
+        from fastapi.testclient import TestClient
+        from labtree.server import create_app
+        from labtree.store import LabTreeStore
+
+        self.trial("a1", "a", 42, 0)
+        self.trial("a2", "a", 43, 7)
+        self.trial("b1", "b", 42, 5)
+        self.trial("b2", "b", 43, 4)
+        self.write("current", "config.json", {"seed": 44, "method": "c"})
+        store = LabTreeStore(self.root)
+        store.init(self.cfg)
+        store.add_node(node_id="old", title="Prior", metrics_source="runs")
+        other = MetricSpec(key="eval/other", summary_key="other", label="Other", primary=True)
+        store.add_node(node_id="new", title="Other", metrics_source="runs", metric_specs=[other])
+        store.add_node(node_id="latest", title="Latest")
+        client = TestClient(create_app(self.root))
+        old, new, _ = client.get("/api/state").json()["nodes"]
+        self.assertEqual(old["curve_summary"]["reversals"], 1)
+        self.assertEqual(new["curve_summary"]["reversals"], 0)
+        self.assertEqual(new["curve_summary"]["missing"], 4)
+        self.assertEqual(len(old["curve_summary"]["completed_ids"]), 4)
+        self.write("current", "summary.json", {"final_score": 2})
+        update = client.get("/api/state").json()["nodes"][0]["curve_summary"]
+        self.assertEqual(update["completed"], 5)
+        self.assertIn("runs/current", update["completed_ids"])
+
     def test_missing_or_conflicting_evidence_never_produces_a_ranking(self):
         self.trial("a", "method", 42, 7)
         self.trial("b", "method", 43, 0)

@@ -270,19 +270,28 @@ def create_app(
 
     curve_summaries = {}
 
-    def _summary(st, node, config):
-        # The dashboard needs only the count and step. Invalidate when the measured files change.
+    def _summary(st, node, config, read_traces):
+        # Archived versions need their final comparisons, not every training point.
         source = node.metrics_source
         sig = _dir_tree_sig(st, source)
-        key = (st.root, source)
+        key = (st.root, source, read_traces, tuple(m.model_dump_json() for m in config.metrics))
         cached = curve_summaries.get(key)
         if cached and cached[0] == sig:
             return cached[1]
         try:
-            summary = curve_summary(load_curves_from_dir(st.root, source, config))
+            curves = load_curves_from_dir(st.root, source, config, read_traces=read_traces)
+            summary = curve_summary(curves)
         except (OSError, ValueError):
             return None
         summary.pop("latest_run", None)
+        runs = curves["runs"]
+        summary["completed_ids"] = [r["id"] for r in runs if r["completed"]]
+        summary["reversals"] = sum(c["kind"] == "reversal" for c in curves.get("comparisons", ()))
+        summary["missing"] = sum(r["completed"] and not r["summary_source"] for r in runs) if any(
+            m.in_table for m in config.metrics
+        ) else 0
+        if not read_traces:
+            summary["latest_step"] = max((r["final_step"] for r in runs if r["final_step"] is not None), default=None)
         curve_summaries[key] = (sig, summary)
         return summary
 
@@ -473,8 +482,8 @@ def create_app(
             data["metrics"] = compute_parent_deltas(cur_metrics, parent_metrics, eff_cfg)
             data["effective_metrics"] = [s.model_dump() for s in eff_cfg.metrics]
             data["metrics_live"] = bool(n.metrics_source and cur_metrics != n.metrics)
-            if local_project and n.metrics_source and n in nodes[-2:]:
-                data["curve_summary"] = _summary(store, n, eff_cfg)
+            if n.metrics_source:
+                data["curve_summary"] = _summary(store, n, eff_cfg, bool(local_project and n in nodes[-2:]))
             data["diff_stat"] = diff_stat
             recs = []
             for rec in n.session_records:

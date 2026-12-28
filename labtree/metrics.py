@@ -448,6 +448,7 @@ def load_curves_from_dir(
     cfg: ProjectConfig,
     *,
     raw: bool = False,
+    read_traces: bool = True,
 ) -> dict[str, Any]:
     """Parse metrics.jsonl files under a source dir into grouped & per-seed curves."""
     base = _resolve_path(repo_root, source)
@@ -467,7 +468,7 @@ def load_curves_from_dir(
     sample_rows: list[dict[str, Any]] = []
     for run in discover_runs(run_source):
         rows_json: list[dict[str, Any]] = []
-        if run.has_trace:
+        if read_traces and run.has_trace:
             try:
                 with (run.path / "metrics.jsonl").open(encoding="utf-8", errors="replace") as stream:
                     for line in stream:

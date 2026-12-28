@@ -74,7 +74,15 @@ export interface ResearchNode {
   code_sha?: string | null;
   paper_sha?: string | null;
   key_files: string[];
-  curve_summary?: {runs:number; completed:number; latest_step:number|null; updated:string|null} | null;
+  curve_summary?: {
+    runs: number;
+    completed: number;
+    latest_step: number | null;
+    updated: string | null;
+    completed_ids?: string[];
+    reversals?: number;
+    missing?: number;
+  } | null;
   metrics_source?: string | null;
   metrics_live?: boolean;
   metric_specs?: MetricSpec[];
@@ -123,6 +131,7 @@ export interface ProjectConfig {
   paper_ignore?: string[];
   metrics?: MetricSpec[];
   aliases?: AliasGlossary;
+  paper_claims?: PaperClaim[];
   gpu_probe?: {
     label: string;
     command: string;
