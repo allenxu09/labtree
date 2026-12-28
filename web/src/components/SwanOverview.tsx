@@ -35,7 +35,7 @@ interface SwanOverviewProps {
   defaultDiffOnly?: boolean;
 }
 
-type RunState = 'running' | 'done' | 'queued' | 'curve';
+type RunState = 'running' | 'done' | 'queued' | 'curve' | 'pending' | 'failed';
 
 interface UnifiedRow {
   key: string;
@@ -63,6 +63,8 @@ interface UnifiedRow {
   seedRuns: CurveResponse['runs'];
   series?: CurveSeries;
   curveOnly?: boolean;
+  source: ReturnType<typeof experimentRows>[number]['source'] | 'wave';
+  waveMetrics?: string[];
 }
 
 function fmtMetric(val: number | null | undefined, sem: number | null | undefined, unit: string): string {
@@ -187,76 +189,76 @@ export function SwanOverview({
   const experiments: UnifiedRow[] = useMemo(() => {
     const runs = curves?.runs || [];
     const seriesList = curves?.series || [];
-    if (showWaves && gpu?.data?.waves) {
-      const waves = gpu.data.waves;
-      return waves.map((w) => {
-        const key = JSON.stringify([w.regime, w.arm, w.wave]);
-        const colorKey = w.regime ? `${w.regime}/${w.arm}` : w.arm;
-        const worker = matchWorker(w, liveWorkers, waves, aliases);
-        const seedRuns = runs.filter((run) => matches(w, run));
-        const candidates = node.metrics.filter((metric) => matches(w, metric));
-        const matchedMetric = candidates.length === 1 ? candidates[0] : undefined;
-        const runState: RunState = worker
-          ? 'running'
-          : w.done >= w.total && w.total > 0
-            ? 'done'
-            : matchedMetric
-              ? 'done'
-              : 'queued';
-        const eta = worker
-          ? worker.eta ||
-            (worker.eta_min != null ? `剩 ${Math.round(worker.eta_min)}m` : w.eta || gpu.data?.eta || '')
-          : '';
-        // Merge completed summary.json metrics (e.g. Probe AUC!) with GPU wave summary values
-        const values: Record<string, number | null> = { ...(matchedMetric?.values || {}) };
-        const sems: Record<string, number | null> = { ...(matchedMetric?.sems || {}) };
-        if (primaryCol && primaryCol !== aucCol && values[primaryCol.key] == null && w.clean_mean != null) {
-          values[primaryCol.key] = w.clean_mean;
-          if (w.clean_sem != null) sems[primaryCol.key] = w.clean_sem;
-        }
-        if (secondaryCol && values[secondaryCol.key] == null && w.hack_mean != null) {
-          values[secondaryCol.key] = w.hack_mean;
-          if (w.hack_sem != null) sems[secondaryCol.key] = w.hack_sem;
-        }
+    const waves = showWaves ? gpu?.data?.waves ?? [] : [];
+    // A live plan can lag behind newly synced runs. Keep unmatched methods visible.
+    const methods = experimentRows(node.metrics, seriesList, columns, matches, true, runs)
+      .filter(({ row }) => !waves.some(w => matches(row, w)));
+    const workerMethods = [...waves, ...methods.map(m => m.row)];
+    const waveRows = waves.map<UnifiedRow>(w => {
+      const key = JSON.stringify([w.regime, w.arm, w.wave]);
+      const colorKey = w.regime ? `${w.regime}/${w.arm}` : w.arm;
+      const worker = matchWorker(w, liveWorkers, workerMethods, aliases);
+      const seedRuns = runs.filter((run) => matches(w, run));
+      const candidates = node.metrics.filter((metric) => matches(w, metric));
+      const matchedMetric = candidates.length === 1 ? candidates[0] : undefined;
+      const doneSeeds = Math.max(w.done, matchedMetric?.seeds ?? 0, seedRuns.filter(r => r.completed).length);
+      const totalSeeds = Math.max(w.total, matchedMetric?.seeds ?? 0, seedRuns.length);
+      const runState: RunState = worker ? 'running'
+        : (doneSeeds >= totalSeeds && totalSeeds > 0) || (matchedMetric && !totalSeeds) ? 'done'
+        : seedRuns.some(r => r.status === 'failed') ? 'failed' : 'queued';
+      const series = seriesList.find(s => matches(w, s));
+      const eta = worker
+        ? worker.eta ||
+          (worker.eta_min != null ? `剩 ${Math.round(worker.eta_min)}m` : w.eta || gpu?.data?.eta || '')
+        : '';
+      // Merge completed summary.json metrics (e.g. Probe AUC!) with GPU wave summary values
+      const values: Record<string, number | null> = { ...(matchedMetric?.values || {}) };
+      const sems: Record<string, number | null> = { ...(matchedMetric?.sems || {}) };
+      if (primaryCol && primaryCol !== aucCol && values[primaryCol.key] == null && w.clean_mean != null) {
+        values[primaryCol.key] = w.clean_mean;
+        if (w.clean_sem != null) sems[primaryCol.key] = w.clean_sem;
+      }
+      if (secondaryCol && values[secondaryCol.key] == null && w.hack_mean != null) {
+        values[secondaryCol.key] = w.hack_mean;
+        if (w.hack_sem != null) sems[secondaryCol.key] = w.hack_sem;
+      }
 
-        const fallbackGoal = waveGoal(w.wave, aliases);
-        const { stage, goal } = deriveStageAndGoal(w.stage, w.goal, fallbackGoal, w.wave);
-        return {
-          key,
-          wave: w.wave,
-          arm: w.arm,
-          regime: w.regime,
-          displayArm: armLabel(w.arm, aliases),
-          displayRegime: regimeLabel(w.regime, aliases),
-          stage,
-          model: w.model || node.model || '',
-          benchmark: w.benchmark || node.benchmark || '',
-          extra: w.extra || '',
-          goal,
-          hparams: experimentParams({ ...matchedMetric?.hparams, ...w.hparams }, seedRuns),
-          command: seedRuns[0]?.command || w.command || '',
-          dotColor: colorMap.get(colorKey) || colorMap.get(w.arm) || '#989fa3',
-          runState,
-          doneSeeds: Math.max(w.done, matchedMetric?.seeds ?? 0),
-          totalSeeds: Math.max(w.total, matchedMetric?.seeds ?? 0),
-          worker,
-          evalHistory: evaluations(columns, seriesList.find((s) => matches(w, s)), w.eval_history, worker),
-          eta,
-          values,
-          sems,
-          seedRuns,
-        };
-      });
-    }
+      const fallbackGoal = waveGoal(w.wave, aliases);
+      const { stage, goal } = deriveStageAndGoal(w.stage, w.goal, fallbackGoal, w.wave);
+      return {
+        key,
+        wave: w.wave,
+        arm: w.arm,
+        regime: w.regime,
+        displayArm: armLabel(w.arm, aliases),
+        displayRegime: regimeLabel(w.regime, aliases),
+        stage,
+        model: w.model || node.model || '',
+        benchmark: w.benchmark || node.benchmark || '',
+        extra: w.extra || '',
+        goal,
+        hparams: experimentParams({ ...matchedMetric?.hparams, ...w.hparams }, seedRuns),
+        command: seedRuns[0]?.command || w.command || '',
+        dotColor: colorMap.get(colorKey) || colorMap.get(w.arm) || '#989fa3',
+        runState,
+        doneSeeds, totalSeeds, worker, series,
+        source: 'wave',
+        waveMetrics: Object.keys(values).filter(key => matchedMetric?.values[key] == null),
+        evalHistory: evaluations(columns, series, w.eval_history, worker),
+        eta,
+        values,
+        sems,
+        seedRuns,
+      };
+    });
 
-    const methods = experimentRows(node.metrics, seriesList, columns, matches, imported);
-    return methods.map(({ row: r, curveOnly, series }) => {
+    const otherRows = methods.map<UnifiedRow>(({ row: r, curveOnly, series, source }) => {
       const key = r.regime ? `${r.regime}/${r.arm}` : r.arm;
-      const worker = matchWorker(r, liveWorkers, node.metrics, aliases);
+      const worker = matchWorker(r, liveWorkers, workerMethods, aliases);
       const seedRuns = runs.filter((run) => matches(r, run));
-      const doneSeeds = curveOnly ? seedRuns.filter(run => run.completed).length : r.seeds ?? 1;
-      const totalSeeds = curveOnly ? seedRuns.length : r.seeds ?? 1;
-      const finished = totalSeeds > 0 && doneSeeds === totalSeeds;
+      const doneSeeds = Math.max(r.seeds ?? 0, seedRuns.filter(run => run.completed).length);
+      const totalSeeds = Math.max(doneSeeds, seedRuns.length);
+      const failed = seedRuns.some(run => run.status === 'failed');
       const eta = worker
         ? worker.eta || (worker.eta_min != null ? `剩 ${Math.round(worker.eta_min)}m` : '')
         : '';
@@ -276,8 +278,9 @@ export function SwanOverview({
         command: seedRuns[0]?.command || r.command || '',
         dotColor: colorMap.get(key) || colorMap.get(r.arm) || '#989fa3',
         series,
-        curveOnly,
-        runState: worker ? 'running' : curveOnly && !finished ? 'curve' : 'done',
+        curveOnly, source,
+        runState: worker ? 'running' : failed ? 'failed' : source === 'pending' ? 'pending'
+          : curveOnly || doneSeeds < totalSeeds ? 'curve' : 'done',
         doneSeeds,
         totalSeeds,
         worker,
@@ -288,7 +291,8 @@ export function SwanOverview({
         seedRuns,
       };
     });
-  }, [imported, showWaves, node, gpu?.data, liveWorkers, curves?.runs, curves?.series, aliases, colorMap, primaryCol, secondaryCol, aucCol, columns, matches]);
+    return [...waveRows, ...otherRows];
+  }, [showWaves, node, gpu?.data, liveWorkers, curves?.runs, curves?.series, aliases, colorMap, primaryCol, secondaryCol, aucCol, columns, matches]);
 
   const steps = useMemo(() => {
     const points = experiments.flatMap((r) => r.evalHistory.map((ev) => ev.step));
@@ -321,7 +325,7 @@ export function SwanOverview({
         return a.displayArm.localeCompare(b.displayArm) * dir;
       }
       if (sortKey === '__status') {
-        const rank: Record<RunState, number> = { running: 3, done: 2, curve: 1, queued: 0 };
+        const rank: Record<RunState, number> = { running: 4, done: 3, curve: 2, pending: 1, queued: 0, failed: -1 };
         return (rank[a.runState] - rank[b.runState]) * dir;
       }
       const av = a.values[sortKey];
@@ -548,8 +552,14 @@ export function SwanOverview({
                               <span className="font-medium text-ink">{row.worker.step ?? '?'}/{row.worker.total_steps} 步</span>
                               {row.eta && <span className="text-ink-2">· {row.eta}</span>}
                             </div>
+                          ) : row.runState === 'failed' ? (
+                            <span className="text-red">有运行失败</span>
+                          ) : row.runState === 'pending' ? (
+                            <span className="text-ink-2">待评测</span>
                           ) : row.runState === 'curve' ? (
-                            <span className="text-ink-2" title="已记录过程数据，尚无评测汇总">已记录</span>
+                            <span className="text-ink-2" title="尚未收齐评测汇总">
+                              {row.doneSeeds && row.doneSeeds < row.totalSeeds ? `${row.doneSeeds}/${row.totalSeeds}` : '已记录'}
+                            </span>
                           ) : row.runState === 'done' ? (
                             <span className="flex items-center gap-1 text-ink-2" title={`已完成 ${row.doneSeeds}/${row.totalSeeds} 个 Seed`}>
                               <CircleCheck className="size-4 text-green" />
