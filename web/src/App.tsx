@@ -1450,7 +1450,7 @@ export default function App() {
             <div key={JSON.stringify([state.repo_root, node.id])} className="h-full overflow-y-auto bg-white">
               <ExperimentChanges node={node} curves={lastCurvesNodeRef.current === node.id ? curves : null}
                 gpu={gpu} aliases={state.config.aliases} onReference={referenceObservation}/>
-              <SwanOverview
+              <SwanOverview onReference={referenceObservation}
                 node={node}
                 tableMetrics={tableMetrics}
                 onOpenCharts={()=>handleSelectTab('charts')}
