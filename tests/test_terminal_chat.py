@@ -247,6 +247,7 @@ assert sys.argv[1]""")
         link=self.client.post(self.url+"/chat/agy?enabled=true&native=true").json()
         self.assertTrue(link["ready"])
         self.assertNotIn("native-1",str(link))
+        self.assertNotIn("native-1",self.client.get(self.url).text)
         self.assertEqual(self.ask(link["id"],"second")["summary"],"continued")
         turns=[e["body"] for e in self.state()["events"] if e["kind"]=="provider"]
         self.assertEqual(turns[-1]["continued_from"],job["id"])

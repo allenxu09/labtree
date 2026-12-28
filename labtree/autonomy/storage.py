@@ -164,7 +164,10 @@ def history(db, mid, kind=None):
 def tasks(db, mid, *, private=False):
     result = list(rows(db.execute("SELECT * FROM tasks WHERE mission=? ORDER BY created", (mid,))))
     if not private:
+        # Session identifiers are private to the runtime. Provider events already
+        # expose a public root task for continuity and usage reporting.
         for item in result:
+            item["session"] = None
             for field in ("context", "attempt", "pid", "workspace"):
                 item.pop(field, None)
     return result
