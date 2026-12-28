@@ -94,3 +94,34 @@ test('a new completion survives switching from project to version, and missing f
   assert.match(missing.headline,/主指标缺测/);
   assert.equal(missing.unread,0);
 });
+
+test('paired seed statistics distinguish evaluation count, spread in points and variance in squared points', () => {
+  const runs = [73.4375,77.34375,81.25,69.53125].map((score, i) => ({
+    ...run, id:String(i), arm:i<2?'a':'b', seed:String(i%2+42),
+    status:'completed', completed:true, summary:{score}, samples:128,
+  }));
+  const statistics = [
+    {n:2,mean:75.390625,sample_variance:7.62939453125,sample_stddev:2.7621358640099514},
+    {n:2,mean:75.390625,sample_variance:68.66455078125,sample_stddev:8.286407592029853},
+  ];
+  const data = {runs, available_metrics:metrics, comparisons:[
+    {kind:'reversal', metric:'score', runs:['0','1','2','3'], fields:['arm'], statistics},
+    {kind:'paired', metric:'score', runs:['0','1'], fields:[], statistics:statistics.slice(0,1)},
+  ]};
+  const [reversal, pair] = experimentChanges(node, data, null, runHistory(runs)).notices;
+  assert.match(reversal.summary, /每组 Seed n=2.*75\.390625% \/ 75\.390625%.*2\.762 \/ 8\.286 个百分点.*每次评测 n=128/);
+  assert.match(reversal.facts.at(-1), /b · Seed n=2，等权.*样本方差 68\.66455078125 \(百分点\)²/);
+  assert.match(pair.summary, /Seed n=2.*均值 75\.390625%.*样本标准差 2\.762 个百分点/);
+  assert.doesNotMatch(pair.summary, /方差/);
+});
+
+test('an incomplete comparison counts zero as measured and excludes missing seeds from statistics', () => {
+  const runs = [0,null].map((score,i)=>({...run, id:String(i),seed:String(i),
+    completed:true,status:'completed',summary:{score}}));
+  const data = {runs, available_metrics:metrics, comparisons:[
+    {kind:'incomplete', metric:'score',runs:['0','1'],fields:[]},
+  ]};
+  const item = experimentChanges(node,data,null,runHistory(runs)).notices.at(-1);
+  assert.match(item.summary,/有效 Seed 1\/2，不汇总.*0%.*缺测/);
+  assert.doesNotMatch(item.summary,/均值|标准差/);
+});

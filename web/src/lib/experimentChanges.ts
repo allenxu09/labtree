@@ -3,6 +3,7 @@ import type { Observation } from './observation';
 import { armLabel, regimeLabel } from './aliases.ts';
 import { chartActivity } from './chartView.ts';
 import { metricLabel } from './experimentData.ts';
+import { reading as formatValue } from './observationValues.ts';
 
 type Run = CurveResponse['runs'][number];
 export type RunHistory = Record<string, string>;
@@ -27,7 +28,7 @@ function reading(run: Run, metric?: MetricSpec) {
 function finalFact(run: Run, metric?: MetricSpec) {
   return [
     run.id, run.seed && `Seed ${run.seed}`, run.final_step != null && `Step ${run.final_step}`,
-    run.samples != null && `n=${run.samples}`, run.eval_every != null && `每 ${run.eval_every} 步评测`,
+    run.samples != null && `评测样本 n=${run.samples}`, run.eval_every != null && `每 ${run.eval_every} 步评测`,
     run.completed ? `${run.summary_source || metric?.key || '最终评测'} ${reading(run, metric)}` : '无最终结果',
   ].filter(Boolean).join(' · ');
 }
@@ -41,7 +42,7 @@ function comparisonNotice(
     paired: '跨 Seed 对照', reversal: '排名翻转', conditions: '条件不同，未合并',
     incomplete: '最终结果不全', duplicate: 'Seed 重复，未合并',
   }[kind];
-  const format = (r: Run) => reading(r, metric);
+  const format = (r: Run) => formatValue(r.summary?.[metric.key], metric.unit);
   const method = (r: Run) => label(r, aliases).replace(/\s*\(s(?:eed)?\s*\d+\)/gi, '');
   let methods = method(first);
   let readings = runs.map(run => `Seed ${run.seed}  ${format(run)}`);
@@ -51,7 +52,8 @@ function comparisonNotice(
     readings = runs.slice(0, half).map((a, i) => {
       const b = runs[i + half];
       const delta = a.summary![metric.key] - b.summary![metric.key];
-      return `Seed ${a.seed}  ${format(a)} ${delta > 0 ? '>' : delta < 0 ? '<' : '='} ${format(b)}`;
+      const show = delta && format(a) === format(b) ? (r: Run) => reading(r, metric) : format;
+      return `Seed ${a.seed}  ${show(a)} ${delta > 0 ? '>' : delta < 0 ? '<' : '='} ${show(b)}`;
     });
   }
   if (kind === 'conditions') methods = [...new Set(runs.map(method))].join(' 与 ');
@@ -61,15 +63,33 @@ function comparisonNotice(
     if (k === 'summary_source') return '汇总字段';
     return k;
   });
+  const facts = runs.map(r => finalFact(r, metric));
+  const stats = comparison.statistics;
+  const spreadUnit = metric.unit === '%' ? ' 个百分点' : metric.unit;
+  const varianceUnit = metric.unit === '%' ? ' (百分点)²' : metric.unit ? ` (${metric.unit})²` : '';
+  const summary = [];
+  if (stats?.length) {
+    const averages = stats.map(s => formatValue(s.mean, metric.unit));
+    const deviations = stats.map(s => Number(s.sample_stddev.toPrecision(4)));
+    summary.push(`${stats.length > 1 ? '每组 ' : ''}Seed n=${stats[0].n}`, '均值 ' + averages.join(' / '),
+      '样本标准差 ' + deviations.join(' / ') + spreadUnit);
+    stats.forEach((s, i) => {
+      facts.push([`${method(runs[i * s.n])} · Seed n=${s.n}，等权`, `均值 ${s.mean}${metric.unit}`,
+        `样本标准差 ${s.sample_stddev}${spreadUnit}`, `样本方差 ${s.sample_variance}${varianceUnit}`].join(' · '));
+    });
+  } else if (kind === 'incomplete') {
+    const valid = runs.filter(r => r.completed && r.summary?.[metric.key] != null).length;
+    summary.push(`有效 Seed ${valid}/${runs.length}，不汇总`);
+  }
   const details = [
-    metricLabel(metric.label), ...readings,
+    metricLabel(metric.label), ...summary, ...readings,
     first.final_step != null && runs.every(r => r.final_step === first.final_step) && `Step ${first.final_step}`,
-    first.samples != null && runs.every(r => r.samples === first.samples) && `n=${first.samples}`,
+    first.samples != null && runs.every(r => r.samples === first.samples) && `每次评测 n=${first.samples}`,
     differences.length && '差异项 ' + differences.join('、'),
   ].filter(Boolean);
   return {
     kind: 'comparison', title: headline + ' · ' + methods, summary: details.join('  ·  '),
-    facts: runs.map(r => finalFact(r, metric)), refs: runs.map(r => r.id),
+    facts, refs: runs.map(r => r.id),
     metric: metric.key, mode: 'seeds',
   };
 }

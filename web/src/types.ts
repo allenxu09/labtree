@@ -317,6 +317,7 @@ export interface SeedComparison {
   metric: string;
   runs: string[];
   fields: string[];
+  statistics?: { n: number; mean: number; sample_variance: number; sample_stddev: number }[];
 }
 
 export interface CurveResponse {
