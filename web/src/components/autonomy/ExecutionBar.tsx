@@ -52,7 +52,7 @@ interface ExecutionBarProps {
   onRequestControl: (action:ControlAction,scope?:{node?:string|null;task?:string|null})=>void;
   onSendMessage: (targets:string[],text:string)=>Promise<void>;
   onExecuteAction: (cmd:AutonomyCommand)=>Promise<{id:string}>;
-  onOrchestrate: ()=>void;
+  onOrchestrate: (preset?:import('./OrchestratePanel').OrchestratePreset)=>void;
   onSettings: ()=>void;
   onStart: (id:string)=>Promise<unknown>;
   onNewGoal: ()=>void;
@@ -334,7 +334,7 @@ export function ExecutionBar({
   const add=manager && <Button size="icon" variant="ghost" aria-label="新对话" title="新对话" onClick={()=>manager.show('new')}><Plus size={16}/></Button>;
   const library=manager&&(manager.mode||manager.displayTask);
   const content=manager&&library ? <>
-    {manager.mode==='work'||manager.mode==='rules'?<WorkPanel manager={manager}/> :
+    {manager.mode==='work'||manager.mode==='rules'?<WorkPanel manager={manager} workspaceGoal={workspaceGoal} onOrchestrate={onOrchestrate}/> :
       <ThreadLibrary key={library} manager={manager} focus={focus} goal={workspaceGoal}/>}
     <div className="shrink-0 border-t border-line px-4 py-2"><ContextWindow snapshot={snapshot}/></div>
   </> : <div className="lt-chat @container/chat flex min-h-0 min-w-0 flex-1 flex-col bg-surface" onKeyDown={e=>{
@@ -556,7 +556,7 @@ export function ExecutionBar({
               <button type="button" className="lt-menu-item" onClick={()=>open('tasks')}>任务与用量</button>
               {needWorker&&<button type="button" className="lt-menu-item" onClick={()=>void onStart(mission.id)}>启动调度器</button>}
               {(!manager||manager.current?.channel===workspaceGoal)&&(active||state==='paused')&&<>
-                <button type="button" className="lt-menu-item" onClick={onOrchestrate}>手动编排</button>
+                <button type="button" className="lt-menu-item" onClick={()=>onOrchestrate()}>手动编排</button>
                 {(['pause','drain','finish','stop','emergency'] as const).map((action,i)=>
                   <button type="button" key={action} className="lt-menu-item"
                     onClick={()=>onRequestControl(i===0&&state==='paused'?'resume':action)}>
