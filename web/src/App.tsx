@@ -53,6 +53,7 @@ import { ProjectSettings, type ProjectTab } from './components/SettingsModal';
 import { NodePicker, type NavView, type SeriesMode } from './components/Sidebar';
 import { StatusModal } from './components/StatusModal';
 import { StorylinePaperView } from './components/StorylinePaperView';
+import { contextualChart } from './lib/chartInspection';
 import { observationText, type Observation } from './lib/observation';
 import { SwanCharts } from './components/SwanCharts';
 import { ExperimentChanges } from './components/ExperimentChanges';
@@ -986,6 +987,17 @@ export default function App() {
     );
   }, [curves?.available_metrics, node?.effective_metrics, state?.config.metrics, smoothOverrides]);
 
+  const contextualize=useMemo(()=>{
+    if(nav!=='charts'||!node||!curves||!chats.enabled||lastCurvesNodeRef.current!==node.id)return;
+    const shown=activeSeries.filter(s=>!hiddenIds.has(s.id));
+    return (question:string)=>contextualChart(question,{
+      node,source:curves.source,runs:curves.runs,runSeries:curves.run_series,
+      mode:seriesMode,visible:shown,metrics:chartMetrics,aliases:state?.config.aliases,
+      smoothing:chartView.smoothing??prefs.defaultSmoothing,logScale:chartView.scaleMode==='log',expandedChartKey,
+    });
+  },[nav,node,curves,chats.enabled,activeSeries,hiddenIds,seriesMode,chartMetrics,state?.config.aliases,
+    chartView.smoothing,prefs.defaultSmoothing,chartView.scaleMode,expandedChartKey]);
+
   const formPage = formPages.includes(nav);
   const isAutonomyView = formPage || nav==='versions' || nav==='briefing' || nav === 'goal' || goalPages.includes(nav) || nav === 'conversation' || nav === 'pulse' || nav === 'explore' || nav === 'compare' || nav === 'logs' || nav === 'tasks';
 
@@ -1595,7 +1607,7 @@ export default function App() {
             snapshot={talk}
             leadOpen={leadOpen} setLeadOpen={setLeadOpen}
             incoming={leadInput} onReceived={()=>setLeadInput(null)}
-            onRestore={restoreChart}
+            contextualize={contextualize} onRestore={restoreChart}
             onExplore={autonomy.snapshot && !atProject ? exploreObservation : undefined}
             message={messageTask} setMessage={setMessageTask}
             embedded={chatOnly} wide={wide} pinned={leadPinned} setPinned={setLeadPinned}

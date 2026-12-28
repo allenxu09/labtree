@@ -520,6 +520,7 @@ export function ExecutionBar({
           onChange={e=>{
             const value=e.target.value;
             setText(value);
+            if(!message&&!value&&selection===null)pin(undefined);
             if(manager&&value==='@'){setReferencing(true);setQuery('')}
             else if(manager&&text==='@')setReferencing(false);
             else if(!message&&/(^|\s)@$/.test(value)){setText(value.slice(0,-1));setReferencing(true);setQuery('')}
