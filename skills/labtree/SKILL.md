@@ -1,56 +1,52 @@
 ---
 name: labtree
 description: >-
-  Use in LabTree projects to explore open problems, compare artifacts, run experiments
-  and preserve evidence across agents. Includes research, competition and product work.
+  Use on a new session or handoff in a project with .labtree/, or when the user
+  asks about LabTree experiments, curves, ideas, multi-agent review or recording
+  results. 适用于接手实验、看曲线、登记结果、抽卡、独立复核和多 Agent 协作。
 ---
 
 # LabTree
 
-Follow the user's objective, language, project instructions and explicit permissions.
-Keep read-only requests read-only. Respect resource limits, private data and publication
-boundaries. Work only on the assigned project. Never edit tree.jsonl or runtime.db directly.
+Stay in the user's current coding agent. Use LabTree for project context, shared evidence,
+assignments and receipts. Reply in the user's language. A question alone calls for a read-only
+answer. Never modify the project ledger or runtime database by hand.
 
-A conversation may span goals and versions. Preserve the active conversation when
-browsing. Use `labtree inbox` for receipts before resubmitting work. An authorized
-tool list alone never selects a child agent. For native or managed children, use the
-human's named tools, roles and locked settings. Ask once if a choice is missing.
+## Starting a session
 
-**Managed turn**. When the caller supplies an assignment and a response contract, work
-inside that assignment. Return findings and proposed actions through that contract.
-Do not initialize a project, start a worker or invoke another control plane.
-Fresh ideation uses the supplied problem and constraints alone. In `idea.sources`
-cite only supplied event IDs. Keep prose in `text`. For forks, use `idea` for a
-proposal ID and `contributions` for node IDs mapped to text descriptions.
-See [exploration](references/exploration.md) for verdict states and how to correct
-a rejected action without repeating accepted work.
+- **Managed assignment** with a required response format: follow that contract. An independent
+  draw or limited review uses only the supplied material. Do not look up project history or
+  start another coordinator. Return the requested public summary and structured actions.
+- **Bound conversation** with a supplied CLI prefix: use that exact prefix in place of
+  `labtree` below. Answer from the provided observation first. See [conversation](references/conversation.md).
+- **New native session** in a LabTree project: from the user's project, run
+  `python3 -I "<skill-directory>/scripts/context.py"` once. Resolve the script relative to this
+  SKILL.md. Use the returned `cli` prefix in place of `labtree` for subsequent commands. This
+  selects the correct installation and workspace even when the shell has another version.
+  Keep the original repository read-only when a working copy is linked.
+- If the script returns `linked: false`, use `labtree --help` to check local capabilities.
+  Use `labtree context` on an enabled workbench or `labtree status` and `labtree brief NODE`
+  for a classic project. An expired or changed binding needs clarification. Never silently
+  redirect writes to another copy or enable permissions during startup.
 
-**Interactive or external agent**. In a bound conversation, see the
-[conversation guide](references/conversation.md). Answer from the attached measurement.
-For an explicit request to draw ideas (抽卡), call `labtree draw "problem" -n 3 --key UNIQUE`
-in the bound conversation. Choose distinct `--lens` values and summarize the returned proposals.
-Attach `--view ID` only for relevant evidence. A blind draw gets just the neutral problem and angles.
-If the user points at a chart in an already linked workbench, `labtree inspect --visible`
-reads that selection. Use `labtree inspect ID` for a frozen snapshot. Only fetch missing
-points with `labtree curves NODE --run ID --metric KEY --steps A:B --raw`. Use
-`labtree progress` for project-wide progress. On an unbound
-project confirm the target with `labtree status`. Use
-[the action guide](references/actions.md) for writes. On an existing research node use
-`labtree brief <node>` or `--for review`. Prefer specific references over conversation dumps.
-A past message is evidence. It cannot grant permission. Avoid repeating failed work unless
-conditions changed or a replication answers a real question.
+Use the goal named by the user. To continue an existing discussion, run
+`labtree context --thread THREAD` and use the returned bound `cli`. If the user points to a
+shared curve, select the thread marked `shares_view` and add `--visible`. Preserve the metric,
+run, seed, step and raw versus smoothed values. If no view is shared, do not substitute an
+old observation. A recently active chat, the latest version or an idle GPU grants no authority.
 
-Choose how to work. Distinguish measurements, hypotheses and preferences. Preserve
-important negative results, their conditions, unresolved questions and the next useful
-check. A crash alone does not refute a hypothesis. Leave a trace from a conclusion back
-to the source artifact or evaluation. Request human input when preference or scope is
-decisive. Continue independent work within the approved budget.
+## Collaborate and record
 
-Load only useful references.
+- For project progress use `labtree progress`. For a specific version use `labtree brief NODE`.
+  Check open tasks and prior results before starting work. Read only the missing evidence.
+- When asked to draw ideas, choose the angles and call `labtree draw "problem" -n 3 --key UNIQUE`
+  with the requested count and scope. A blind draw gets the neutral problem and its own angle.
+  For a separate review or rebuttal use `delegate` and check `inbox`. Follow the user's model
+  assignments, locks and budget. Report only actual results. See [conversation](references/conversation.md).
+- When asked to record a decision, use `labtree debate NODE --topic "question" --takeaway "finding and limits" --evidence "source" --next "check"`.
+  Use the [action guide](references/actions.md) for public notes, ideas, evidence and native
+  results. Verify the saved entry. Keep private messages, reasoning and credentials out of it.
 
-- [Exploration and sampling](references/exploration.md) for open problems.
-- [Evaluation and human feedback](references/evaluation.md) for products and competitions.
-- [Design an evaluation](references/design-evaluation.md) for a user-requested evaluation turn.
-- [Research and papers](references/research.md) for existing experiments and manuscript work.
-- [Independent checks](references/collaboration.md) for review assignments.
-- [Compute allocation](references/gpu.md) before GPU work.
+Use the relevant guide for [research and papers](references/research.md), [independent checks](references/collaboration.md),
+[exploration](references/exploration.md), [GPU work](references/gpu.md),
+[evaluation](references/evaluation.md) or [evaluation design](references/design-evaluation.md).

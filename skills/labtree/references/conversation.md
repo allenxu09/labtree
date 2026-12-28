@@ -40,12 +40,19 @@ allowlist cannot choose a worker. Choose whether delegation adds value and how
 many tasks to use within the budget. Missing or conflicting choices need one
 operator decision. Never silently substitute a different tool after failure.
 
-Use the bound prefix with `delegate "Task" --role review --goal MID --key UNIQUE`.
+For independent checking use `delegate "Task" --role review --key UNIQUE` or role `rebut`.
+Name the public evidence with repeated `--input ID`. Add `--goal MID` for a specific linked goal.
+Without a linked goal, a bound discussion uses its existing turn budget. Keep the discussion
+open. Never activate an experiment just to obtain a review.
+Read worker_rules for assignments. Check the task state for actual progress. A queue entry
+does not mean a worker has started.
 Retry the same work with the same key. An optional `--wait 30` waits up to 30
 seconds. A timeout leaves the task running. Read `inbox --after N` for new
 receipts. When the return value is `needs_route`, wait for the operator to assign
 the pending item. Keep all child work within the original permissions and limits.
 Use an authorized native subagent only with an explicit user assignment. If
-available, record its public result with `native_result` and evidence IDs. Identify
+available, record its public result with `action CHANNEL` and op `native_result` plus evidence IDs.
+When asked to leave a shared handoff, use `autonomy attach CHANNEL --post "finding, limits, next check" --key UNIQUE`.
+Use `debate NODE --topic "question" --takeaway "decision" --evidence "source"` for a version decision. Identify
 unknown costs or missing measurements. Never copy a child transcript, hidden
 reasoning or credentials. Share only claims, tests and public evidence.

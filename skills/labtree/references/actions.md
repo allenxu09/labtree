@@ -1,17 +1,31 @@
 # External operator guide
 
-Use the project-local binary. `labtree --repo PATH missions ID` returns the current
+Use the bound CLI prefix in place of `labtree`. `labtree missions ID` returns the current
 goal, permissions selected for the mission, pending questions, tasks and evidence.
 Inspect `labtree autonomy schema` before writing. Pass one JSON object per action.
 Use the operator's assigned role. When a decision ID is returned, no worker has
 been queued. The operator can assign or defer it in the workbench. See
 [the conversation guide](conversation.md) for delegation and receipts.
 
+Choose the destination before writing. GOAL identifies the experiment budget and evidence.
+CHANNEL identifies the current conversation segment from `context --thread THREAD`.
+For a public handoff note use `autonomy attach CHANNEL --post`. It does not wake a model.
+Keep the cursor returned by `context --thread THREAD` to verify just the new entries.
+For a requested idea, write on the selected goal. Use `native_result` only for an actual
+external child whose work was managed by the native client. It is a self-report, separate
+from LabTree-managed receipts. Never duplicate a result already returned through `inbox`.
+
 ```sh
-labtree --repo PATH action ID '{"op":"idea","text":"Try a smaller model","mechanism":"regularization","probe":"one fold"}'
-labtree --repo PATH action ID '{"op":"dispatch","kind":"agent","role":"explore","context":"fresh","instruction":"Find a distinct failure mechanism"}'
-labtree --repo PATH report ID
+labtree autonomy attach CHANNEL --post "Held-out score unchanged. Recheck the control seed." --key UNIQUE
+labtree action GOAL '{"op":"idea","text":"Try a smaller model","mechanism":"regularization","probe":"one fold"}' --key UNIQUE
+labtree action CHANNEL '{"op":"native_result","role":"review","provider":"codex","text":"The control used a different seed."}' --key UNIQUE
+labtree evidence ID
 ```
+
+Replace example values with observed results. Verify the returned event ID using
+`evidence ID` for a public idea or `autonomy attach CHANNEL --after CURSOR` for a note.
+A typed action may be queued without an active worker. For delegation use the
+[conversation guide](conversation.md).
 
 Use a unique `--key` per write and reuse it if delivery is uncertain. Use only approved
 targets and commands. Never change an operator policy to grant yourself more resources.

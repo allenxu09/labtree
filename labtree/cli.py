@@ -42,8 +42,11 @@ AGENTS_SNIPPET = """
 ## LabTree
 
 Use the project's language. Follow the user's goal and explicit constraints. Use the labtree
-skill for project memory. Never edit .labtree/tree.jsonl or the runtime database by hand.
-Start with the assigned mission or node. Use `labtree status` if the target is unclear.
+skill when starting or resuming work here. New native sessions should use its read-only
+context script to locate the linked workbench. Bound sessions use the supplied CLI prefix.
+Read the assigned goal or node and check outstanding work before dispatching. Use draw for
+requested ideas, delegate for a named review, inbox for receipts and debate for decisions.
+Never edit .labtree/tree.jsonl or the runtime database by hand.
 Look up relevant evidence before repeating previous work. Record changed conditions,
 important decisions, results, limitations and next steps. Preserve established method names.
 Check allocation, budget and existing jobs before starting compute. A GPU appearing idle
