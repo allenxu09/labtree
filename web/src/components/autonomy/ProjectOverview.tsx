@@ -8,14 +8,12 @@ import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
 import { StatusPill } from '../ui/primitives';
 import { providerName } from './ActionForm';
-import { VersionForm, type CreateVersion } from './VersionForm';
 
 interface Props extends HypothesisSources {
   index: AutonomyIndexResponse;
   versions: AutonomyNode[];
   onGoal: (id: string) => void;
   onNew?: () => void;
-  onCreateVersion?: CreateVersion;
   onTree: (id: string) => void;
   onCompare: (left: string, right: string) => void;
   onRecords?: (id: string, tab: 'overview'|'charts') => void;
@@ -45,9 +43,8 @@ function ChangeBadge({node}: {node: AutonomyNode}) {
   </span>;
 }
 
-export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompare, onRecords, onCreateVersion, snapshot, claims}: Props) {
+export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompare, onRecords, snapshot, claims}: Props) {
   const [filter, setFilter] = useState('all');
-  const [creating, setCreating] = useState(false);
   const goals = [...index.missions].sort((a,b)=>a.created-b.created);
   const visible = [...versions].reverse().filter(n=>filter==='all' || (filter==='none'
     ? !goals.some(g=>links(g).includes(n.id))
@@ -94,15 +91,10 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
         {goals.length>0 && versions.length>0 && <SelectField label="按目标筛选版本" value={filter} onChange={setFilter}
           className="max-w-36 sm:max-w-60" options={[{value:'all',label:'全部版本'},
             ...goals.map(g=>({value:g.id,label:g.spec.goal})), {value:'none',label:'未关联目标'}]}/>}
-        {onCreateVersion && !creating && <Button variant="outline" onClick={()=>setCreating(true)} aria-label="新建版本" title="新建版本">
-          <Plus size={15}/><span className="max-sm:sr-only">新建版本</span>
-        </Button>}
         {previous && <Button variant="outline" onClick={()=>onCompare(selected.id,previous.id)} aria-label="对照版本" title="对照版本">
           <GitCompare size={15}/><span className="max-sm:sr-only">对照版本</span>
         </Button>}
       </header>
-      {creating && onCreateVersion && <VersionForm nodes={versions} onClose={()=>setCreating(false)}
-        onExecute={onCreateVersion} onCreated={()=>{setFilter('all');setCreating(false)}}/>}
       {visible.length ? <div className="min-w-0 divide-y divide-line rounded-lg border border-line bg-surface">
         {visible.map(n=>{
           const {name,tag}=versionCaption(n.title);

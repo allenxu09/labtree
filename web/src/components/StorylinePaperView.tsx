@@ -26,7 +26,6 @@ import {
   Copy,
   FileSpreadsheet,
   FileText,
-  GitBranch,
   GitCommit,
   Image as ImageIcon,
   Lightbulb,
@@ -80,7 +79,6 @@ interface StorylinePaperViewProps {
   onSelectNode: (id: string) => void;
   onOpenOverview: (id: string) => void;
   onOpenCharts: (id: string) => void;
-  onNewBranch: (parentId: string | null) => void;
 }
 
 const CLAIM_META: Record<ClaimStatus, { label: string; tone: PillTone }> = {
@@ -394,7 +392,6 @@ export function StorylinePaperView({
   onSelectNode,
   onOpenOverview,
   onOpenCharts,
-  onNewBranch,
 }: StorylinePaperViewProps) {
   const [subView, setSubViewState] = useState<'dag' | 'matrix' | 'preview'>(
     () => loadProjectUiState(projectName).storylineSubView || 'dag',
@@ -1360,14 +1357,6 @@ export function StorylinePaperView({
                         title="查看图表"
                       >
                         <LineChart className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onNewBranch(selectedExp.id)}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-surface text-ink-2 shadow-btn hover:text-ink cursor-pointer"
-                        title="派生新版本分支"
-                      >
-                        <GitBranch className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </>

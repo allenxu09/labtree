@@ -45,20 +45,39 @@ test('a metric deep link stays scoped to its goal and only to evaluation pages',
 
 test('the project entry is independent of the last goal and version',()=>{
   const ctx = {projectName:'GRAZE',goalId:'goal-a',nodeId:'v7'};
-  assert.equal(buildRouteUrl({...ctx,tab:'pulse'}),'/graze/pulse');
   assert.equal(buildRouteUrl({...ctx,tab:'versions'}),'/graze/versions');
   assert.equal(buildRouteUrl({...ctx,tab:'briefing'}),'/graze/briefing?goal=goal-a');
-  const goal=buildRouteUrl({...ctx,tab:'goal'});
-  assert.equal(goal,'/graze/goal?goal=goal-a');
-  assert.equal(parseLocation('/graze/goal','?goal=goal-a').tab,'goal');
+  assert.equal(parseLocation('/graze/briefing','?goal=goal-a').openLead,false);
 });
 
+test('old page links open a visualization, optionally with the Lead drawer',()=>{
+  for (const page of ['pulse','goal','conversation','dispatch','notes','session','sessions']) {
+    const chat=['pulse','goal','conversation'].includes(page);
+    for (const prefix of ['/graze','']) {
+      const project=parseLocation(prefix+'/'+page,'');
+      assert.equal(project.projectSlug,prefix?'graze':null);
+      assert.equal(project.tab,'versions');
+      assert.equal(project.openLead,chat);
+      const goal=parseLocation(prefix+'/'+page,'?goal=goal-a&node=v7');
+      assert.equal(goal.tab,'briefing');
+      assert.equal(goal.goalId,'goal-a');
+      assert.equal(goal.nodeId,'v7');
+      assert.equal(goal.openLead,chat);
+    }
+  }
+});
 
-test('a conversation link does not change workspace scope or replace old goal bookmarks',()=>{
+test('legacy chat bookmarks retain the conversation independently of the workspace goal',()=>{
   const ctx={projectName:'Bird',goalId:'mission-1',threadId:'mission-chat-2'};
-  const u=new URL(buildRouteUrl({...ctx,tab:'pulse'}),'http://localhost/');
-  assert.equal(parseLocation(u.pathname,u.search).threadId,'mission-chat-2');
-  assert.equal(parseLocation(u.pathname,u.search).goalId,null);
+  for(const [page,query] of [['pulse',''],['goal','&goal=mission-1'],['conversation','&goal=mission-1']]) {
+    const route=parseLocation('/bird/'+page,'?chat=mission-chat-2'+query);
+    const url=new URL(buildRouteUrl({...route,projectName:'Bird'}),'http://localhost/');
+    assert.equal(url.pathname,query?'/bird/briefing':'/bird/versions');
+    const parsed=parseLocation(url.pathname,url.search);
+    assert.equal(parsed.threadId,ctx.threadId);
+    assert.equal(parsed.goalId,query?ctx.goalId:null);
+    assert.ok(parsed.openLead);
+  }
   assert.equal(buildRouteUrl({...ctx,tab:'charts'}),'/bird/charts?goal=mission-1');
   assert.equal(parseLocation('/bird/goal','?goal=mission-1').threadId,null);
 });

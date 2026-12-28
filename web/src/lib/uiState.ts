@@ -1,9 +1,8 @@
 import type { ChartView } from '../types';
-import type { NavView, SeriesMode } from '../components/Sidebar';
+import type { SeriesMode } from '../components/Sidebar';
 import { toProjectSlug } from './router';
 
 export interface ProjectUiState {
-  lastTab?: NavView;
   lastNodeId?: string;
   seriesMode?: SeriesMode;
   seriesPanelOpen?: boolean;

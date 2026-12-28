@@ -4,7 +4,8 @@ import { FileImage, GitBranch, MessageSquare, PlayCircle, Search } from 'lucide-
 import type { AutonomyNode, MissionSnapshot } from '../../autonomy/types';
 import { TASK_STATE_META } from '../../autonomy/lineage';
 import type { NavView } from '../Sidebar';
-import { pages, primaryPages, goalPages, researchPages, snapshotPages } from './WorkspaceHeader';
+import { pages } from './WorkspaceHeader';
+import type { WorkspaceNavigation } from '../../lib/workspaceNavigation';
 
 export interface PaletteItem {
   id: string;
@@ -18,14 +19,14 @@ interface CommandPaletteProps {
   open: boolean;
   nodes: AutonomyNode[];
   snapshot: MissionSnapshot | null;
-  research: boolean;
+  navigation: WorkspaceNavigation;
   readOnly: boolean;
   onSelect: (item: PaletteItem) => void;
   onClose: () => void;
 }
 
 const icons = { node: GitBranch, task: PlayCircle, artifact: FileImage, feedback: MessageSquare, decision: MessageSquare };
-export function CommandPalette({ open, nodes, snapshot, research, readOnly, onSelect, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, nodes, snapshot, navigation, readOnly, onSelect, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -41,9 +42,10 @@ export function CommandPalette({ open, nodes, snapshot, research, readOnly, onSe
 
   const items = useMemo<PaletteItem[]>(() => {
     if (!open) return [];
-    const tabs: NavView[] = readOnly ? snapshotPages : [...primaryPages, ...(snapshot ? goalPages : []), ...(research ? researchPages.slice(snapshot?1:0) : []), 'settings'];
+    const tabs: NavView[] = [...navigation.primary, ...navigation.more];
+    if (!readOnly) tabs.push('settings');
     const out: PaletteItem[] = tabs.map(page => ({
-      id:page, kind:'page', page, title:pages[page][0], subtitle:page === 'settings' ? '目标设置 · 模型 · 预算' : page==='evaluations'?'描述评测需求 · 指标与结果':'工作区',
+      id:page, kind:'page', page, title:pages[page][0], subtitle:page === 'settings' ? '目标设置 · 模型 · 预算' : page==='evaluations'?'指标与结果':'工作区',
     }));
     for (const node of nodes) {
       out.push({id:node.id, kind:'node', title:node.title, subtitle:'版本 · '+node.id});
@@ -65,7 +67,7 @@ export function CommandPalette({ open, nodes, snapshot, research, readOnly, onSe
     }
     const q = query.trim().toLowerCase();
     return out.filter(i=>[i.title,i.id,i.subtitle].some(v=>v.toLowerCase().includes(q))).slice(0,40);
-  }, [open, nodes, snapshot, research, readOnly, query]);
+  }, [open, nodes, snapshot, navigation, readOnly, query]);
 
   const go=(item:PaletteItem)=>{onClose();onSelect(item)};
   if(!open) return null;

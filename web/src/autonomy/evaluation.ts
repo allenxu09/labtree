@@ -39,11 +39,6 @@ export function catalog(snapshot: MissionSnapshot) {
 
 export type Catalog = ReturnType<typeof catalog>;
 
-export function recipe(group: GroupEvent): BatchCommand {
-  const { members, only, plan_id, ...command } = group.body;
-  return { ...command, force:false, start:false };
-}
-
 export function matrixMetrics(data:Catalog, cells:BatchCell[]|null) {
   const protocols = new Set(cells ? cells.map(c=>c.protocol) : [...data.scores.values()].map(s=>s.body.protocol));
   const keys = new Set<string>();

@@ -10,10 +10,8 @@ import type { ControlAction, MissionSnapshot, TaskContextResponse, TaskRow, Task
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { providerName } from './ActionForm';
-import { canHandoff } from './ExecutionBar';
 import { TurnTiming } from './TurnTiming';
 import { MarkdownView } from './MarkdownView';
-import type { OrchestratePreset } from './OrchestratePanel';
 
 interface TaskViewProps {
   manager?:Conversations;
@@ -24,11 +22,10 @@ interface TaskViewProps {
   initialTask?: string | null;
   onMessage: (task: TaskRow) => void;
   onRequestControl: (action: ControlAction, scope?: { node?: string | null; task?: string | null }) => void;
-  onOrchestrate: (preset: OrchestratePreset) => void;
   onInspectContext: (taskId: string) => Promise<TaskContextResponse>;
   onJumpToNode: (id: string) => void;
   onOpenLogs: () => void;
-  onConversation: (task?: string) => void;
+  onReference?: (ids: string[], prompt: string) => void;
 }
 
 const dot = { green: 'bg-green', orange: 'bg-orange', red: 'bg-red', accent: 'bg-accent', neutral: 'bg-ink-3' };
@@ -64,7 +61,7 @@ function TaskContext({ id, inspect }: { id: string; inspect: TaskViewProps['onIn
 }
 
 function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: string) => void; controls: TaskViewProps }) {
-  const { snapshot, onJumpToNode, onMessage, onOrchestrate, onRequestControl, onInspectContext } = controls;
+  const { snapshot, onJumpToNode, onMessage, onReference, onRequestControl, onInspectContext } = controls;
   const [showContext, setShowContext] = useState(false);
   const rejected = snapshot.events.filter(e => e.kind === 'rejected' && e.source === task.id);
   const actual = snapshot.events.filter(e => e.kind === 'provider' && e.body.task === task.id).at(-1)?.body;
@@ -124,13 +121,11 @@ function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: s
         {!['completed','stopped'].includes(snapshot.mission.state) && <Button variant="outline" size="sm" className={smallButton} onClick={() => onMessage(task)}>
           <MessageSquare className="size-4" aria-hidden />留言
         </Button>}
-        <Button variant="outline" size="sm" onClick={() => controls.onConversation(task.id)}>查看会话</Button>
+        {onReference && <Button variant="outline" size="sm" onClick={() =>
+          onReference([task.id], '请总结任务 ' + task.id + ' 的进展和下一步建议。')}>询问 Lead</Button>}
         {task.kind !== 'run' && <Button variant="outline" size="sm" className={smallButton} aria-expanded={showContext} onClick={() => setShowContext(!showContext)}>
           <Eye className="size-4" aria-hidden />{showContext ? '收起上下文' : '上下文'}
         </Button>}
-        {canHandoff(task) && ['active', 'paused'].includes(snapshot.mission.state) && (
-          <Button variant="outline" size="sm" className={smallButton} onClick={() => onOrchestrate({ kind: 'handoff', task: task.id })}>交接</Button>
-        )}
         {task.state === 'unknown' && <Button variant="outline" size="sm" className={smallButton} onClick={() => onRequestControl('reconcile', { task: task.id })}>核实</Button>}
         {canStop && snapshot.mission.state !== 'completed' && <Button variant="outline" size="sm" className={cn(smallButton, 'text-red hover:bg-red-tint')} onClick={() => onRequestControl('stop', { task: task.id })}>停止任务</Button>}
       </div>

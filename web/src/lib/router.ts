@@ -17,32 +17,10 @@ export interface ParsedRoute {
   metric: string;
   goalId: string | null;
   threadId: string | null;
+  openLead: boolean;
   ideas: boolean;
   nosse: boolean;
 }
-
-const TAB_TO_SEGMENT: Record<NavView, string> = {
-  settings: 'settings',
-  runs: 'runs',
-  evaluations: 'evaluations',
-  compute: 'compute',
-  artifacts: 'artifacts',
-  'new-mission': 'new-mission',
-  dispatch: 'dispatch',
-  conversation: 'conversation',
-  pulse: 'pulse',
-  goal: 'goal',
-  versions: 'versions',
-  briefing: 'briefing',
-  tasks: 'tasks',
-  logs: 'logs',
-  explore: 'explore',
-  compare: 'compare',
-  overview: 'overview',
-  charts: 'charts',
-  storyline: 'storyline',
-  notes: 'sessions',
-};
 
 const SEGMENT_TO_TAB: Record<string, NavView> = {
   settings: 'settings',
@@ -51,10 +29,6 @@ const SEGMENT_TO_TAB: Record<string, NavView> = {
   compute: 'compute',
   artifacts: 'artifacts',
   'new-mission': 'new-mission',
-  dispatch: 'dispatch',
-  conversation: 'conversation',
-  pulse: 'pulse',
-  goal: 'goal',
   versions: 'versions',
   briefing: 'briefing',
   tasks: 'tasks',
@@ -71,10 +45,10 @@ const SEGMENT_TO_TAB: Record<string, NavView> = {
   roadmap: 'storyline',
   pathway: 'storyline',
   paper: 'storyline',
-  sessions: 'notes',
-  session: 'notes',
-  notes: 'notes',
 };
+
+const chatSegments = ['pulse', 'goal', 'conversation'];
+const retiredSegments = [...chatSegments, 'dispatch', 'sessions', 'session', 'notes'];
 
 export function toProjectSlug(nameOrPath: string): string {
   const base = nameOrPath
@@ -108,34 +82,25 @@ export function parseLocation(
     .map((s) => decodeURIComponent(s).trim())
     .filter(Boolean);
 
-  let projectSlug: string | null = null;
-  let tab: NavView | null = null;
-
-  if (parts.length === 1) {
-    const asTab = SEGMENT_TO_TAB[parts[0].toLowerCase()];
-    if (asTab) {
-      tab = asTab;
-    } else {
-      projectSlug = toProjectSlug(parts[0]);
-    }
-  } else if (parts.length >= 2) {
-    projectSlug = toProjectSlug(parts[0]);
-    tab = SEGMENT_TO_TAB[parts[1].toLowerCase()] ?? null;
-  }
-
   const params = new URLSearchParams(search);
+  const goalId = params.get('goal') || null;
+  const threadId = params.get('chat') || null;
+  const segment = (parts[1] ?? parts[0] ?? '').toLowerCase();
+  const retired = retiredSegments.includes(segment);
+  const tab = retired ? (goalId ? 'briefing' : 'versions') : SEGMENT_TO_TAB[segment] ?? null;
+  const projectSlug = parts.length > 1 || (parts.length === 1 && !tab) ? toProjectSlug(parts[0]) : null;
+  const openLead = chatSegments.includes(segment) || !!threadId;
   const nodeId = params.get('node') || null;
   const chartKey = params.get('chart') || null;
   const nosse = params.get('nosse') === '1';
 
   const runId = tab === 'runs' || tab === 'artifacts' ? params.get('run') || null : null;
   const metric = tab==='evaluations' ? params.get('metric') || '' : '';
-  const goalId = params.get('goal') || null;
   const blind=tab==='compare' && params.get('blind')==='1';
   const comparison=tab==='compare' && !blind
     ? {left:params.get('left'),right:params.get('right')}
     : {left:null,right:null,blind};
-  return { projectSlug, tab, nodeId, chartKey, runId, metric, goalId, threadId:params.get('chat'), ideas:tab==='explore'&&params.get('panel')==='ideas', comparison, nosse };
+  return { projectSlug, tab, nodeId, chartKey, runId, metric, goalId, threadId, openLead, ideas:tab==='explore'&&params.get('panel')==='ideas', comparison, nosse };
 }
 
 export function buildRouteUrl(opts: {
@@ -152,22 +117,21 @@ export function buildRouteUrl(opts: {
   nosse?: boolean;
 }): string {
   const slug = toProjectSlug(opts.projectName);
-  const seg = TAB_TO_SEGMENT[opts.tab] || 'overview';
   const params = new URLSearchParams();
   if (opts.tab==='compare' && opts.comparison?.blind) {
     params.set('blind','1');
   } else {
-    if (opts.nodeId && ['overview','charts','explore','compare','storyline','notes','runs','artifacts','evaluations'].includes(opts.tab)) params.set('node', opts.nodeId);
+    if (opts.nodeId && ['overview','charts','explore','compare','storyline','runs','artifacts','evaluations'].includes(opts.tab)) params.set('node', opts.nodeId);
     if (opts.tab==='compare' && opts.comparison?.left) params.set('left',opts.comparison.left);
     if (opts.tab==='compare' && opts.comparison?.right) params.set('right',opts.comparison.right);
   }
   if (opts.tab === 'charts' && opts.chartKey) params.set('chart', opts.chartKey);
   if (opts.tab==='evaluations' && opts.metric) params.set('metric', opts.metric);
-  if (opts.goalId && opts.tab!=='pulse' && opts.tab!=='versions' && opts.tab!=='new-mission') params.set('goal', opts.goalId);
+  if (opts.goalId && opts.tab!=='versions' && opts.tab!=='new-mission') params.set('goal', opts.goalId);
   if (opts.ideas && opts.tab==='explore') params.set('panel','ideas');
-  if (opts.threadId && (opts.tab==='goal'||opts.tab==='pulse')) params.set('chat',opts.threadId);
+  if (opts.threadId && (opts.tab==='briefing'||opts.tab==='versions')) params.set('chat',opts.threadId);
   if ((opts.tab === 'runs' || opts.tab === 'artifacts') && opts.runId) params.set('run', opts.runId);
   if (opts.nosse) params.set('nosse', '1');
   const qs = params.toString();
-  return `/${encodeURIComponent(slug)}/${seg}${qs ? `?${qs}` : ''}`;
+  return `/${encodeURIComponent(slug)}/${opts.tab}${qs ? `?${qs}` : ''}`;
 }

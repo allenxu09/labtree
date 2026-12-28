@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { parseLocation } from '../lib/router';
 import type { LabTreeState } from '../types';
 import { AutonomyApiError, AutonomyClient, createIdempotencyKey } from './client';
 import { applyDemoAction, createDemoBundle, createDemoMission, demoIndex, type DemoBundle } from './demoData';
 import type {
   AutonomyCommand,
   AutonomyIndexResponse,
-  MissionInsightsResponse,
   MissionSnapshot,
   Provider,
   StartMissionPayload,
@@ -63,7 +63,6 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
   const [previewClient,setPreviewClient] = useState<AutonomyClient|null>(null);
   const [liveIndex, setLiveIndex] = useState<AutonomyIndexResponse | null>(null);
   const [liveSnapshot, setLiveSnapshot] = useState<MissionSnapshot | null>(null);
-  const [liveInsights, setLiveInsights] = useState<MissionInsightsResponse | null>(null);
   const [activeMissionId, setActiveMissionId] = useState<string | null>(()=>initialDemo && !demoBundle.snapshots[initialDemo]
     ? initialDemo.startsWith('mission-demo-sci')?'mission-demo-sci':'mission-demo-bird'
     : initialDemo);
@@ -144,14 +143,10 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
           if (targetMid) sessionStorage.setItem(MISSION_KEY, targetMid);
         } catch { /* Storage disabled */ }
         if (targetMid) {
-          const [snap, ins] = await Promise.all([
-            c.getMission(targetMid),
-            c.getInsights(targetMid).catch(() => null),
-          ]);
+          const snap = await c.getMission(targetMid);
           if (ticket !== request.current) return;
           setActiveMissionId(targetMid);
           setLiveSnapshot(snap);
-          setLiveInsights(ins);
           const maxSeq = snap.events.reduce((acc, e) => Math.max(acc, e.seq), 0);
           if (maxSeq > sseCursorRef.current) {
             sseCursorRef.current = maxSeq;
@@ -160,7 +155,6 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
         } else {
           setActiveMissionId(null);
           setLiveSnapshot(null);
-          setLiveInsights(null);
         }
       } catch (err) {
         if (ticket !== request.current) return;
@@ -183,7 +177,6 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
       sseCursorRef.current = 0;
       setSseSeq(0);
       setLiveSnapshot(null);
-      setLiveInsights(null);
       let credential = trimmed;
       if (!restoring) {
         try {
@@ -198,8 +191,9 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
       setMode('live');
       setLiveIndex(idx);
       setConnectionError(null);
-      const entry = location.pathname==='/' || location.pathname.endsWith('/pulse') || location.pathname.endsWith('/versions');
-      let last = entry ? null : new URLSearchParams(location.search).get('goal');
+      const route = parseLocation();
+      const entry = !route.tab || route.tab === 'versions';
+      let last = entry ? null : route.goalId;
       try { if (!entry && restoring && !last) last = sessionStorage.getItem(MISSION_KEY); } catch { /* Storage disabled */ }
       const projectId = idx.project_chat?.id ?? (idx.providers.length && !idx.preview_plan ? (await testClient.projectChat()).id : null);
       if (version !== generation.current) return;
@@ -250,7 +244,6 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
     setPreviewClient(null);
     setLiveIndex(null);
     setLiveSnapshot(null);
-    setLiveInsights(null);
     sseCursorRef.current = 0;
     setSseSeq(0);
     setSseStatus('idle');
@@ -433,7 +426,6 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
     connectionError,
     index,
     snapshot,
-    insights: mode === 'live' ? liveInsights : null,
     activeMissionId,
     lastVisitedSec,
     markVisitedNow,

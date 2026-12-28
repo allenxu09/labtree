@@ -1,7 +1,7 @@
 import { runObservation, type Reference } from '../../autonomy/resultObservations';
 import { gpuUsage } from '../../autonomy/compute';
 import { useMemo, useState } from 'react';
-import { AtSign, ChevronRight, File, FlaskConical, GitBranch, History, Inbox, ListChecks, Plus, Search, Table2 } from 'lucide-react';
+import { AtSign, ChevronRight, File, FlaskConical, GitBranch, History, Inbox, ListChecks, Search, Table2 } from 'lucide-react';
 import { firstMetric, metricName, metricValue, taskInstruction, taskResult } from '../../autonomy/activity';
 import { formatDuration, formatUnixTime, TASK_STATE_META } from '../../autonomy/lineage';
 import { matchingRuns, runIndex, runStatus, runSteps, type RunRecord } from '../../autonomy/runs';
@@ -12,21 +12,18 @@ import { Button } from '../ui/button';
 import { EmptyState, Input, SelectField } from '../ui/controls';
 import { Surface } from '../ui/layers';
 import { StatusPill } from '../ui/primitives';
-import type { OrchestratePreset } from './OrchestratePanel';
 
 interface Props {
   snapshot: MissionSnapshot;
   nodes: AutonomyNode[];
   isDemo: boolean;
-  preview: boolean;
   workerRunning: boolean;
   initialRun: string | null;
   onSelectRun: (id: string | null) => void;
   onTask: (id: string) => void;
   onNode: (id: string) => void;
   onArtifacts: (run: string) => void;
-  onEvaluation: () => void;
-  onDispatch: (preset: OrchestratePreset) => void;
+  onEvaluation?: () => void;
   onLegacy?: () => void;
   onReference: Reference;
 }
@@ -64,7 +61,7 @@ function RunSummary({ run }: { run: RunRecord }) {
 }
 
 export function RunsView(props: Props) {
-  const { snapshot, nodes, initialRun, onSelectRun, onDispatch, onEvaluation, onLegacy, isDemo, workerRunning } = props;
+  const { snapshot, nodes, initialRun, onSelectRun, onEvaluation, onLegacy, isDemo, workerRunning } = props;
   const [version, setVersion] = useState('*');
   const [state, setState] = useState('*');
   const [query, setQuery] = useState('');
@@ -72,7 +69,6 @@ export function RunsView(props: Props) {
   const data = useMemo(() => runIndex(snapshot, nodes), [snapshot, nodes]);
   const active = initialRun ? data.runs.get(initialRun) : undefined;
   const matches = useMemo(() => matchingRuns(data.ordered, version, state, query), [data, version, state, query]);
-  const { mission } = snapshot;
   const versions = new Map(nodes.map(n => [n.id, n.title]));
   const states = new Set<TaskState>();
   for (const run of data.ordered) {
@@ -80,7 +76,6 @@ export function RunsView(props: Props) {
     if (!versions.has(id)) versions.set(id, versionName(run));
     states.add(run.task.state);
   }
-  const canDispatch = !props.preview && mission.state === 'active' && mission.spec.mode !== 'manual' && !mission.spec.ideas_only;
   const offline = !isDemo && !workerRunning && states.has('queued');
 
   return <section aria-label="实验" className="@container mx-auto max-w-[1440px] px-4 pt-5 pb-8 text-copy-13 tabular-nums sm:px-6">
@@ -89,10 +84,7 @@ export function RunsView(props: Props) {
       {isDemo && <Badge>示例数据</Badge>}
       <span className="mr-auto text-ink-2">{data.runs.size} 次运行</span>
       {onLegacy && <Button variant="ghost" onClick={onLegacy}><History size={15}/>历史实验记录</Button>}
-      <Button variant="outline" onClick={onEvaluation}><Table2 size={15}/>评测矩阵</Button>
-      {canDispatch && <Button onClick={() => onDispatch({ kind: 'run', node: nodes.find(n => n.id === version)?.id })}>
-        <Plus size={15}/>新建运行
-      </Button>}
+      {onEvaluation && <Button variant="outline" onClick={onEvaluation}><Table2 size={15}/>评测矩阵</Button>}
     </header>
     {offline && <p className="mb-3 text-orange">项目调度器未启动，排队中的实验暂时不会执行。</p>}
     {!!data.runs.size && <div className="mb-3 flex flex-wrap items-center gap-2">

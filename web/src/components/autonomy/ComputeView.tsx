@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AlertTriangle, CircleStop, Inbox, ListChecks, Monitor, Pause, Play, Plus, Server, Square, X } from 'lucide-react';
+import { AlertTriangle, CircleStop, Inbox, ListChecks, Monitor, Pause, Play, Server, Square } from 'lucide-react';
 import { computeOverview } from '../../autonomy/compute';
 import { taskInstruction } from '../../autonomy/activity';
 import { formatDuration, formatUnixTime, MISSION_STATE_META, TASK_STATE_META } from '../../autonomy/lineage';
-import type { AutonomyIndexResponse, ControlAction, MissionSnapshot, TaskRow } from '../../autonomy/types';
+import type { AutonomyIndexResponse, ControlAction, MissionSnapshot } from '../../autonomy/types';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { EmptyState, SectionTabs } from '../ui/controls';
+import { TaskControl } from './TaskControl';
 import { ActionMenu } from '../ui/layers';
 import { StatusPill } from '../ui/primitives';
 
@@ -18,7 +19,6 @@ interface Props {
   preview: boolean;
   onTask: (id: string) => void;
   onControl: (action: ControlAction, scope?: { node?: string | null; task?: string | null }) => void;
-  onDispatch: () => void;
   onStart: () => Promise<unknown>;
 }
 
@@ -26,7 +26,7 @@ type Overview = ReturnType<typeof computeOverview>;
 const hours = (n: number | null) => n == null ? '未知' : n > 0 && n < 0.01 ? '<0.01' : n.toFixed(2);
 const usd = (n: number | null) => n == null ? '未知' : n > 0 && n < 0.01 ? '<$0.01' : '$' + n.toFixed(2);
 
-export function ComputeView({ snapshot, monitor, index, isDemo, preview, onTask, onControl, onDispatch, onStart }: Props) {
+export function ComputeView({ snapshot, monitor, index, isDemo, preview, onTask, onControl, onStart }: Props) {
   const { mission } = snapshot;
   const { state, spec } = mission;
   const limits = spec.limits;
@@ -43,7 +43,6 @@ export function ComputeView({ snapshot, monitor, index, isDemo, preview, onTask,
   const data = useMemo(() => computeOverview(snapshot, index, now), [snapshot, index, now]);
   const scheduling = !preview && spec.mode !== 'manual' && (state === 'active' || state === 'waiting');
   const offline = !isDemo && scheduling && index.worker?.running === false;
-  const canDispatch = scheduling && state === 'active' && !spec.ideas_only && data.machines.some(m => m.target.commands.length);
   const expired = !isDemo && data.deadline != null && now >= data.deadline;
   const exhausted = limits.runs != null && (snapshot.usage.round_tasks?.runs ?? 0) >= limits.runs;
   const worker = index.worker?.running;
@@ -92,7 +91,6 @@ export function ComputeView({ snapshot, monitor, index, isDemo, preview, onTask,
       </div>
       {scheduling && <Button variant="outline" onClick={() => onControl('pause')}><Pause size={14}/>暂停派发</Button>}
       {state === 'paused' && <Button variant="outline" onClick={() => onControl('resume')}><Play size={14}/>恢复派发</Button>}
-      {canDispatch && <Button disabled={expired || exhausted} variant={offline ? 'outline' : 'default'} onClick={onDispatch}><Plus size={15}/>新建运行</Button>}
       {controllable && spec.mode !== 'manual' && <ActionMenu label="控制当前目标" items={[
         ...(scheduling ? [
           { label: '等待在途任务结束', icon: <Pause size={15}/>, onClick: () => onControl('drain') },
@@ -249,19 +247,4 @@ function Queue({ data, now, onTask, onControl, controllable, isDemo }: Pick<Prop
     </ol>
     {limit < rows.length && <Button className="mt-2" variant="outline" size="sm" onClick={() => setLimit(limit + 50)}>显示更多</Button>}
   </section>;
-}
-
-function TaskControl({ task, onControl }: { task: TaskRow; onControl: Props['onControl'] }) {
-  const act = (action: ControlAction) => onControl(action, { task: task.id });
-  if (task.state === 'unknown') return <Button size="sm" variant="outline" onClick={() => act('reconcile')}>核实对账</Button>;
-  if (task.state === 'killing') return <span className="text-xs text-ink-3">等待退出</span>;
-  const held = task.state === 'held';
-  const queued = held || task.state === 'queued';
-  return <ActionMenu label={`控制任务 ${task.id}`} items={queued ? [
-    { label: held ? '恢复排队' : '暂缓派发', icon: held ? <Play size={14}/> : <Pause size={14}/>, onClick: () => act(held ? 'resume' : 'pause') },
-    { label: '取消任务', icon: <X size={14}/>, onClick: () => act('stop') },
-  ] : [
-    ...(task.state === 'stopping' ? [] : [{ label: '请求停止', icon: <Square size={14}/>, onClick: () => act('stop') }]),
-    { label: '紧急终止', icon: <CircleStop size={14} className="text-red"/>, onClick: () => act('emergency') },
-  ]}/>;
 }

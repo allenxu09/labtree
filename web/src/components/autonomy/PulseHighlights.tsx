@@ -70,8 +70,6 @@ export function BriefDialog({
   );
 }
 
-export { metricName } from '../../autonomy/activity';
-
 function shortTitle(summary: NodeSummary) {
   return summary.node.title.split(/\s+·\s+/)[0];
 }
@@ -261,6 +259,7 @@ export function PulseHighlights({
   const [page, setPage] = useState(0);
   const [replying, setReplying] = useState(false);
   const [response, setResponse] = useState('');
+  const responseInput = useRef<HTMLInputElement>(null);
   const [details, setDetails] = useState('');
   const items = highlights(snapshot, routes, since);
   const recorded = onRecords && routes.map(r=>r.node).filter(n=>runProgress(n))
@@ -373,7 +372,7 @@ export function PulseHighlights({
                 setReplying(true);
               }}
             >
-              查看选项 <ChevronRight className="size-3.5" />
+              查看并回复 <ChevronRight className="size-3.5" />
             </Button>
           </div>
         </section>
@@ -406,16 +405,17 @@ export function PulseHighlights({
             </div>
           )}
           <div className="mt-4 grid gap-2">
-            {question.choices.map((choice) => (
-              <Button
-                key={choice}
-                variant="outline"
-                className="h-auto min-h-9 whitespace-normal text-left"
-                disabled={busy}
-                onClick={() => void reply(choice)}
-              >
-                {choice}
-              </Button>
+            {(question.choices.length ? question.choices : ['同意', '拒绝']).map(choice => (
+              <div key={choice} className="flex min-w-0 items-center gap-2">
+                <Button variant="outline" className="h-auto min-h-9 min-w-0 flex-1 whitespace-normal text-left"
+                  disabled={busy} onClick={() => void reply(choice)}>
+                  {choice}
+                </Button>
+                <Button variant="ghost" disabled={busy} aria-label={'修改选项 ' + choice} onClick={() => {
+                  setResponse(choice);
+                  responseInput.current?.focus();
+                }}>修改</Button>
+              </div>
             ))}
           </div>
           <form
@@ -426,9 +426,10 @@ export function PulseHighlights({
             }}
           >
             <input
+              ref={responseInput}
               value={response}
               onChange={(event) => setResponse(event.target.value)}
-              placeholder="或填写你的决定…"
+              placeholder="同意、拒绝或填写修改意见…"
               aria-label="其他回复"
               className="min-w-0 flex-1 rounded-chip border border-line-strong px-3"
             />

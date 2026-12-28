@@ -37,7 +37,6 @@ interface ExecutionBarProps {
   modelName?: string;
   focus?: string;
   hasRecords: boolean;
-  embedded: boolean;
   wide:boolean;
   pinned:boolean;
   setPinned:(value:boolean)=>void;
@@ -54,16 +53,10 @@ interface ExecutionBarProps {
   onRequestControl: (action:ControlAction,scope?:{node?:string|null;task?:string|null})=>void;
   onSendMessage: (targets:string[],text:string)=>Promise<void>;
   onExecuteAction: (cmd:AutonomyCommand)=>Promise<{id:string}>;
-  onOrchestrate: (preset?:import('./OrchestratePanel').OrchestratePreset)=>void;
   onSettings: ()=>void;
   onStart: (id:string)=>Promise<unknown>;
   onNewGoal: ()=>void;
   chatLink?: (handoff?:NativeHandoff, disabled?:boolean)=>ReactNode;
-}
-
-export function canHandoff(task: TaskRow) {
-  return task.kind !== 'run' && ['failed','done','cancelled','interrupted'].includes(task.state)
-    && (!task.request.edit || !!task.final_revision);
 }
 
 function Transcript({title, latestQuestion, children}: {
@@ -181,8 +174,8 @@ export function LeadStatusBar({snapshot,label,onOpen}:{
 
 export function ExecutionBar({
   snapshot,manager,workspaceGoal,nodes,personal,project,projectName,focus,hasRecords,modelName,isDemo,workerRunning,
-  message,setMessage,embedded,wide,pinned,setPinned,leadOpen,setLeadOpen,incoming,onReceived,contextualize,onRestore,
-  onPage,onTask,onRequestControl,onExecuteAction,onSendMessage,onSettings,onOrchestrate,onStart,onNewGoal,chatLink,
+  message,setMessage,wide,pinned,setPinned,leadOpen,setLeadOpen,incoming,onReceived,contextualize,onRestore,
+  onPage,onTask,onRequestControl,onExecuteAction,onSendMessage,onSettings,onStart,onNewGoal,chatLink,
 }:ExecutionBarProps) {
   const {mission,tasks,events}=snapshot;
   const {spec,state}=mission;
@@ -224,8 +217,8 @@ export function ExecutionBar({
   // must not substitute a different measurement while the user is still writing.
   const [draftView,setDraftView]=useState<{read?:typeof contextualize}>();
   const reader=draftView?draftView.read:contextualize;
-  const automatic=useMemo(()=>!message&&(embedded||leadOpen)&&selection===undefined&&!text.startsWith('/')?
-    reader?.(text):undefined,[message,embedded,leadOpen,selection,text,reader]);
+  const automatic=useMemo(()=>!message&&leadOpen&&selection===undefined&&!text.startsWith('/')?
+    reader?.(text):undefined,[message,leadOpen,selection,text,reader]);
   const observation=message?undefined:selection??automatic;
   const capture=useRef<{key:string;value:string} | null>(null);
   async function saveObservation(item:Observation) {
@@ -241,9 +234,9 @@ export function ExecutionBar({
   const [notice,setNotice]=useState('');
   const composer=useRef<HTMLTextAreaElement>(null);
   const more=useRef<HTMLDetailsElement>(null);
-  const visible=embedded||leadOpen||!!message;
+  const visible=leadOpen||!!message;
   const [full,setFull]=useState(false);
-  const docked=wide && !embedded && pinned && !full && !message;
+  const docked=wide && pinned && !full && !message;
   useEffect(()=>{
     if(!visible){setFull(false);setReferencing(false)}
     else if(docked)composer.current?.focus();
@@ -307,7 +300,7 @@ export function ExecutionBar({
     if(!composer.current)return;
     composer.current.style.height='auto';
     composer.current.style.height=Math.min(composer.current.scrollHeight,152)+'px';
-  },[text,visible,docked,full,embedded]);
+  },[text,visible,docked,full]);
   const close=()=>{setLeadOpen(false);setMessage(null);setReferencing(false)};
   const open=(page:NavView,node?:string)=>{if(!docked)close();onPage(page,node)};
   const inspect=(id:string)=>{if(manager){manager.inspect(id);return}if(!docked)close();onTask(id)};
@@ -384,9 +377,6 @@ export function ExecutionBar({
     else return;
     e.stopPropagation();
   }}>
-    {embedded&&manager&&<div className="mx-auto flex w-full max-w-[808px] shrink-0 items-center justify-between gap-2 px-4 pt-2 @[550px]/chat:px-6">
-      {titleNode}{add}
-    </div>}
     {different&&<button className="mx-auto flex w-full max-w-[808px] shrink-0 items-center gap-2 border-b border-line px-4 py-2 text-start text-xs text-ink-2 hover:text-ink"
       onClick={()=>manager.show('edit')} title="当前对话未关联这个目标，点击编辑关联">
       <span className="min-w-0 flex-1 truncate">{goalTitle?'当前目标 · '+goalTitle:'当前目标'}</span>
@@ -578,12 +568,10 @@ export function ExecutionBar({
                 <button type="button" className="lt-menu-item" onClick={()=>revise('clear')}>重置上下文 <span className="ms-auto text-xs text-ink-3">/clear</span></button>
                 <div className="my-1 border-t border-line"/>
               </>}
-              <button type="button" className="lt-menu-item" onClick={()=>open('conversation')}>任务会话记录</button>
               <button type="button" className="lt-menu-item" onClick={()=>open('logs')}>日志与事件</button>
               <button type="button" className="lt-menu-item" onClick={()=>open('tasks')}>任务与用量</button>
               {needWorker&&<button type="button" className="lt-menu-item" onClick={()=>void onStart(mission.id)}>启动调度器</button>}
               {(!manager||manager.current?.channel===workspaceGoal)&&(active||state==='paused')&&<>
-                <button type="button" className="lt-menu-item" onClick={()=>onOrchestrate()}>手动编排</button>
                 {(['pause','drain','finish','stop','emergency'] as const).map((action,i)=>
                   <button type="button" key={action} className="lt-menu-item"
                     onClick={()=>onRequestControl(i===0&&state==='paused'?'resume':action)}>
@@ -612,7 +600,6 @@ export function ExecutionBar({
       </div>
     </div>
   </div>;
-  if (embedded && !message) return <section className="flex h-full min-w-0 flex-1 flex-col" aria-label="Lead 对话">{content}</section>;
   if(!visible)return null;
   const actions=!message&&<>
     {!library&&add}

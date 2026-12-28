@@ -146,6 +146,10 @@ export function recordedVersionStatus(node: Pick<AutonomyNode,'status'|'signal'|
 }
 
 export const LIVE_TASK_STATES = new Set<TaskState>(['starting', 'running', 'stopping', 'killing']);
+
+export function isPendingTask(task: TaskRow) {
+  return LIVE_TASK_STATES.has(task.state) || ['unknown', 'queued', 'held'].includes(task.state);
+}
 export const PENDING_REPLY_TERMINAL = new Set<ReplyState>(['accepted', 'deferred', 'done', 'resolved']);
 
 export function formatUnixTime(sec: number | null | undefined): string {

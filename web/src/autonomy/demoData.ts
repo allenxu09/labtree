@@ -24,7 +24,7 @@ export function demoGoal(search: string) {
 export function demoUrl(path: string, mid: string | null) {
   const science = mid?.startsWith('mission-demo-sci');
   const params = new URLSearchParams({sample: science ? 'science' : 'bird'});
-  if (!path.split('?')[0].endsWith('/pulse') && mid && mid !== (science ? 'mission-demo-sci' : 'mission-demo-bird')) params.set('goal', mid);
+  if (!path.split('?')[0].endsWith('/versions') && mid && mid !== (science ? 'mission-demo-sci' : 'mission-demo-bird')) params.set('goal', mid);
   return path + (path.includes('?') ? '&' : '?') + params;
 }
 

@@ -1,5 +1,5 @@
 export type DisplayTimezone = 'Asia/Shanghai' | 'local' | 'UTC';
-export type DefaultViewTab = 'pulse' | 'explore' | 'overview' | 'charts' | 'storyline';
+export type DefaultViewTab = 'versions' | 'explore' | 'overview' | 'charts' | 'storyline';
 
 export type Theme = 'system' | 'light' | 'dark';
 
@@ -28,7 +28,7 @@ export const DEFAULT_PREFS: UserPrefs = {
   defaultSeriesMode: 'grouped',
   sseEnabled: true,
   timezone: 'Asia/Shanghai',
-  defaultTab: 'pulse',
+  defaultTab: 'versions',
   animationsEnabled: true,
   chartColumns: 3,
 };
@@ -41,6 +41,8 @@ export function loadUserPrefs(): UserPrefs {
     return {
       ...DEFAULT_PREFS,
       ...parsed,
+      defaultTab: parsed.defaultTab && ['explore','overview','charts','storyline'].includes(parsed.defaultTab)
+        ? parsed.defaultTab : 'versions',
       theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : 'system',
     };
   } catch {

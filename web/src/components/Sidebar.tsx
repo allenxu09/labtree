@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Plus, RotateCcw, Search, X } from 'lucide-react';
+import { Check, ChevronDown, RotateCcw, Search, X } from 'lucide-react';
 import { armLabel, regimeLabel } from '../lib/aliases';
 import type { chartActivity } from '../lib/chartView';
 import { CHART_PALETTE } from '../lib/colors';
@@ -14,7 +14,7 @@ import type {
   ResearchNode,
 } from '../types';
 
-export type NavView = 'versions' | 'briefing' | 'runs' | 'evaluations' | 'compute' | 'artifacts' | 'conversation' | 'settings' | 'new-mission' | 'dispatch' | 'pulse' | 'goal' | 'logs' | 'tasks' | 'explore' | 'compare' | 'overview' | 'charts' | 'storyline' | 'notes';
+export type NavView = 'versions' | 'briefing' | 'runs' | 'evaluations' | 'compute' | 'artifacts' | 'settings' | 'new-mission' | 'logs' | 'tasks' | 'explore' | 'compare' | 'overview' | 'charts' | 'storyline';
 export type SeriesMode = 'grouped' | 'seeds';
 
 const NODE_DOT: Record<NodeStatus, string> = {
@@ -367,11 +367,10 @@ export const ChartSeriesPanel = memo(function ChartSeriesPanel({
   );
 });
 
-export function NodePicker({ nodes, selectedNodeId, onSelectNode, onOpenNewNode }: {
+export function NodePicker({ nodes, selectedNodeId, onSelectNode }: {
   nodes: ResearchNode[];
   selectedNodeId: string | null;
   onSelectNode: (id: string) => void;
-  onOpenNewNode?: () => void;
 }) {
   const ordered = useMemo(() => orderNodes(nodes), [nodes]);
   const current = nodes.find(n => n.id === selectedNodeId);
@@ -415,9 +414,6 @@ export function NodePicker({ nodes, selectedNodeId, onSelectNode, onOpenNewNode 
             <span className="min-w-0 flex-1 break-words">{n.title}</span>
             {n.id===selectedNodeId&&<Check size={15}/>}
           </button>)}
-          {onOpenNewNode&&<div className="mt-1 border-t border-line pt-1">
-            <button className="lt-menu-item" onClick={()=>{close();onOpenNewNode()}}><Plus size={15}/>新建演化节点</button>
-          </div>}
         </div>
       </details>
     </div>

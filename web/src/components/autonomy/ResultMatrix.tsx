@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { flexRender, getCoreRowModel, getSortedRowModel, useReactTable, type ColumnDef, type SortingState } from '@tanstack/react-table';
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, ChevronRight, Download, FileSpreadsheet, FileText, GitCompare, Table2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Download, FileSpreadsheet, FileText, GitCompare, Table2 } from 'lucide-react';
 import { type Catalog, type Entry, type MatrixColumn, type MatrixRow, type Measurement,
   buildMatrix, matrixMetrics, comparable, delta, exportMatrix, formatDelta, formatEstimate, measureText } from '../../autonomy/evaluation';
 import { metricName } from '../../autonomy/activity';
@@ -19,7 +19,7 @@ import { SampleComparison } from './SampleComparison';
 type Props = {
   snapshot: MissionSnapshot; client: AutonomyClient|null; nodes: AutonomyNode[]; data: Catalog;
   selectedMetric:string; setMetric:(key:string)=>void;
-  controls: ReactNode; cells: BatchCell[]|null; onRun:(id:string)=>void; onPlan?:(keys:string[])=>void;
+  controls: ReactNode; cells: BatchCell[]|null; onRun:(id:string)=>void;
   onReference: Reference; readOnly: boolean;
 };
 const sourceNames: Record<string,string>={human:'人工',agent:'Agent',evaluator:'评测器',program:'自动'};
@@ -68,7 +68,7 @@ function exportFile(rows:MatrixRow[],columns:MatrixColumn[],metric:string,format
   window.setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
-export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,onPlan,onReference,readOnly,selectedMetric,setMetric}:Props){
+export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,onReference,readOnly,selectedMetric,setMetric}:Props){
   const [baseId,setBaseId]=useState('');
   const [selection,setSelection]=useState<{row:string;column:string}|null>(null);
   const [pair,setPair]=useState<{left:SampleSource;right?:SampleSource}|null>(null);
@@ -81,7 +81,6 @@ export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,on
   const col=columns.find(c=>c.id===selection?.column);
   const current=row && col && row.cells.get(col.id);
   const item = row && col && matrixObservation(row,col,metric,baseline);
-  const available=current?.entries.filter(e=>e.eligible).map(e=>e.key)??[];
   const tableColumns=useMemo<ColumnDef<MatrixRow>[]>(()=>[
     {id:'version',header:'方案版本',accessorFn:r=>r.title,
       cell:({row:{original:r}})=><div className="grid gap-0.5 text-left">
@@ -183,7 +182,6 @@ export function ResultMatrix({snapshot,nodes,client,data,cells,controls,onRun,on
             })}
           </section>;
         })}
-        {!!available.length && onPlan&&<Button onClick={()=>{setSelection(null);onPlan(available)}}>补跑此项 <ArrowRight size={15}/></Button>}
       </div>}
     </Surface>
     <Surface title={pair?.right?'逐样本对照':'样本详情'} open={!!pair} sheet full onClose={()=>setPair(null)}>

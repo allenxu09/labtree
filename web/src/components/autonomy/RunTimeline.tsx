@@ -5,12 +5,12 @@ import { NODE_STATUS_CN, TASK_STATE_META, type NodeSummary } from '../../autonom
 import { cn } from '../../lib/utils';
 import { StatusPill } from '../ui/primitives';
 
-export function RunTimeline({ snapshot, summaries, selectedId, select, conversation }: {
+export function RunTimeline({ snapshot, summaries, selectedId, select, onTask }: {
   snapshot: MissionSnapshot;
   summaries: Map<string,NodeSummary>;
   selectedId: string | null;
   select: (node: string, shift: boolean) => void;
-  conversation: (task?: string) => void;
+  onTask: (task: string) => void;
 }) {
   const {tasks,events} = snapshot;
   const groups = new Map(events.filter(e=>e.kind==='batch').flatMap(e=>
@@ -45,7 +45,7 @@ export function RunTimeline({ snapshot, summaries, selectedId, select, conversat
             <div className="mb-2 flex min-h-7 flex-wrap items-center gap-2 text-copy-13 text-ink-2">
               <h2 className="text-sm font-medium text-ink">{title}</h2>
               <time className="tabular-nums text-ink-3">{time.format(step.at*1000)}</time>
-              {parent && <button className="ml-auto inline-flex items-center gap-0.5 hover:text-ink" onClick={()=>conversation(source)}>查看会话<ArrowUpRight size={14}/></button>}
+              {parent && <button className="ml-auto inline-flex items-center gap-0.5 hover:text-ink" onClick={()=>onTask(source)}>查看任务<ArrowUpRight size={14}/></button>}
             </div>
             <div className="divide-y divide-line overflow-hidden rounded-md border border-line bg-surface">
               {batch?.map(t=>{
@@ -74,7 +74,7 @@ export function RunTimeline({ snapshot, summaries, selectedId, select, conversat
               })}
               {sampling && event.body.members.map((member:{task:string;perspective:string},i:number)=>{
                 const t = byId.get(member.task);
-                return <button key={member.task} type="button" onClick={()=>conversation(member.task)}
+                return <button key={member.task} type="button" onClick={()=>onTask(member.task)}
                   className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-copy-13 hover:bg-inset">
                   <span className="shrink-0 text-ink-2">Agent {i+1}</span>
                   <span className="min-w-0 flex-1">{readable(t?.summary || member.perspective || event.body.instruction || '').split(/[。\n]/)[0]}</span>

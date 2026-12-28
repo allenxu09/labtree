@@ -310,7 +310,7 @@ export function LogView(props: LogViewProps) {
   if (!props.snapshot) return (
     <div className="flex h-full flex-col items-center justify-center gap-3 bg-page px-4 text-sm text-ink-2">
       <p>选择一次探索以查看日志。</p>
-      <Button onClick={props.onBack} variant="outline"><ArrowLeft className="size-4" />返回简报</Button>
+      <Button onClick={props.onBack} variant="outline"><ArrowLeft className="size-4" />返回总览</Button>
     </div>
   );
   return <LogTable key={props.snapshot.mission.id} {...props} snapshot={props.snapshot} />;

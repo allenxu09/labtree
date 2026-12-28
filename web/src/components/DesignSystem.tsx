@@ -275,7 +275,7 @@ export default function DesignSystem(){
             <Icon size={16} className="relative"/><span className="relative">{label}</span>
           </button>)}
         </nav>
-        <a href="/example/pulse?sample=bird" className="lt-nav mt-auto" aria-label="示例工作台"><Blocks size={16}/><span>示例工作台</span><ArrowUpRight className="ml-auto" size={14}/></a>
+        <a href="/example/versions?sample=bird" className="lt-nav mt-auto" aria-label="示例工作台"><Blocks size={16}/><span>示例工作台</span><ArrowUpRight className="ml-auto" size={14}/></a>
       </aside>
       <div className="flex h-dvh min-w-0 flex-col">
         <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-line bg-page px-3 text-sm sm:px-6">

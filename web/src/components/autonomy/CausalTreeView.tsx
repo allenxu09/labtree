@@ -1,5 +1,4 @@
 import { SelectField } from '../ui/controls';
-import type { VersionSource } from './VersionForm';
 import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
 import { RunTimeline } from './RunTimeline';
 import { DrawHistory } from './DrawHistory';
@@ -22,7 +21,6 @@ import {
   GitBranch,
   GitCompare,
   Lightbulb,
-  Plus,
   X,
 } from 'lucide-react';
 import type { AutonomyClient } from '../../autonomy/client';
@@ -45,7 +43,6 @@ import type {
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { StatusPill } from '../ui/primitives';
-import type { OrchestratePreset } from './OrchestratePanel';
 import type { ProbeSelection } from '../../autonomy/probe';
 import { MarkdownView } from './MarkdownView';
 import { CompareIdeas, EvidenceReview } from './EvidenceReview';
@@ -56,7 +53,6 @@ interface CausalTreeViewProps {
   showIdeas:(value:boolean)=>void;
   nodes: AutonomyNode[];
   imported: boolean;
-  onCreateVersion: (source: VersionSource)=>void;
   onResearch?: (id:string, page:'charts'|'overview')=>void;
   snapshot: MissionSnapshot | null;
   client: AutonomyClient | null;
@@ -64,11 +60,11 @@ interface CausalTreeViewProps {
   lastVisitedSec: number;
   selectedNodeId: string | null;
   onSelectNode: (id: string) => void;
-  onConversation: (task?: string) => void;
+  onTask: (task: string) => void;
+  onReference?: (ids: string[], prompt: string) => void;
   onDraw?: () => void;
   onQuote?: (id:string) => void;
   onExplore:(scope:{nodes:string[]; ideas:string[]})=>void;
-  onOrchestrate:(preset:OrchestratePreset)=>void;
   highlightedFeedbackId: string | null;
   onHighlightFeedback: (id: string | null) => void;
   onJumpToCompare: (leftId: string, rightId: string, blind?: boolean) => void;
@@ -242,13 +238,13 @@ function FitOnResize() {
 }
 
 export function CausalTreeView({
-  nodes, imported, ideas, showIdeas, onResearch, onCreateVersion,
+  nodes, imported, ideas, showIdeas, onResearch,
   snapshot,
   client,
   isDemo,
   lastVisitedSec,
   selectedNodeId: requestedNode,
-  onSelectNode, onExplore, onOrchestrate, onConversation, onDraw, onQuote,
+  onSelectNode, onExplore, onReference, onTask, onDraw, onQuote,
   highlightedFeedbackId,
   onHighlightFeedback,
   onJumpToCompare,
@@ -379,14 +375,13 @@ export function CausalTreeView({
     }
   };
 
-  const canFork = !client?.preview && !!snapshot && snapshot.mission.state!=='draft' && !snapshot.mission.spec.ideas_only;
   const writable = !client?.preview && !!snapshot && !['draft','discussion'].includes(snapshot.mission.state);
   const canCollect=!!snapshot&&!client?.preview&&snapshot.mission.state!=='draft';
   const totalIdeas = snapshot?.ideas.length || 0;
-  if (!visibleNodes.length && !canCollect && !canFork && !canSwitchScope) return (
+  if (!visibleNodes.length && !canCollect && !canSwitchScope) return (
     <div className="flex h-full flex-col items-center justify-center gap-4">
       <h1 className="text-heading-16">还没有方案版本</h1>
-      {snapshot ? <p className="text-ink-2">在简报中启动探索后，可以从这里分叉。</p> :
+      {snapshot ? <p className="text-ink-2">Agent 创建的版本会显示在这里。</p> :
         <Button onClick={()=>onExplore({nodes:[],ideas:[]})}>新建目标</Button>}
     </div>
   );
@@ -468,14 +463,10 @@ export function CausalTreeView({
         <div className={cn('relative min-h-[174px] min-w-0 shrink-0 bg-page @[640px]/tree:h-full @[640px]/tree:flex-1', process ? '@max-[640px]/tree:h-[56dvh]' : display==='list' ? '@max-[640px]/tree:max-h-[50dvh]' : imported ? '@max-[640px]/tree:h-[60dvh]' : '@max-[640px]/tree:h-[34dvh]')}>
           {visibleNodes.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-[13px] text-ink-2">
-              <p>{canFork?'这个目标还没有方案版本。':'当前目标仅收集想法。'}</p>
-              {canFork&&<Button size="sm" onClick={() => onCreateVersion({})}>
-                <Plus className="size-3.5" />
-                新建版本
-              </Button>}
+              <p>{snapshot?.mission.spec.ideas_only?'当前目标仅收集想法。':'这个目标还没有方案版本。'}</p>
             </div>
           ) : process && snapshot ? (
-            <RunTimeline snapshot={snapshot} summaries={summaries} selectedId={selectedNodeId} select={handleNodeClick} conversation={onConversation}/>
+            <RunTimeline snapshot={snapshot} summaries={summaries} selectedId={selectedNodeId} select={handleNodeClick} onTask={onTask}/>
           ) : display === 'list' ? (
             <div className="h-full @max-[640px]/tree:max-h-[50dvh] space-y-1 overflow-y-auto p-3">
               {(imported ? visibleNodes.slice().reverse() : visibleNodes).map((n) => {
@@ -594,10 +585,8 @@ export function CausalTreeView({
                       </div>
                     )}
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {canFork&&<Button size="sm" onClick={() => onCreateVersion({parent:selectedSummary.node.id})}>
-                        <GitBranch className="size-3"/>从此版本分支
-                      </Button>}
-                      {writable&&<Button size="sm" variant="outline" onClick={()=>onOrchestrate({kind:'run',node:selectedSummary.node.id})}>实验</Button>}
+                      {onReference && <Button size="sm" variant="outline" onClick={() =>
+                        onReference([], '请为版本 ' + selectedSummary.node.id + ' 建议一个验证实验。')}>询问 Lead</Button>}
                       {!client?.preview&&<Button size="sm" variant="outline" onClick={()=>onExplore({nodes:[selectedSummary.node.id],ideas:[]})}>另建目标</Button>}
                       {visibleNodes.length >= 2 && (
                         <Button
@@ -676,7 +665,7 @@ export function CausalTreeView({
               )}
               {canCollect && snapshot.exploration && <div className="divide-y divide-line border-t border-line">
                 <EvidenceReview snapshot={snapshot} save={onExecuteAction} onProbe={proposeProbe}/>
-                <CompareIdeas snapshot={snapshot} save={onExecuteAction} request={probe} onPrepare={onOrchestrate}/>
+                <CompareIdeas snapshot={snapshot} save={onExecuteAction} request={probe} onReference={onReference}/>
               </div>}
             </> : (
               <DrawHistory key={snapshot.mission.id} snapshot={snapshot} client={isDemo ? null : client}

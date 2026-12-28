@@ -5,7 +5,6 @@ import { formatUnixTime } from '../../autonomy/lineage';
 import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
 import { control, providerName } from './ActionForm';
-import type { OrchestratePreset } from './OrchestratePanel';
 
 const kinds = {claim:'观点', challenge:'质疑', response:'回应', recheck:'复核', dissent:'保留异议', conclusion:'结论'};
 export const outcomeName = {untested:'待验证', testing:'验证中', deferred:'暂缓', insufficient:'证据不足',
@@ -88,8 +87,8 @@ export function EvidenceReview({snapshot,save,onProbe}:{
   </details>;
 }
 
-export function CompareIdeas({snapshot,save,request,onPrepare}:{
-  snapshot:MissionSnapshot; save:Save; request?:ProbeSelection; onPrepare:(preset:OrchestratePreset)=>void;
+export function CompareIdeas({snapshot,save,request,onReference}:{
+  snapshot:MissionSnapshot; save:Save; request?:ProbeSelection; onReference?:(ids:string[],prompt:string)=>void;
 }) {
   const panel = useRef<HTMLDetailsElement>(null);
   const [ids,select] = useState<string[]>([]);
@@ -113,7 +112,6 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
   const description = probePlan(selected,predictions,dispute);
   const plan = [description, notes.trim()].filter(Boolean).join('\n');
   const needsEvidence = ids.some(id=>['verified','refuted'].includes(outcomes[id]));
-  const canRun = snapshot.mission.state==='active' && !snapshot.mission.spec.ideas_only && snapshot.mission.spec.mode!=='manual';
 
   useEffect(()=>{
     if (!request || !panel.current) return;
@@ -185,9 +183,9 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
             <Button type="button" size="sm" variant="outline" disabled={busy}
               onClick={()=>submit({op:'argument',kind:target?'response':'claim',text:'低成本验证计划（尚未执行）',
                 target:target||ids[0],evidence:ids,probe:plan},'计划已保存到观点与复核，未启动任务。')}>只保存计划</Button>
-            {canRun && <Button type="button" size="sm" variant="outline" disabled={busy}
-              onClick={()=>onPrepare({kind:'run',node:dispute?.body.node,idea:ids[0],instruction:plan,
-                inputs:target?[...ids,target]:ids})}>检查实验设置</Button>}
+            {onReference && <Button type="button" size="sm" variant="outline" disabled={busy}
+              onClick={()=>onReference(target?[...ids,target]:ids,
+                ['请对照这些预测，建议一个能区分它们的低成本实验。', ...selected.map(i=>edits[i.id]), notes.trim()].filter(Boolean).join('\n'))}>请 Lead 复核</Button>}
           </div>
         </details>
         <Evidence snapshot={snapshot} selected={proof} choose={cite}/>

@@ -12,7 +12,7 @@ const efforts: Record<Provider, Effort[]> = {
   agy: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
 };
 
-export function ModelControls({ client, role, provider, model, effort, onModel, onEffort, disabled, placeholder }: {
+export function ModelControls({ client, role, provider, model, effort, onModel, onEffort, disabled, placeholder, showEffort = true }: {
   client: AutonomyClient | null;
   role: string;
   provider?: Provider;
@@ -21,6 +21,7 @@ export function ModelControls({ client, role, provider, model, effort, onModel, 
   onModel?: (value: string) => void;
   onEffort?: (value: Effort) => void;
   disabled?: boolean;
+  showEffort?: boolean;
   placeholder?: string;
 }) {
   const list = useId();
@@ -90,12 +91,12 @@ export function ModelControls({ client, role, provider, model, effort, onModel, 
       <datalist id={list}>{ids.map(id => <option key={id} value={id}/>)}</datalist>
       {input}
     </>}
-    <SelectField<Effort> name="effort" label={role + ' Effort'} variant="field"
+    {showEffort && <SelectField<Effort> name="effort" label={role + ' Effort'} variant="field"
       value={level} onChange={chooseLevel} disabled={disabled || loading || (agy && !levels.length && !level)} options={[
         {value:'',label:'默认'},
         ...(level && !levels.includes(level) ? [{value:level,label:level+'（请核对）'}] : []),
         ...levels.map(value=>({value,label:value})),
-      ]}/>
+      ]}/>}
   </>;
 }
 

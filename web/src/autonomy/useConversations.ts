@@ -18,8 +18,8 @@ export function useConversations(a:ReturnType<typeof useAutonomy>, key:string) {
   const [displayTask,inspect]=useState<string|null>(null);
   const projectId=index.project_chat?.id;
   const source=preferred.current;
-  const requested=source.threadId || (source.tab==='goal'?source.goalId:null);
   const active=threads.filter(t=>!t.archived);
+  const requested=source.threadId || (source.openLead && active.some(t=>t.id===source.goalId) ? source.goalId : null);
   let saved='';
   if(choice?.key!==key)try{saved=sessionStorage.getItem(storageKey)||localStorage.getItem(storageKey)||''}catch{}
   const selected=choice?.key===key?choice.id:requested||saved;
@@ -74,14 +74,6 @@ export function useConversations(a:ReturnType<typeof useAutonomy>, key:string) {
     return result;
   }
 
-  const receiver=a.activeMissionId&&current?.goals.includes(a.activeMissionId)?current:undefined;
-  async function dispatch(command:AutonomyCommand){
-    if(!enabled||!receiver||!client||!a.activeMissionId||!['sample','dispatch'].includes(command.op))return a.executeAction(command);
-    const result=await client.postAction(a.activeMissionId,command,createIdempotencyKey(command.op),receiver);
-    await a.refreshLive();
-    return result;
-  }
-
   async function control(goal:string,command:AutonomyCommand){
     if(!client || !enabled)throw new Error('请连接工作台。');
     await client.postAction(goal,command,createIdempotencyKey(command.op));
@@ -104,7 +96,7 @@ export function useConversations(a:ReturnType<typeof useAutonomy>, key:string) {
     return state;
   }
 
-  return {enabled,threads:threads.filter(t=>!t.empty || t.id===current?.id),current,snapshot,error:missing?'对话已归档或不可用，请重新选择。':error,select,change,send,link,mode,show,displayTask,inspect,client,index,control,setRules,dispatch,receiver};
+  return {enabled,threads:threads.filter(t=>!t.empty || t.id===current?.id),current,snapshot,error:missing?'对话已归档或不可用，请重新选择。':error,select,change,send,link,mode,show,displayTask,inspect,client,index,control,setRules};
 }
 
 export type Conversations=ReturnType<typeof useConversations>;

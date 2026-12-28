@@ -4,33 +4,32 @@ import { motion } from 'motion/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Activity, Archive, Cpu, Table2, BookOpen, Bot, Box, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown,
-  Columns2, Ellipsis, Folder, FolderOpen, GitBranch, Layers3, List, Menu, MessageSquare, MessagesSquare,
-  PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings, SlidersHorizontal,
-  SquareChartGantt, Target, Terminal, Unplug, X,
+  Columns2, Ellipsis, Folder, FolderOpen, GitBranch, Layers3, List, Menu,
+  PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings,
+  SquareChartGantt, Target, Terminal, Unplug, X, type LucideIcon,
 } from 'lucide-react';
 import type { LegacySnapshot, ProjectEntry } from '../../types';
+import { snapshotPages, type WorkspaceNavigation } from '../../lib/workspaceNavigation';
 import type { NavView } from '../Sidebar';
 import { cn } from '../../lib/utils';
 import { LabTreeLogo } from '../LabTreeLogo';
 import type { useAutonomy } from '../../autonomy/useAutonomy';
 import { LIVE_TASK_STATES } from '../../autonomy/lineage';
 
-export const pages = {
-  settings: ['设置', Settings], 'new-mission': ['新建目标', Plus], dispatch: ['手动编排', SlidersHorizontal],
-  pulse: ['对话', MessageSquare], goal: ['对话', MessageSquare],
-  versions: ['项目总览', SquareChartGantt], briefing: ['目标详情', Target], explore: ['演化树', GitBranch], compare: ['对照', Columns2],
-  tasks: ['任务', Box], conversation: ['会话记录', MessagesSquare], logs: ['日志', List], overview: ['实验', Activity],
+export const pages: Record<string, [string, LucideIcon]> = {
+  settings: ['设置', Settings], 'new-mission': ['新建目标', Plus],
+  versions: ['总览', SquareChartGantt], briefing: ['目标详情', Target], explore: ['演化树', GitBranch], compare: ['对照', Columns2],
+  tasks: ['任务', Box], logs: ['日志', List], overview: ['实验', Activity],
   runs: ['实验', Activity], evaluations: ['评测', Table2], compute: ['资源', Cpu], artifacts: ['成果', Archive],
-  charts: ['曲线', ChartNoAxesCombined], storyline: ['论文', BookOpen], notes: ['协作', MessagesSquare],
-} as const;
-export const primaryPages: NavView[] = ['pulse','versions','briefing','explore','compare','tasks','conversation','logs'];
-export const goalPages: NavView[] = ['runs','evaluations','compute','artifacts'];
-export const snapshotPages: NavView[] = ['overview','charts','notes'];
-export const researchPages: NavView[] = ['overview','charts','storyline','notes'];
+  charts: ['曲线', ChartNoAxesCombined], storyline: ['论文', BookOpen],
+} satisfies Record<NavView, [string, LucideIcon]>;
 
 type Popover = 'actions' | 'projects' | 'engine' | 'mobile';
 interface Props {
-  legacy?:LegacySnapshot|null; current:string; path?:string; projects:ProjectEntry[]; view:NavView; welcome:boolean;
+  navigation: WorkspaceNavigation;
+  legacy?:LegacySnapshot|null; current:string; path?:string; projects:ProjectEntry[]; welcome:boolean;
+  // The unchanged header layout still checks both legacy chat segments.
+  view: NavView | 'pulse' | 'goal';
   autonomy:ReturnType<typeof useAutonomy>; onNew:()=>void; onOpen:()=>void; onConnect:()=>void;
   onGoal:(id:string)=>void; onProject:(path:string)=>Promise<void>; onTab:(tab:NavView)=>void;
   onSearch:()=>void; onSettings:()=>void; onHome:()=>void;
@@ -84,7 +83,6 @@ export function WorkspaceHeader(p:Props) {
   },[drawer,menu]);
   const example=a.mode==='demo';
   const research=p.hasResearch&&!example&&!a.preview;
-  const badge=a.index.project?.decisions.length??a.snapshot?.events.filter(e=>e.kind==='decision'&&a.snapshot?.pending.includes(e.id)).length??0;
   const live=a.snapshot?.tasks.filter(t=>LIVE_TASK_STATES.has(t.state)).length??0;
   const active=a.sseStatus==='connected'&&!a.connectionError;
   const engine=example?'示例':a.connectionError?'连接异常':a.hasToken?active?'已连接':'同步中':'连接引擎';
@@ -97,7 +95,6 @@ export function WorkspaceHeader(p:Props) {
   const switchTo=async(path:string)=>{
     try{await p.onProject(path);setMenu(null)}catch(e){setError((e as Error).message)}
   };
-  const secondary = [...(a.snapshot?goalPages:[]), ...(research?researchPages.slice(a.snapshot?1:0):[])];
   const showGoal=!!a.snapshot && !p.version && !p.welcome && p.view!=='new-mission' && p.view!=='pulse' && p.view!=='goal' && p.view!=='versions';
   const goalOptions = [
     ...(a.index.project_chat ? [{value:a.index.project_chat.id,label:'项目总览'}] : []),
@@ -107,8 +104,8 @@ export function WorkspaceHeader(p:Props) {
   const compactActions = showGoal && active && !a.preview;
   const navItems=(items:NavView[],iconsOnly=false)=>items.map(key=>{
     const [label,Icon]=pages[key];
-    const current=p.view===key || (key==='pulse' && p.view==='goal') || (key==='runs' && p.view==='overview');
-    const count=key==='pulse'?badge:key==='tasks'?live:0;
+    const current=p.view===key || (key==='runs' && p.view==='overview');
+    const count=key==='tasks'?live:0;
     return <button key={key} className={cn('lt-nav lt-page-link relative isolate',iconsOnly&&'justify-center')} aria-current={current?'page':undefined}
       aria-label={label} title={iconsOnly?label:undefined}
       onClick={()=>choose(()=>{setDrawer(false);p.onTab(key)})}>
@@ -121,12 +118,10 @@ export function WorkspaceHeader(p:Props) {
     </button>
   });
   const navigation=(iconsOnly=false)=>{
-    const available=[...primaryPages,...secondary];
-    const sections:NavView[]=[a.snapshot?'runs':'overview','charts','explore','compare','tasks','logs','compute'];
-    const extras:NavView[]=['conversation','evaluations','artifacts','storyline','notes'];
-    const visible=extras.filter(k=>available.includes(k));
+    const { primary, more } = p.navigation;
     return <>
-      {navItems(['versions','pulse'],iconsOnly)}
+      {navItems(primary,iconsOnly)}
+      <div className="mx-2 my-3 border-t border-line"/>
       {iconsOnly ? <ActionMenu.Root>
         <ActionMenu.Trigger aria-label="切换目标" title="切换目标" className="lt-nav justify-center"
           aria-current={p.view==='briefing'?'page':undefined}><Target size={16}/></ActionMenu.Trigger>
@@ -140,7 +135,7 @@ export function WorkspaceHeader(p:Props) {
           </ActionMenu.Popup>
         </ActionMenu.Positioner></ActionMenu.Portal>
       </ActionMenu.Root> : <>
-        <div className="mb-1 mt-3 flex min-h-7 items-center px-2">
+        <div className="mb-1 flex min-h-7 items-center px-2">
           <span className="me-auto ps-1 text-xs font-medium text-ink-3">目标</span>
           {!a.preview && <button aria-label="新建目标" title="新建目标" className="lt-icon" onClick={()=>choose(p.onExplore)}><Plus size={15}/></button>}
         </div>
@@ -154,14 +149,11 @@ export function WorkspaceHeader(p:Props) {
           </button>
         })}
       </>}
-      <div className="mx-2 my-3 border-t border-line"/>
-      {!iconsOnly&&<span className="px-3 pb-1 text-xs font-medium text-ink-3">工作区</span>}
-      {navItems(sections.filter(k=>available.includes(k)),iconsOnly)}
-      {visible.length>0 && <details className="group/utilities" open={visible.includes(p.view)||undefined}>
+      {more.length>0 && <details className="group/utilities mt-3" open={more.some(key=>key===p.view)||undefined}>
         <summary aria-label="更多工具" title="更多工具" className={cn('lt-nav cursor-pointer list-none [&::-webkit-details-marker]:hidden',iconsOnly&&'justify-center')}>
           <Ellipsis size={16}/>{!iconsOnly&&<><span className="flex-1">更多</span><ChevronDown size={14} className="group-open/utilities:rotate-180"/></>}
         </summary>
-        {navItems(visible,iconsOnly)}
+        {navItems(more,iconsOnly)}
       </details>}
     </>
   };
