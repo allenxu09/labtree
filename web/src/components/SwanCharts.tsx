@@ -31,6 +31,7 @@ interface SwanChartsProps extends SeriesListProps {
   runSeries?: CurveSeries[];
   source?: string | null;
   onSelection?: ObservationSelection;
+  onViewport?: (metrics:string[])=>void;
   restoreObservation?: Observation | null;
   view: ChartView;
   onViewChange: (patch: ChartView) => void;
@@ -382,6 +383,7 @@ function ChartCard({ groupId, isDragged, slot, onExpand, onPreview, onDrop, ...p
   return (
     <motion.div
       ref={card}
+      data-chart-metric={ch.key}
       role="button"
       aria-label={'放大图表 '+ch.label}
       tabIndex={0}
@@ -763,7 +765,7 @@ const ChartPlot = memo(function ChartPlot({
 });
 
 export const SwanCharts = memo(function SwanCharts({
-  node, runs, runSeries, source, onSelection, restoreObservation,
+  node, runs, runSeries, source, onSelection, onViewport, restoreObservation,
   view,
   onViewChange,
   metrics,
@@ -924,6 +926,24 @@ export const SwanCharts = memo(function SwanCharts({
     }).filter(group => group.charts.length);
   }, [chartSearch, customOrders, metrics]);
 
+  const scrollArea=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    const root=scrollArea.current;
+    if(!root||!onViewport||loading)return;
+    const plots=Array.from(root.querySelectorAll<HTMLElement>('[data-chart-metric]'));
+    const visible=new Set<Element>();
+    if(!plots.length){onViewport([]);return}
+    const observer=new IntersectionObserver(entries=>{
+      for(const e of entries){
+        if(e.intersectionRatio>=0.15)visible.add(e.target);
+        else visible.delete(e.target);
+      }
+      onViewport(plots.filter(p=>visible.has(p)).map(p=>p.dataset.chartMetric!));
+    },{root,threshold:0.15});
+    plots.forEach(p=>observer.observe(p));
+    return ()=>observer.disconnect();
+  },[onViewport,groups,scope,loading]);
+
   const previewMove = useCallback((move: ChartMove) => {
     setDragging(prev => prev?.key === move.key && prev.to === move.to ? prev : move);
   }, []);
@@ -1022,7 +1042,7 @@ export const SwanCharts = memo(function SwanCharts({
       <div className="relative min-h-0 flex-1">
         {seriesOpen && <ChartSeriesPanel {...seriesControls} series={series} activity={activity} hiddenIds={hiddenIds}
           hoveredId={hoveredId} colorMap={colorMap} aliases={aliases} onClose={() => showSeries(false)}/>}
-        <motion.div layoutScroll data-chart-scroll onScroll={clear} className="h-full space-y-5 overflow-x-hidden overflow-y-auto px-3 pt-1 pb-4 [overflow-anchor:none] @[850px]/charts:px-5">
+        <motion.div layoutScroll ref={scrollArea} data-chart-scroll onScroll={clear} className="h-full space-y-5 overflow-x-hidden overflow-y-auto px-3 pt-1 pb-4 [overflow-anchor:none] @[850px]/charts:px-5">
         {loading ? (
           <div className="py-16 text-center text-[13.5px] text-[#9CA3AF]">正在载入图表…</div>
         ) : series.length === 0 || groups.length === 0 ? (

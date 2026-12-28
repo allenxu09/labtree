@@ -14,6 +14,8 @@ export function useVisibleObservation(chats:Conversations,item?:Observation) {
     thread?.mode!=='review'&&thread?.mode!=='fresh';
   const tab=useRef('');
   const pending=useRef(Promise.resolve());
+  // Repeated GETs may construct an equivalent view with a new timestamp.
+  const key=item&&JSON.stringify({...item,observedAt:undefined});
   useEffect(()=>{
     if(!enabled||!client||!thread?.id||!channel||!link?.id||!item)return;
     if(!['chart','comparison','experiment','version'].includes(item.kind))return;
@@ -29,5 +31,5 @@ export function useVisibleObservation(chats:Conversations,item?:Observation) {
       document.removeEventListener('visibilitychange',show);
       publish(null);
     };
-  },[enabled,client,thread?.id,channel,link?.id,item]);
+  },[enabled,client,thread?.id,channel,link?.id,key]);
 }

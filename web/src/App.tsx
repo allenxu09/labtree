@@ -54,6 +54,7 @@ import { ProjectSettings, type ProjectTab } from './components/SettingsModal';
 import { NodePicker, type NavView, type SeriesMode } from './components/Sidebar';
 import { StatusModal } from './components/StatusModal';
 import { StorylinePaperView } from './components/StorylinePaperView';
+import { chartViewContext } from './lib/chartViewContext';
 import { contextualChart } from './lib/chartInspection';
 import { compareWithPrevious, type Observation } from './lib/observation';
 import { observationMaterial } from './autonomy/sampling';
@@ -1000,27 +1001,46 @@ export default function App() {
     });
   },[scene]);
   const onSelection=chats.enabled&&!demo&&!autonomy.preview?watchSelection:undefined;
-  const screenItem=onSelection&&attention?.scene===scene?attention.current:undefined;
-  useVisibleObservation(chats,screenItem);
+  const [viewport,setViewport]=useState<string[]>([]);
+  const reportViewport=useCallback((keys:string[])=>{
+    setViewport(old=>old.length===keys.length&&old.every((k,i)=>keys[i]===k)?old:keys);
+  },[]);
   const contextualize=useMemo(()=>{
     if(!onSelection)return;
     const picked=attention?.scene===scene?attention:undefined;
-    if(nav==='compare'||nav==='overview'){
-      if(!picked)return;
-      return (q:string)=>compareWithPrevious(q,picked.current,picked.previous);
+    if(chats.snapshot?.thread?.mode==='fresh')return;
+    if(chats.snapshot?.thread?.mode==='review')return picked?()=>picked.current:undefined;
+    if(nav==='compare'||nav==='overview'||nav==='explore'){
+      if(picked)return (q:string)=>compareWithPrevious(q,picked.current,picked.previous);
+      if(!node||nav==='compare')return;
+      const page=nav==='overview'?'实验':viewingIdeas?'想法池':'演化树';
+      const item:Observation={kind:'version',node:node.id,title:page+' · '+node.id,summary:node.title,
+        facts:[node.parent&&'父版本 '+node.parent,node.bet&&'版本假设 '+node.bet.slice(0,400),
+          nav==='overview'&&curves&&lastCurvesNodeRef.current===node.id&&
+          '实验记录 '+curves.runs.length+' 组，已完成 '+curves.runs.filter(r=>r.completed).length+' 组',
+          '未选定单独的实验行或数据点。'].filter(Boolean) as string[],observedAt:new Date().toISOString()};
+      return ()=>item;
     }
     if(nav!=='charts'||!node||!curves||lastCurvesNodeRef.current!==node.id)return;
     const shown=activeSeries.filter(s=>!hiddenIds.has(s.id));
+    const view={node,source:curves.source,runs:curves.runs,runSeries:curves.run_series,
+      mode:seriesMode,visible:shown,metrics:chartMetrics,aliases:state?.config.aliases,
+      smoothing:chartView.smoothing??prefs.defaultSmoothing,logScale:chartView.scaleMode==='log',expandedChartKey};
+    const inView=chartMetrics.filter(m=>expandedChartKey?m.key===expandedChartKey:viewport.includes(m.key));
+    const overview=chartViewContext(node,shown,curves,view.aliases,inView,colorMap,seriesMode,view.smoothing,view.logScale);
+    const point=expandedChartKey&&picked?.current.metric!==expandedChartKey?undefined:picked?.current;
     return (q:string)=>{
-      const current=contextualChart(q,{
-        node,source:curves.source,runs:curves.runs,runSeries:curves.run_series,
-        mode:seriesMode,visible:shown,metrics:chartMetrics,aliases:state?.config.aliases,
-        smoothing:chartView.smoothing??prefs.defaultSmoothing,logScale:chartView.scaleMode==='log',expandedChartKey,
-      },picked?.current);
-      return current ? compareWithPrevious(q,current,picked?.previous) : undefined;
+      const current=contextualChart(q|| (expandedChartKey?'这张图':''),view,point);
+      if(!current)return overview;
+      const resolved=compareWithPrevious(q,current,picked?.previous) ?? current;
+      const colors=resolved.series?.slice(0,12).map(id=>colorMap.get(id)||'未知');
+      const colorKey='曲线页 · 按 series 顺序的颜色 ';
+      return colors?.length?{...resolved,facts:[...resolved.facts.filter(f=>!f.startsWith(colorKey)),colorKey+colors.join('、')]}:resolved;
     };
   },[nav,node,curves,onSelection,attention,scene,activeSeries,hiddenIds,seriesMode,chartMetrics,state?.config.aliases,
-    chartView.smoothing,prefs.defaultSmoothing,chartView.scaleMode,expandedChartKey]);
+    chartView.smoothing,prefs.defaultSmoothing,chartView.scaleMode,expandedChartKey,viewport,colorMap,viewingIdeas,chats.snapshot?.thread?.mode]);
+  const screenItem=useMemo(()=>contextualize?.(''),[contextualize]);
+  useVisibleObservation(chats,screenItem);
 
   const formPage = formPages.includes(nav);
   const isAutonomyView = formPage || nav==='versions' || nav==='briefing' || nav === 'goal' || goalPages.includes(nav) || nav === 'conversation' || nav === 'pulse' || nav === 'explore' || nav === 'compare' || nav === 'logs' || nav === 'tasks';
@@ -1218,6 +1238,7 @@ export default function App() {
       e.preventDefault();
       setMessageTask(null);
       if(document.querySelector('[data-chart-dialog]')){
+        if(screenItem?.kind==='chart'&&screenItem.metric!==attention?.current.metric)watchSelection(screenItem);
         handleExpandedChartChange(null);
         chats.inspect(null);
         chats.show(null);
@@ -1229,7 +1250,7 @@ export default function App() {
     };
     window.addEventListener('keydown', toggle);
     return () => window.removeEventListener('keydown', toggle);
-  }, [hasDock,formPage,chatOnly,handleExpandedChartChange,chats.inspect,chats.show]);
+  }, [hasDock,formPage,chatOnly,handleExpandedChartChange,chats.inspect,chats.show,screenItem,attention,watchSelection]);
   useEffect(() => {
     if (!leadPinned || formPage || chatOnly) setLeadOpen(false);
     setMessageTask(null);
@@ -1557,7 +1578,7 @@ export default function App() {
           ) : nav === 'charts' ? (
             <SwanCharts
               node={node} runs={curves?.runs ?? []} runSeries={curves?.run_series} source={curves?.source}
-              onSelection={onSelection} restoreObservation={restoreObservation}
+              onSelection={onSelection} onViewport={onSelection?reportViewport:undefined} restoreObservation={restoreObservation}
               view={chartView}
               activity={activity}
               onViewChange={changeChartView}
