@@ -1275,8 +1275,8 @@ export default function App() {
               )}
               {nav !== 'settings' && <div className="h-6" />}
               {nav === 'settings' && currentSection === 'routing' && chats.enabled && (
-                <section className="rounded-lg border border-line bg-surface p-5">
-                  <Rules key={JSON.stringify(chats.index.routing||{})} m={chats} defaultOpen="explore"/>
+                <section className="rounded-lg border border-line bg-surface p-5 shadow-btn">
+                  <Rules key={JSON.stringify(chats.index.routing||{})} m={chats} wide/>
                 </section>
               )}
               {(nav === 'new-mission' || (nav === 'settings' && currentSection === 'mission' && autonomy.snapshot)) && (

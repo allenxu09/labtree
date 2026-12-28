@@ -27,70 +27,149 @@ function Worker({m,route,onChange,options,label='子任务'}:{
   </div>;
 }
 
-export function Rules({m,defaultOpen}:{m:Conversations;defaultOpen?:WorkerRole}){
+export function Rules({m,wide=false}:{m:Conversations;wide?:boolean}){
   const [rules,edit]=useState<WorkerRules>(m.index.routing||{});
-  const [open,pick]=useState<WorkerRole|undefined>(defaultOpen);
   const [busy,pending]=useState(false);
   const [saved,markSaved]=useState(false);
   const [error,fail]=useState('');
+  const providers=m.index.providers;
   const directions=m.snapshot?.directions;
   const pool=rules.explore_pool ?? [];
   const locked=rules.explore?.locked || rules.any?.locked;
-  const setPool=(explore_pool:WorkerRoute[])=>edit({...rules,explore_pool});
-  return <>
-    <p className="mb-4 text-copy-13 text-ink-2">锁定的分工优先于对话中的临时指定和抽卡模型池。</p>
-    <div className="divide-y divide-line border-y border-line">
-      {selectRoles.filter(r=>r!=='recover'||m.index.handoff_edits).map(role=>{
-        const rule=rules[role];
-        return <div key={role}>
-          <button className="flex min-h-11 w-full items-center gap-2 rounded px-2 text-sm hover:bg-hover" onClick={()=>pick(open===role?undefined:role)} aria-expanded={role===open}>
-            <span className="shrink-0 font-medium">{roles[role]}</span>
-            <span className="ms-auto truncate text-copy-13 text-ink-2">
-              {role==='explore' && pool.length && !locked ? '模型池 · '+pool.length :
-                rule && [providerName[rule.provider],rule.model,rule.effort].filter(Boolean).join(' · ')}
-            </span>
-            {rule?.locked?<LockKeyhole size={14}/>:!rule?<Plus size={14}/>:'编辑'}
-          </button>
-          {open===role&&<div className="grid gap-3 px-2 pb-3">
-            {role==='explore' && <div className="grid gap-2 border-b border-line-soft pb-3">
-              <h3 className="text-copy-13 font-medium">抽卡模型池</h3>
-              <p className="text-xs text-ink-2">{locked?'分工已锁定，模型池暂不生效。':
-                '默认按顺序轮换。留空时沿用探索分工，未设置时使用当前对话模型。'}</p>
-              {pool.map((entry,i)=>{
-                const update=(value?:WorkerRoute)=>setPool(value ? pool.map((r,j)=>j===i?value:r) : pool.filter((_,j)=>j!==i));
-                return <div key={i} className="flex min-w-0 items-start gap-2 rounded-md bg-inset p-2">
-                  <div className="min-w-0 flex-1"><Worker m={m} label={'抽卡模型 '+(i+1)} route={entry} onChange={update}/></div>
-                  <Button size="icon" variant="ghost" aria-label={'移除模型 '+(i+1)} onClick={()=>update()}><Trash2 size={14}/></Button>
-                </div>;
-              })}
-              <Harness role="添加抽卡模型" options={m.index.providers} placeholder="＋ 添加模型到池中"
-                onChange={provider=>{if(provider)setPool([...pool,{provider}])}}/>
-            </div>}
-            {role==='explore' && <h3 className="text-copy-13 font-medium">单一探索分工</h3>}
-            <Worker m={m} route={rule} onChange={r=>edit({...rules,[role]:r})}/>
-            {rule&&<div className="flex items-center justify-between">
-              <label className="flex items-center gap-2 text-copy-13"><input type="checkbox" className="accent-ink" checked={!!rule.locked}
-                onChange={e=>edit({...rules,[role]:{...rule,locked:e.target.checked}})}/>锁定分工</label>
-              <Button size="icon" variant="ghost" aria-label="移除分工" onClick={()=>{edit({...rules,[role]:undefined});pick(undefined)}}><Trash2 size={14}/></Button>
-            </div>}
-          </div>}
+  const setPool=(explore_pool:WorkerRoute[])=>{markSaved(false);edit({...rules,explore_pool})};
+  const overrideRoles=selectRoles.filter(r=>r!=='explore' && (r!=='recover'||m.index.handoff_edits));
+  const activeRoles=overrideRoles.filter(r=>!!rules[r]);
+  const unusedRoles=overrideRoles.filter(r=>!rules[r]);
+  const addRole=(role:WorkerRole)=>{
+    if(!providers.length)return;
+    markSaved(false);
+    edit({...rules,[role]:{provider:providers[0]}});
+  };
+  const setRole=(role:WorkerRole,route?:WorkerRoute)=>{
+    markSaved(false);
+    const next={...rules};
+    if(route) next[role]=route; else delete next[role];
+    edit(next);
+  };
+
+  return <div className="space-y-6 text-sm text-ink">
+    <section className="space-y-3">
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-[14px] font-semibold tracking-tight text-ink">抽卡模型池</h2>
+          <p className="mt-0.5 text-[12.5px] text-ink-2">
+            {locked ? '当前默认/探索分工已锁定，解除锁定后模型池生效。'
+              : '抽卡时自动从池中混抽；留空则沿用当前对话模型。'}
+          </p>
         </div>
-      })}
-    </div>
-    {directions&&Object.keys(directions).length>0&&<div className="mt-4 space-y-1 text-copy-13">
-      <h3 className="font-medium">本对话的偏好</h3>
-      {selectRoles.map(r=>{const rule=directions[r];return rule&&<p key={r}>{[roles[r],providerName[rule.provider],rule.model,rule.effort].filter(Boolean).join(' · ')}</p>})}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {providers.map(p=><button key={p} type="button"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink cursor-pointer"
+            onClick={()=>setPool([...pool,{provider:p}])}>
+            <Plus size={13}/>{providerName[p]}
+          </button>)}
+        </div>
+      </header>
+      {pool.length ? <div className="divide-y divide-line rounded-lg border border-line bg-surface">
+        {pool.map((entry,i)=>{
+          const update=(value?:WorkerRoute)=>setPool(value ? pool.map((r,j)=>j===i?value:r) : pool.filter((_,j)=>j!==i));
+          return <div key={i} className={wide
+            ? 'grid grid-cols-1 items-center gap-2 px-3 py-2.5 sm:grid-cols-[24px_138px_minmax(0,1fr)_104px_32px]'
+            : 'flex min-w-0 items-start gap-2 p-2.5'}>
+            {wide ? <>
+              <span className="text-[12px] font-mono tabular-nums text-ink-3">#{i+1}</span>
+              <Harness role={'抽卡模型 '+(i+1)} options={providers} value={entry.provider} placeholder="选择工具"
+                onChange={provider=>provider && update({...entry,provider,model:'',effort:''})}/>
+              <ModelControls key={entry.provider} role={'抽卡模型 '+(i+1)} client={m.client} provider={entry.provider}
+                model={entry.model||''} effort={entry.effort||''}
+                onModel={model=>update({...entry,model})} onEffort={effort=>update({...entry,effort})}/>
+              <Button size="icon" variant="ghost" aria-label={'移除模型 '+(i+1)} title="移除" onClick={()=>update()}>
+                <Trash2 size={14}/>
+              </Button>
+            </> : <>
+              <div className="min-w-0 flex-1"><Worker m={m} label={'抽卡模型 '+(i+1)} route={entry} onChange={update}/></div>
+              <Button size="icon" variant="ghost" aria-label={'移除模型 '+(i+1)} onClick={()=>update()}><Trash2 size={14}/></Button>
+            </>}
+          </div>;
+        })}
+      </div> : <div className="rounded-lg border border-dashed border-line bg-inset/40 px-3.5 py-3 text-[12.5px] text-ink-3">
+        暂未添加模型，点击右上角工具按钮一键加入（可重复添加同一工具的不同型号）。
+      </div>}
+    </section>
+
+    <section className="space-y-3 border-t border-line pt-5">
+      <header className="flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h2 className="text-[14px] font-semibold tracking-tight text-ink">按角色指定模型 <span className="font-normal text-ink-3">可选</span></h2>
+          <p className="mt-0.5 text-[12.5px] text-ink-2">需要固定某个角色（如审查、反驳、实现）时再添加；平时直接对话点名即可。</p>
+        </div>
+      </header>
+      {activeRoles.length > 0 && <div className="divide-y divide-line rounded-lg border border-line bg-surface">
+        {activeRoles.map(role=>{
+          const rule=rules[role]!;
+          return <div key={role} className={wide
+            ? 'grid grid-cols-1 items-center gap-2 px-3 py-2.5 sm:grid-cols-[72px_138px_minmax(0,1fr)_104px_64px]'
+            : 'grid gap-2 p-2.5'}>
+            {wide ? <>
+              <span className="truncate text-[13px] font-medium text-ink">{roles[role]}</span>
+              <Harness role={roles[role]} options={providers} value={rule.provider} placeholder="选择工具"
+                onChange={provider=>setRole(role,provider?{provider,locked:rule.locked}:undefined)}/>
+              <ModelControls key={rule.provider} role={roles[role]} client={m.client} provider={rule.provider}
+                model={rule.model||''} effort={rule.effort||''}
+                onModel={model=>setRole(role,{...rule,model})} onEffort={effort=>setRole(role,{...rule,effort})}/>
+              <div className="flex items-center justify-end gap-0.5">
+                <Button size="icon" variant={rule.locked?'secondary':'ghost'}
+                  aria-label={rule.locked?'解除锁定':'锁定分工'} title={rule.locked?'已锁定（点击解除）':'锁定此角色分工'}
+                  onClick={()=>setRole(role,{...rule,locked:!rule.locked})}>
+                  <LockKeyhole size={14} className={rule.locked?'text-ink':'text-ink-3'}/>
+                </Button>
+                <Button size="icon" variant="ghost" aria-label={'移除'+roles[role]} title="移除" onClick={()=>setRole(role)}>
+                  <Trash2 size={14}/>
+                </Button>
+              </div>
+            </> : <>
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-medium">{roles[role]}</span>
+                <div className="flex items-center gap-1">
+                  <Button size="icon" variant={rule.locked?'secondary':'ghost'} aria-label="锁定分工"
+                    onClick={()=>setRole(role,{...rule,locked:!rule.locked})}><LockKeyhole size={14}/></Button>
+                  <Button size="icon" variant="ghost" aria-label="移除分工" onClick={()=>setRole(role)}><Trash2 size={14}/></Button>
+                </div>
+              </div>
+              <Worker m={m} label={roles[role]} route={rule} onChange={r=>setRole(role,r)}/>
+            </>}
+          </div>;
+        })}
+      </div>}
+      {unusedRoles.length > 0 && providers.length > 0 && <div className="flex flex-wrap items-center gap-1.5">
+        {unusedRoles.map(role=><button key={role} type="button"
+          className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2.5 text-[12.5px] text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink cursor-pointer"
+          onClick={()=>addRole(role)}>
+          <Plus size={12}/>{roles[role]}
+        </button>)}
+      </div>}
+    </section>
+
+    {directions&&Object.keys(directions).length>0&&<div className="rounded-lg border border-line bg-inset/40 px-3.5 py-2.5 text-[12.5px] text-ink-2">
+      <span className="font-medium text-ink">本对话临时偏好：</span>
+      {selectRoles.filter(r=>directions[r]).map(r=>{
+        const rule=directions[r]!;
+        return `${roles[r]} → ${[providerName[rule.provider],rule.model,rule.effort].filter(Boolean).join(' · ')}`;
+      }).join('　|　')}
     </div>}
-    <p className="my-3 text-copy-13 text-ink-2">可直接说「这次审查用 Claude Code 的 sonnet，effort high」。加「以后」会保存为对话偏好。</p>
-    <p className="text-xs text-ink-2">分工适用于工作台派发。原生工具自行启动的子任务由工具管理。</p>
-    {error&&<p className="my-2 text-copy-13 text-red" role="alert">{error}</p>}
-    <div className="mt-5 flex items-center justify-end gap-3">
-      {saved && <span className="text-copy-13 text-green" role="status">已保存</span>}
-      <Button size="sm" disabled={busy} onClick={async()=>{
-        pending(true);fail('');markSaved(false);try{await m.setRules(rules);markSaved(true)}catch(e){fail((e as Error).message)}finally{pending(false)}
-      }}>保存项目分工</Button>
-    </div>
-  </>;
+
+    {error&&<p className="text-[13px] text-red" role="alert">{error}</p>}
+
+    <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+      <span className="text-[12px] text-ink-3">支持在对话里直接说「这次反驳用 Claude sonnet」临时覆盖</span>
+      <div className="flex items-center gap-3">
+        {saved && <span className="text-[12.5px] font-medium text-green" role="status">已保存</span>}
+        <Button size="sm" disabled={busy} onClick={async()=>{
+          pending(true);fail('');markSaved(false);try{await m.setRules(rules);markSaved(true)}catch(e){fail((e as Error).message)}finally{pending(false)}
+        }}>保存配置</Button>
+      </div>
+    </footer>
+  </div>;
 }
 
 export function RouteRequest({m,event}:{m:Conversations;event:JournalEvent}){
