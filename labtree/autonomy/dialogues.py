@@ -176,12 +176,15 @@ def transcript(db, segment):
     for event in rows(
         db.execute(
             "SELECT * FROM journal WHERE mission=? AND (? IS NULL OR seq<=?) AND kind IN "
-            "('lead','lead_reply','message','delivery','native_result','conversation') ORDER BY seq",
+            "('lead','lead_reply','message','delivery','native_result','conversation','observation') ORDER BY seq",
             (segment["channel"], cap, cap),
         )
     ):
         body = event["body"]
         if event["kind"] == "message" and body.get("targets"):
+            continue
+        if event["kind"] == "observation":
+            yield event
             continue
         if event["kind"] == "conversation":
             if body.get("boundary") in MODES:

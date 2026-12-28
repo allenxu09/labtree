@@ -332,6 +332,8 @@ def discussion(db, mid, after=None):
     )
 
     def entry(event):
+        if event["kind"] == "observation":
+            return {"seq": event["seq"], "id": event["id"], "kind": "observation", "item": event["body"]}
         return {
             "seq": event["seq"], "id": event["id"], "source": event["source"], "kind": event["kind"],
             **{k: event["body"][k] for k in fields if k in event["body"]},
@@ -353,6 +355,8 @@ def discussion(db, mid, after=None):
             and not (e["kind"] == "message" and e["body"].get("targets"))
         ]
         return result
+    if latest := next((e for e in reversed(events) if e["kind"] == "observation"), None):
+        result["latest_observation"] = entry(latest)
     result.update(
         scope=mission["spec"].get("scope", {}),
         limits=mission["spec"]["limits"],

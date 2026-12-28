@@ -177,6 +177,72 @@ def inspect_selection(store, observation, thread):
         return observations.read(db, observation, thread=thread, bound=os.getenv("LABTREE_GOAL"))
 
 
+@click.command("observe")
+@click.argument("payload", required=False, default="-")
+@click.option("--thread", help="Active conversation. Defaults to the bound LabTree channel.")
+@click.option("--key", help="Retry key for exactly one snapshot.")
+@command
+def share_selection(store, payload, thread, key):
+    """Post a public observation from JSON, @file or stdin. Does not invoke a model."""
+    from . import observations
+
+    item = observations.Observation.model_validate(json.load(sys.stdin) if payload == "-" else read_json(payload))
+    bound = os.getenv("LABTREE_GOAL")
+    with database(store) as db:
+        if not thread and bound:
+            thread = (dialogues.by_channel(db, bound) or {}).get("id", bound)
+        if not thread:
+            raise ValueError("请指定 --thread 对话 ID。")
+        mid = dialogues.get(db, thread)["channel"]
+        if bound and bound != mid:
+            raise ValueError("请使用当前绑定的对话。")
+        request = observations.Capture(thread=thread, item=item)
+        return {"id": observations.capture(store, db, mid, request, key), "channel": mid}
+
+
+@click.command("evidence")
+@click.argument("ident")
+@command
+def inspect_evidence(store, ident):
+    """Read one public evidence entry. Excludes private notes, provider sessions and file contents."""
+    from .observations import resolve
+
+    with database(store, write=False) as db:
+        row = find(db, "journal", ident)
+        bound = os.getenv("LABTREE_GOAL")
+        if bound and row["mission"] != bound and row["mission"] not in (dialogues.by_channel(db, bound) or {}).get("goals", []):
+            raise ValueError("此证据不属于当前对话或关联目标。")
+        if row["kind"] == "observation" and (not bound or bound == row["mission"]):
+            return resolve(db, row["mission"], ident)
+        if row["kind"] not in ("idea", "argument", "verification", "artifact", "score", "verdict", "memory",
+                               "checkpoint", "protocol", "feedback", "result", "decision", "reply", "fork"):
+            raise ValueError("请指定一条公开项目证据。")
+        item = agents.references(db, {}, [ident])[0]
+        return {**item, "source": row["source"], "created": row["created"]}
+
+
+@click.command("recall")
+@click.argument("query")
+@click.option("--scope", type=click.Choice(["project","global"]), default="project", show_default=True)
+@click.option("--version")
+@click.option("--limit", type=click.IntRange(1, 30), default=8)
+@command
+def recall_memory(store, query, scope, version, limit):
+    """Find applicable, non-withdrawn memories and their sources, without a model call."""
+    if version and not store.get_node(version):
+        raise ValueError("Unknown project version")
+    words = insights.terms(query)
+    with database(store, write=False) as db:
+        matches = []
+        for item in agents.memories(store, db):
+            if item.get("scope", "project") != scope or (version and item.get("node") not in (None, version)):
+                continue
+            common = words & insights.terms(item["text"] + " " + item.get("applies", ""))
+            if common:
+                matches.append((len(common), bool(version and item.get("node") == version), len(matches), item))
+        return {"scope": scope, "matches": [m[-1] for m in sorted(matches, reverse=True)[:limit]]}
+
+
 @click.command("curves")
 @click.argument("node")
 @click.option("--run", "runs", multiple=True, help="An exact series ID or unambiguous arm. Repeat to compare.")
@@ -243,6 +309,8 @@ def chat(store, mission, link, native):
 @command
 def attach(store, mission, after, post, key):
     """Read an exploration in your coding agent, or post a note without launching a job."""
+    if os.getenv("LABTREE_GOAL") and os.getenv("LABTREE_GOAL") != mission:
+        raise ValueError("请使用当前绑定的对话。")
     if (post is None and key is not None) or (post is not None and after is not None):
         raise ValueError("Use --after to read, or --post with an optional --key to write")
     if post == "-":
@@ -682,6 +750,9 @@ def install(main):
         inspect_curves,
         compare_runs,
         inspect_selection,
+        share_selection,
+        inspect_evidence,
+        recall_memory,
         run_local,
     ):
         main.add_command(cmd)

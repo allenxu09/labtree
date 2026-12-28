@@ -80,3 +80,45 @@ class ObservationTest(unittest.TestCase):
             self.assertEqual(find(db, "journal", qid)["kind"], "lead")
             with self.assertRaises(ValueError):
                 service.ask_lead(self.store, db, self.mid, Lead(text="?", intent="discuss", observation=qid))
+
+    def test_native_share_recall_and_public_navigation_are_scoped(self):
+        from labtree.autonomy import evidence, service
+        from labtree.autonomy.schema import Memory, Message
+
+        def run(*args, data=None, expect=True):
+            result=CliRunner().invoke(main, ["--repo",str(self.store.root),*args],
+                                      env={"LABTREE_GOAL":self.mid}, input=data)
+            self.assertEqual(result.exit_code==0,expect,result.output)
+            return json.loads(result.output) if expect else result.output
+
+        payload=json.dumps(self.item)
+        key=run("observe","--key","native",data=payload)["id"]
+        self.assertEqual(key,run("observe","--key","native",data=payload)["id"])
+        self.assertEqual(run("inspect"),run("evidence",key))
+        with database(self.store) as db:
+            view=evidence.discussion(db,self.mid)
+            self.assertEqual(view["latest_observation"]["item"],self.item)
+            self.assertEqual(evidence.discussion(db,self.mid,view["cursor"])["updates"],[])
+            memory=service.apply(self.store,db,self.mid,Memory(kind="fact",text="底座偏移来自 train/kl",node="v7",evidence=[key]))
+            service.apply(self.store,db,self.mid,Memory(kind="fact",text="底座偏移的全局注记",scope="global"))
+            hidden=service.apply(self.store,db,self.mid,Message(text="unrelated note"))
+        result=run("recall","底座偏移","--scope","project","--version","v7")
+        self.assertEqual([m["id"] for m in result["matches"]],[memory])
+        self.assertEqual(run("evidence",memory)["evidence"]["evidence"],[key])
+        self.assertNotIn("unrelated note",run("evidence",hidden,expect=False))
+        self.assertEqual(self.state()["tasks"],[])
+
+    def test_prior_observation_is_replayable_but_not_carried_on_clear(self):
+        from labtree.autonomy.storage import record
+
+        ident=self.capture()
+        with database(self.store) as db:
+            question=record(db,self.mid,"lead",{"observation":ident,"text":"为什么","intent":"discuss"})
+            record(db,self.mid,"lead_reply",{"target":question,"text":"公开回复"})
+            first=dialogues.update(self.store,db,self.mid,dialogues.Edit(action="compact"))
+            self.assertEqual(first["seed"]["observation"]["id"],ident)
+            second=dialogues.update(self.store,db,self.mid,dialogues.Edit(action="clear"))
+            self.assertFalse(second["seed"])
+            view=dialogues.snapshot(self.store,db,self.mid)
+            self.assertEqual(next(e["body"] for e in view["earlier"] if e["id"]==ident),self.item)
+            self.assertIsNone(observations.current(db,second["channel"]))

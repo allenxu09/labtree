@@ -70,6 +70,7 @@ def main(ctx: click.Context, repo: Path | None) -> None:
     ctx.ensure_object(dict)
     ctx.obj["repo"] = repo
     if repo and os.environ.get("LABTREE_TASK") and ctx.invoked_subcommand in {
+        "inspect", "observe", "evidence", "recall", "compare",
         "progress", "curves", "brief", "status", "metrics", "gpu", "runs", "missions", "action", "run", "agents", "delegate", "inbox",
     }:
         from labtree.autonomy.progress import record_tool
