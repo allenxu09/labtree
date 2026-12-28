@@ -271,6 +271,8 @@ def configure(store, mid, enabled, *, observation=None):
             if enabled and (not available(store, spec) or _session_key(store, spec) != key):
                 raise ValueError("目标的模型或权限已更换，请重新连接。")
             atomic(path, encode(link))
+            if not enabled:
+                observations.drop_visible(store, mid)
             record(db, mid, "codex_link", {"enabled": enabled})
     return status(store, mid, spec)
 

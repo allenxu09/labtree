@@ -61,6 +61,8 @@ def claude_hook(store, mid, ident, run_id, data, observation=None):
                 "AND json_extract(body,'$.native_run')=?", (mid, run_id)
             ).fetchone():
                 selected = observations.resolve(db, mid, observation)
+            else:
+                selected = observations.visible(store, db, mid, save=True)
             _question(db, mid, ident, "claude", run_id, data["prompt"], selected)
             if selected:
                 return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",

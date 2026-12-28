@@ -122,3 +122,37 @@ class ObservationTest(unittest.TestCase):
             view=dialogues.snapshot(self.store,db,self.mid)
             self.assertEqual(next(e["body"] for e in view["earlier"] if e["id"]==ident),self.item)
             self.assertIsNone(observations.current(db,second["channel"]))
+
+    def test_linked_view_is_transient_scoped_and_saved_only_on_a_question(self):
+        from unittest.mock import patch
+        from labtree.autonomy import goal_chat
+
+        with patch.object(goal_chat.shutil, "which", return_value="/example/bin/agy"):
+            link=goal_chat.configure(self.store,self.mid,"agy",True)
+        url=f"/api/autonomy/missions/{self.mid}/visible"
+        update={"thread":self.mid,"tab":"view-a","link":link["id"],"item":self.item}
+        before=self.state()["events"]
+        self.assertEqual(self.client.put(url,json=update).status_code,200)
+        self.assertEqual(self.client.put(url,json=update|{"tab":"view-b","item":None}).status_code,200)
+        self.assertEqual(self.state()["events"],before)
+        self.assertFalse(self.state()["tasks"])
+        result=CliRunner().invoke(main,["--repo",str(self.store.root),"inspect","--visible","--thread",self.mid])
+        self.assertEqual(json.loads(result.output),self.item)
+        for bad in ({"link":"wrong"},{"item":self.item|{"kind":"log"}},{"item":self.item|{"kind":"sample"}}):
+            self.assertEqual(self.client.put(url,json=update|bad).status_code,409)
+        with database(self.store) as db:
+            self.assertIsNone(observations.visible(self.store,db,"other"))
+            self.assertIsNone(observations.current(db,self.mid))
+            selected=observations.visible(self.store,db,self.mid,save=True)
+            self.assertEqual(observations.visible(self.store,db,self.mid,save=True),selected)
+            self.assertEqual(selected["steps"],[28])
+            with patch("labtree.autonomy.observations.time.time",return_value=9000000000):
+                self.assertIsNone(observations.visible(self.store,db,self.mid))
+        self.client.put(url,json=update|{"item":None})
+        with database(self.store,write=False) as db:
+            self.assertIsNone(observations.visible(self.store,db,self.mid))
+            self.assertEqual(observations.current(db,self.mid)["id"],selected["id"])
+        self.assertEqual(self.client.put(url,json=update).status_code,200)
+        goal_chat.configure(self.store,self.mid,"agy",False)
+        with database(self.store,write=False) as db:
+            self.assertIsNone(observations.visible(self.store,db,self.mid))

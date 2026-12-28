@@ -168,13 +168,20 @@ def project_progress(store, goal, version):
 @click.command("inspect")
 @click.argument("observation", required=False)
 @click.option("--thread", help="Read the latest selection in the current segment of this conversation.")
+@click.option("--visible", is_flag=True, help="Current view from a linked local workbench. Never substitutes an old observation.")
 @command
-def inspect_selection(store, observation, thread):
+def inspect_selection(store, observation, thread, visible):
     """Read a frozen workbench selection without starting a model."""
     from . import observations
 
     with database(store, write=False) as db:
-        return observations.read(db, observation, thread=thread, bound=os.getenv("LABTREE_GOAL"))
+        bound = os.getenv("LABTREE_GOAL")
+        if visible:
+            channel = dialogues.get(db, thread)["channel"] if thread else bound
+            if observation or not channel or (bound and channel != bound):
+                raise ValueError("请指定当前 --thread，查看画面时不要传观察 ID。")
+            return observations.visible(store, db, channel) or {"observation": None}
+        return observations.read(db, observation, thread=thread, bound=bound)
 
 
 @click.command("observe")

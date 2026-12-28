@@ -124,10 +124,19 @@ def run(store, mid, ident=None, *, native=False, observation=None):
     click.echo(clean(goal))
     click.secho("与工作台同步  ·  /native 原生界面  ·  /context 观察  ·  /history 历史  ·  /exit 退出\n", dim=True)
 
+    detached = False
+
+    def view(*, save=False):
+        if selection or detached:
+            return selection
+        with database(store, write=save) as db:
+            return observations.visible(store, db, mid, save=save)
+
     def show_selection():
-        if selection:
-            click.secho(clean(selection["title"] + "  ·  " + selection["summary"]), fg="cyan")
-            click.echo(clean("\n".join(selection["facts"])))
+        item = view()
+        if item:
+            click.secho(clean(item["title"] + "  ·  " + item["summary"]), fg="cyan")
+            click.echo(clean("\n".join(item["facts"])))
             if not native:
                 click.echo("下一条提问将引用此观察，输入 /detach 移除。")
         else:
@@ -200,6 +209,7 @@ def run(store, mid, ident=None, *, native=False, observation=None):
                 enter_native()
                 continue
             if text == "/detach":
+                detached = True
                 selection = None
                 click.echo("已移除观察。")
                 continue
@@ -212,16 +222,18 @@ def run(store, mid, ident=None, *, native=False, observation=None):
             if not text:
                 continue
             try:
+                item = view(save=True)
                 action = Lead(
                     intent="discuss",
                     text=text,
-                    observation=(selection or {}).get("id"),
-                    focus=(selection or {}).get("node"),
+                    observation=(item or {}).get("id"),
+                    focus=(item or {}).get("node"),
                     chat_id=ident,
                     after_completion=state in CHAT_ONLY,
                 )
                 waiting = scheduler.submit_action(store, mid, action, key("terminal"))
                 selection = None
+                detached = False
                 click.secho(f"{name} 正在回复…", dim=True)
             except (ValueError, OSError) as exc:
                 click.secho(clean(exc), fg="yellow")

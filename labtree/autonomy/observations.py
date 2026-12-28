@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from typing import Literal
 
@@ -11,7 +12,7 @@ from pydantic import Field, field_validator
 from . import dialogues
 from .continuity import estimate
 from .schema import ID, Model, Text
-from .storage import encode, find, mission, record
+from .storage import access_for, atomic, encode, find, mission, operator, record
 
 
 class Observation(Model):
@@ -41,6 +42,73 @@ class Capture(Model):
     goal: ID | None = None
     source: ID | None = None
     item: Observation
+
+
+class Visible(Model):
+    thread: ID
+    link: ID
+    tab: ID
+    item: Observation | None
+
+
+def _bound(store, db, mid, thread, link):
+    from . import goal_chat
+
+    active = dialogues.get(db, thread)
+    if active["channel"] != mid or active.get("archived") or active.get("mode") in ("review", "fresh"):
+        return False
+    _, spec = mission(db, mid)
+    if not access_for(store).native_agent or spec.ideas_only:
+        return False
+    chat = goal_chat.status(store, mid, spec)
+    return chat and chat["enabled"] and chat.get("id") == link
+
+
+def drop_visible(store, mid, tab=None):
+    path = operator(store) / "visible.json"
+    try:
+        last = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return
+    if last.get("channel") == mid and (not tab or last.get("tab") == tab):
+        path.unlink(missing_ok=True)
+
+
+def publish_visible(store, db, mid, update):
+    """One replaceable, local view per project. No journal writes and no automatic task."""
+    path = operator(store) / "visible.json"
+    if update.item is None:
+        drop_visible(store, mid, update.tab)
+        return
+    if not _bound(store, db, mid, update.thread, update.link):
+        raise ValueError("当前对话未连接可同步画面的本机工具。")
+    if update.item.kind not in ("chart", "experiment", "comparison", "version"):
+        raise ValueError("样本和日志必须手动选择。")
+    data = update.model_dump(exclude_unset=True)
+    if len(encode(data)) > 32000 or estimate(encode(data["item"])) > 6000 or not store.get_node(update.item.node):
+        raise ValueError("画面过大或版本已切换。")
+    atomic(path, encode({**data, "channel":mid, "expires":time.time()+300}))
+
+
+def visible(store, db, mid, *, save=False):
+    path = operator(store) / "visible.json"
+    if not mid or not path.is_file():
+        return None
+    try:
+        state = json.loads(path.read_text())
+    except (ValueError, OSError):
+        return None
+    if state["channel"] != mid or state["expires"] < time.time():
+        return None
+    if not _bound(store, db, mid, state["thread"], state["link"]):
+        return None
+    if not save:
+        return state["item"]
+    prior = current(db, mid)
+    if prior and state["item"] == {k:v for k,v in prior.items() if k != "id"}:
+        return prior
+    request = Capture(thread=state["thread"], item=state["item"])
+    return resolve(db, mid, capture(store, db, mid, request))
 
 
 def resolve(db, mid, ident, focus=None):

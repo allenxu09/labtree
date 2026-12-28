@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
-from . import codex_chat, continuity, profiles, progress
+from . import codex_chat, continuity, observations, profiles, progress
 from .storage import access_for, atomic, database, encode, mission, operator, record
 
 NAMES = {"claude": "Claude Code", "agy": "Antigravity"}
@@ -134,6 +134,8 @@ def configure(store, mid, provider, enabled, *, native=False):
         link.setdefault("id", str(uuid4()))
         link.update(enabled=enabled, key=key)
         atomic(path, encode(link))
+        if not enabled:
+            observations.drop_visible(store, mid)
         record(db, mid, "chat_link", {"provider": provider, "enabled": enabled})
         return status(store, mid, spec)
 

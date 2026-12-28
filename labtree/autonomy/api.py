@@ -204,6 +204,11 @@ def router(current, *, local_project: str | None = None, file_changes=None):
         except (ValueError, KeyError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @api.put("/missions/{mid}/visible")
+    def share_visible(mid: str, update: observations.Visible, store=auth, db=read):
+        observations.publish_visible(store, db, mid, update)
+        return {"ok": True}
+
     @api.post("/missions/{mid}/observations")
     def save_observation(
         mid: str, capture: observations.Capture, store=auth,
