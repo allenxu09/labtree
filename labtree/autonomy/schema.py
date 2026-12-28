@@ -155,9 +155,19 @@ class Regroup(Model):
     """Correct a mechanism label without merging or deleting the underlying proposals."""
 
     op: Literal["regroup"] = "regroup"
-    ideas: list[ID] = Field(min_length=1, max_length=128)
-    mechanism: Text
+    ideas: list[ID] = Field(default=[], max_length=128)
+    mechanism: str = Field(default="", max_length=32000)
     reason: Text
+    undo: ID | None = None
+
+    @model_validator(mode="after")
+    def check_action(self):
+        if self.undo:
+            if self.ideas or self.mechanism:
+                raise ValueError("撤销归类时只需指定原记录和原因。")
+        elif not self.ideas or not self.mechanism:
+            raise ValueError("请选择想法并填写机制名称。")
+        return self
 
 
 class Argument(Model):

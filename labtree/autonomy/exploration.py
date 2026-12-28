@@ -62,9 +62,18 @@ def basis(store, db, mid, node, protocol, refs):
 
 def register(store, db, mid, cmd, source):
     if isinstance(cmd, s.Regroup):
+        if cmd.undo:
+            if source != "human":
+                raise ValueError("只有操作者可以撤销归类。")
+            previous = entry(db, mid, cmd.undo, "regroup")
+            if previous.get("undo") or db.execute(
+                "SELECT 1 FROM journal WHERE mission=? AND kind='regroup' AND json_extract(body,'$.undo')=?",
+                (mid, cmd.undo),
+            ).fetchone():
+                raise ValueError("该归类已撤销。")
         for idea in cmd.ideas:
             entry(db, mid, idea, "idea")
-        return record(db, mid, "regroup", cmd.model_dump(), source)
+        return record(db, mid, "regroup", cmd.model_dump(exclude_none=True), source)
     verify = isinstance(cmd, s.Verification)
     body = cmd.model_dump()
     parent = {}
@@ -207,9 +216,10 @@ def summarize(view):
     }
     samples = []
     versions = {}
+    undone = {e["body"].get("undo") for e in view["events"] if e["kind"] == "regroup"}
     for e in view["events"]:
         body = e["body"]
-        if e["kind"] == "regroup":
+        if e["kind"] == "regroup" and not body.get("undo") and e["id"] not in undone:
             for idea in body["ideas"]:
                 if idea in ideas:
                     labels[idea] = body["mechanism"]
@@ -246,7 +256,7 @@ def summarize(view):
         if normalized:
             earliest[normalized] = min(earliest.get(normalized, idea["seq"]), idea["seq"])
             label = names.setdefault(normalized, label.strip())
-        states[ident]["mechanism"] = label
+        states[ident]["mechanism"] = label if normalized else ""
         by_task.setdefault(idea["source"], []).append(ident)
     batches = []
     for event in samples:

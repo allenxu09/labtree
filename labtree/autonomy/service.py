@@ -752,6 +752,8 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
                 raw.pop(field, None)
     if channel:
         raw["return_to"] = channel
+    if isinstance(cmd, s.Regroup) and not cmd.undo:
+        raw.pop("undo")
     if isinstance(cmd, s.Fork) and not cmd.combine:
         raw.pop("combine")
     if isinstance(cmd, s.Lead) and not cmd.thread:
