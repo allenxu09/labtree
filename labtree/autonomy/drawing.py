@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from . import cooperation, dialogues, observations, routing, service
@@ -36,6 +37,23 @@ def submit(
         if prior["command"] != request:
             raise ValueError("本轮已抽过卡。请读取原批次的回执，不要重复抽取。")
         return prior["result"], False
+
+    # The Agent decides when to use the tool. A clear opt-out in the current turn wins.
+    text = question.get("text", "")
+    if re.search(
+        r"(?:不要|别|不许|禁止|不用|取消)\s*(?:再|真的?|实际|帮我|给我|去|发起|进行)*"
+        r"(?:抽|盲抽|采样|派发|委派|调用|启动子)|只(?:是想|想)?(?:解释|讨论|看看用法)|"
+        r"抽卡(?:功能)?(?:怎么用|是什么|是怎么|如何用)|\b(?:don't|do not|never)\s+(?:draw|sample|delegate)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        raise ValueError("本条消息只作讨论，未发起抽卡。")
+    if view and re.search(
+        r"盲抽|不带(?:入)?(?:历史|上下文|.*(?:图|观察))|\bblind draw\b",
+        text,
+        re.IGNORECASE,
+    ):
+        raise ValueError("盲抽不应附带观察，请仅提供独立题目和视角。")
 
     state, spec = mission(db, goal)
     if state["state"] not in ("active", "discussion"):

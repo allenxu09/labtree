@@ -370,6 +370,13 @@ def finish(
                 if answer.get("summary") and str(answer["summary"]) != summary:
                     summary = str(answer["summary"])
                     db.execute("UPDATE tasks SET summary=? WHERE id=?", (summary[:8000], ident))
+            if (
+                task["kind"] == "agent" and (cooperation.assignment(db, ident) or {}).get("card")
+                and not db.execute("SELECT 1 FROM journal WHERE kind='idea' AND source=?", (ident,)).fetchone()
+            ):
+                state = "failed"
+                summary = "未收到可登记的想法。" + summary[:600]
+                db.execute("UPDATE tasks SET state=?,summary=? WHERE id=?", (state, summary, ident))
         record(
             db,
             mid,

@@ -254,6 +254,30 @@ class ConversationDrawTest(unittest.TestCase):
             self.invoke("解释", "-n", "1", "--wait", "0")["cards"][0]["model"], "neon"
         )
 
+    def test_explicit_opt_out_and_blind_request_override_a_bad_tool_call(self):
+        for text in (
+            "抽卡怎么用？",
+            "先别抽卡",
+            "只解释一下，别调用子 Agent",
+            "do not draw yet",
+        ):
+            with database(self.store) as db:
+                self.ask(db, text)
+            self.assertIn("未发起抽卡", self.invoke("解释", "--wait", "0", fail=True))
+        with database(self.store) as db:
+            self.ask(db, "再盲抽两个，不带刚才那张图")
+        self.assertIn("盲抽", self.invoke("解释", "--view", self.view, fail=True))
+        self.worker.assert_not_called()
+
+    def test_a_summary_without_an_idea_is_not_counted_as_a_card(self):
+        result = self.invoke("解释", "-n", "1", "--wait", "0")
+        with database(self.store, write=False) as db:
+            job = find(db, "tasks", result["cards"][0]["task"])
+        runner.finish(self.store, job, 0, "没有思路", answer={"summary": "没有思路"})
+        result = self.invoke("解释", "-n", "1", "--wait", "0")
+        self.assertEqual(result["cards"][0]["state"], "failed")
+        self.assertNotIn("idea", result["cards"][0])
+
     def test_native_terminal_uses_current_model_and_reuses_key(self):
         with database(self.store) as db:
             self.channel = service.project_chat(
