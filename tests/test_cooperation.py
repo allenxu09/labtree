@@ -19,8 +19,8 @@ from labtree.autonomy import (
     service,
     workspace,
 )
-from labtree.autonomy.schema import Access, Dispatch, Lead, Sample, Takeover
-from labtree.autonomy.storage import authorize, database, find, record, tasks
+from labtree.autonomy.schema import Access, Budget, Dispatch, Lead, Sample, Start, Takeover
+from labtree.autonomy.storage import authorize, database, find, history, mission, record, tasks
 from labtree.cli import main
 from tests import test_autonomy as fixtures
 
@@ -44,8 +44,11 @@ class CooperationTest(unittest.TestCase):
             path.write_text("#!" + sys.executable + "\n" + FAKE)
             path.chmod(0o700)
 
-    def invoke(self, *args):
+    def invoke(self, *args, fail=False):
         res = self.cli.invoke(main, ["--repo", str(self.store.root), *args])
+        if fail:
+            self.assertNotEqual(res.exit_code, 0)
+            return res.output
         self.assertEqual(res.exit_code, 0, res.output or repr(res.exception))
         return json.loads(res.output)
 
@@ -451,6 +454,82 @@ class CooperationTest(unittest.TestCase):
         self.assertFalse(
             self.client.get("/api/autonomy/conversations/" + dialog["id"]).json()["route_requests"]
         )
+
+    def test_delegate_keeps_discussion_and_counts_existing_work(self):
+        with database(self.store) as db:
+            goal = service.start(
+                self.store,
+                db,
+                Start(
+                    goal="review",
+                    providers=self.providers,
+                    limits=Budget(turns=2, runs=0),
+                    subagent={"provider": "claude"},
+                ),
+                discussion=True,
+            )
+            service.apply(self.store, db, goal, Dispatch(kind="agent", instruction="prior"))
+            dialog = dialogues.update(
+                self.store, db, None, dialogues.Edit(action="new", goals=[goal, self.mid])
+            )
+        with (
+            patch.dict(os.environ, LABTREE_GOAL=dialog["channel"]),
+            patch.object(scheduler, "ensure_worker") as worker,
+        ):
+            args = ("delegate", "review", "--role", "review")
+            self.assertIn("--goal", self.invoke(*args, fail=True))
+            job = self.invoke(*args, "--goal", goal)
+            self.assertEqual(job["goal"], goal)
+            self.assertIn("budget exhausted", self.invoke(*args, "--goal", goal, fail=True))
+            worker.assert_called_once()
+        with database(self.store, write=False) as db:
+            self.assertEqual(mission(db, goal)[0]["state"], "discussion")
+            self.assertFalse(history(db, goal, "round"))
+            self.assertEqual(len(tasks(db, goal)), 2)
+
+    def test_unlinked_conversation_delegates_with_operator_routes_only(self):
+        with database(self.store) as db:
+            dialog = dialogues.update(self.store, db, None, dialogues.Edit(action="new", provider="codex"))
+            self.mid = dialog["channel"]
+            service.ask_lead(
+                self.store,
+                db,
+                self.mid,
+                Lead(
+                    intent="discuss",
+                    text="这次审查用 Claude Code 的 sonnet。以后反驳都用 agy。",
+                    after_completion=True,
+                ),
+            )
+            lead, _ = scheduler.claim_reply(self.store, db, self.mid)
+            db.execute("UPDATE tasks SET state='running' WHERE id=?", (lead,))
+        with (
+            patch.dict(os.environ, LABTREE_GOAL=self.mid),
+            patch.object(scheduler, "ensure_worker") as worker,
+        ):
+            with patch.dict(os.environ, LABTREE_TASK=lead):
+                review = self.invoke("delegate", "review", "--role", "review")
+            rebut = self.invoke("delegate", "challenge", "--role", "rebut")
+            self.assertEqual((review["provider"], rebut["provider"]), ("claude", "agy"))
+            pending = self.invoke("delegate", "explore", "--role", "explore", "--provider", "codex")
+            self.assertEqual(pending["state"], "needs_route")
+            self.assertEqual(worker.call_count, 2)
+            payload = Dispatch(kind="agent", instruction="start").model_dump_json()
+            self.assertIn("没有实验预算", self.invoke("action", self.mid, payload, "--start", fail=True))
+        with database(self.store, write=False) as db:
+            job = find(db, "tasks", lead)
+            self.assertEqual(json.loads(find(db, "tasks", review["task"])["request"])["model"], "sonnet")
+        runner.finish(self.store, job, 0, "done", answer={"summary": "done"})
+        self.assertEqual(len(self.advance()), 2)
+        self.assertEqual(
+            {e["body"]["task"] for e in self.invoke("inbox", self.mid)["items"]},
+            {review["task"], rebut["task"]},
+        )
+        with database(self.store) as db:
+            dialogues.update(self.store, db, dialog["id"], dialogues.Edit(action="clear"))
+        with patch.dict(os.environ, LABTREE_GOAL=self.mid):
+            self.assertIn("切换", self.invoke("delegate", "late", "--role", "rebut", fail=True))
+        self.assertIn("负责人", self.invoke("delegate", "unbound", "--goal", self.mid, fail=True))
 
     def test_sample_receipts_follow_selected_thread_and_reject_stale_selector(self):
         with database(self.store) as db:

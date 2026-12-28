@@ -468,24 +468,21 @@ def caller(db, goal):
     return task, channel
 
 
-def submit_work(store, goal, cmd, key, *, thread=None, start=False):
-    with database(store) as db:
-        source, channel = caller(db, goal)
-        if thread:
-            target = dialogues.get(db, thread)
-            if target["archived"] or (channel and channel != target["channel"]):
-                raise ValueError("不能转移到这条对话。")
-            channel = target["channel"]
-        replay = (
-            key
-            and db.execute("SELECT 1 FROM receipts WHERE mission=? AND request_id=?", (goal, key)).fetchone()
-        )
-        if start and not replay:
-            _start_assignment(store, db, goal, cmd)
-        ident = service.apply(store, db, goal, cmd, source, request_id=key, channel=channel)
-    if start and not replay and not ident.startswith("decision-"):
-        scheduler.ensure_worker(store)
-    return ident
+def submit_work(store, db, goal, cmd, key, *, thread=None, start=False):
+    source, channel = caller(db, goal)
+    if thread:
+        target = dialogues.get(db, thread)
+        if target["archived"] or (channel and channel != target["channel"]):
+            raise ValueError("这条对话已归档或切换，请重新选择。")
+        channel = target["channel"]
+    replay = (
+        key
+        and db.execute("SELECT 1 FROM receipts WHERE mission=? AND request_id=?", (goal, key)).fetchone()
+    )
+    if start and not replay:
+        _start_assignment(store, db, goal, cmd)
+    ident = service.apply(store, db, goal, cmd, source, request_id=key, channel=channel)
+    return ident, not replay and not ident.startswith("decision-")
 
 
 @click.command()
@@ -500,7 +497,11 @@ def action(store, mission, payload, key, start):
     if start and cmd.op not in ("dispatch", "sample"):
         raise ValueError("--start 只适用于 dispatch 和 sample。")
     if start or os.getenv("LABTREE_TASK") or os.getenv("LABTREE_GOAL"):
-        return submit_work(store, mission, cmd, key, start=start)
+        with database(store) as db:
+            ident, queued = submit_work(store, db, mission, cmd, key, start=start)
+        if start and queued:
+            scheduler.ensure_worker(store)
+        return ident
     return scheduler.submit_action(store, mission, cmd, key)
 
 
@@ -536,23 +537,30 @@ def delegate(
         model=model,
         effort=effort,
     )
+    if not access_for(store).native_agent:
+        raise ValueError("此项目未启用本机 Agent 完整权限。")
     bound = os.getenv("LABTREE_GOAL")
-    if bound and dialogues.hidden(bound) and bound == goal:
-        with database(store, write=False) as db:
+    task = os.getenv("LABTREE_TASK")
+    with database(store) as db:
+        if bound:
             linked = dialogues.by_channel(db, bound)
-            goals = linked["goals"] if linked else []
-            if len(goals) != 1:
-                raise ValueError("请用 --goal 指定一个目标。")
-            goal = goals[0]
-    if wait and os.environ.get("LABTREE_TASK"):
-        with database(store, write=False) as db:
+            thread = thread or (linked["id"] if linked else bound)
+            if dialogues.hidden(bound) and bound == goal and linked and linked["goals"]:
+                if len(linked["goals"]) > 1:
+                    raise ValueError("请用 --goal 指定一个目标。")
+                goal = linked["goals"][0]
+        if dialogues.hidden(goal) and (goal != bound or (task and find(db, "tasks", task)["kind"] != "lead")):
+            raise ValueError("请在当前对话中由负责人委派。")
+        if wait and task:
             _, spec = load_mission(db, goal)
             if (spec.limits.parallel or 64) <= db.execute(
                 "SELECT count(*) FROM tasks WHERE mission=? AND state IN ('starting','running','unknown')",
                 (goal,),
             ).fetchone()[0]:
                 raise ValueError("没有空余并行名额，请异步委派并用 inbox 查看回执。")
-    ident = submit_work(store, goal, cmd, key, thread=thread, start=True)
+        ident, queued = submit_work(store, db, goal, cmd, key, thread=thread)
+    if queued:
+        scheduler.ensure_worker(store)
     deadline = time.monotonic() + (wait or 0)
     while True:
         with database(store, write=False) as db:
