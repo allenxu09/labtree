@@ -162,11 +162,12 @@ class Regroup(Model):
     mechanism: str = Field(default="", max_length=32000)
     reason: Text
     undo: ID | None = None
+    proposal: ID | None = None
 
     @model_validator(mode="after")
     def check_action(self):
         if self.undo:
-            if self.ideas or self.mechanism:
+            if self.ideas or self.mechanism or self.proposal:
                 raise ValueError("撤销归类时只需指定原记录和原因。")
         elif not self.ideas or not self.mechanism:
             raise ValueError("请选择想法并填写机制名称。")
@@ -176,6 +177,7 @@ class Regroup(Model):
 class Argument(Model):
     op: Literal["argument"] = "argument"
     kind: Literal["claim", "challenge", "response", "recheck", "dissent", "conclusion"]
+    suggested_mechanism: str = Field(default="", max_length=32000)
     text: Text
     target: ID | None = None
     node: ID | None = None
@@ -241,6 +243,7 @@ PromptSignature = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 class Dispatch(Model):
     role: Role = "any"
     expected_prompt: PromptSignature | Literal[""] = ""
+    grouping_review: bool = False
     constraints: list[Text] = []
     op: Literal["dispatch"] = "dispatch"
     kind: Literal["agent", "run"]
@@ -283,6 +286,7 @@ class Sample(Model):
     role: Role = "explore"
     constraints: list[Text] = []
     method: str = Field(default="", max_length=120)
+    grouping_review: bool = False
     instruction: Text
     count: int = Field(default=3, ge=1, le=64)
     perspectives: list[Text] = []
@@ -297,6 +301,11 @@ class Sample(Model):
 
     @model_validator(mode="after")
     def check_routes(self):
+        if self.grouping_review:
+            if "context" in self.model_fields_set and self.context != "review":
+                raise ValueError("语义归类请使用只读评审。")
+            self.role = "review"
+            self.context = "review"
         if self.confirmations and len(self.confirmations) != self.count:
             raise ValueError("请重新预览每份题面。")
         if self.routes:

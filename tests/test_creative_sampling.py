@@ -222,3 +222,47 @@ class SamplingTest(unittest.TestCase):
         for field, text in conditions.items():
             self.assertEqual(self.state()["ideas"][0]["body"][field], text)
             self.assertIn(text, preview["prompt"])
+
+    def test_grouping_review_only_proposes_comparisons_and_a_human_can_confirm_or_undo(self):
+        from labtree.autonomy import exploration, insights
+        from labtree.autonomy.schema import Argument, Idea, Regroup
+
+        a, b, other = [self.send("idea", text=name, mechanism=name) for name in ("width", "base", "mass")]
+        refs = [a, b]
+        spec = {
+            "instruction": "Compare meanings", "grouping_review": True, "inputs": refs,
+            "count": 1, "providers": ["claude"],
+        }
+        with database(self.store, write=False) as db:
+            preview, = service.preview_sample(self.store, db, self.mid, Sample(**spec))
+        self.assertIn("suggested_mechanism", preview["prompt"])
+        self.assertIn(a, preview["prompt"])
+        self.assertNotIn(other, preview["prompt"])
+        self.assertFalse(self.state()["tasks"])
+        with self.assertRaisesRegex(ValueError, "只读评审"):
+            self.send("sample", **spec, context="fresh")
+        self.send("sample", **spec, confirmations=[preview["signature"]])
+        job, = self.state()["tasks"]
+        self.assertEqual(job["request"]["context"], "review")
+        source = job["id"]
+        group = Regroup(ideas=refs, mechanism="surface", reason="Both expand support")
+        claim = Argument(kind="claim", text=group.reason, evidence=refs, suggested_mechanism=group.mechanism)
+        with database(self.store) as db:
+            for command in (
+                group, Idea(text="not a grouping"),
+                Dispatch(kind="agent", instruction="another call"),
+                claim.model_copy(update={"evidence": [a, other]}),
+                Argument(kind="challenge", text="not a claim", target=b, evidence=refs),
+            ):
+                with self.assertRaisesRegex(ValueError, "只能"):
+                    service.apply(self.store, db, self.mid, command, source=source)
+            proposal = service.apply(self.store, db, self.mid, claim, source=source)
+        self.assertEqual(len(self.state()["tasks"]), 1)
+        self.assertFalse(exploration.summarize(self.state())["batches"])
+        self.assertEqual(len(insights.strategies(self.state())["mechanisms"]), 3)
+        with self.assertRaisesRegex(ValueError, "原建议"):
+            self.send("regroup", ideas=[a, other], mechanism="surface", reason="test", proposal=proposal)
+        change = self.send("regroup", ideas=refs, mechanism=group.mechanism, reason=group.reason, proposal=proposal)
+        self.assertEqual(exploration.summarize(self.state())["mechanisms"]["surface"], 2)
+        self.send("regroup", undo=change, reason="Different assumptions")
+        self.assertEqual(len(exploration.summarize(self.state())["mechanisms"]), 3)

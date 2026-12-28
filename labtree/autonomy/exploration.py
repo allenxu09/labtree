@@ -62,9 +62,13 @@ def basis(store, db, mid, node, protocol, refs):
 
 def register(store, db, mid, cmd, source):
     if isinstance(cmd, s.Regroup):
+        if source != "human":
+            raise ValueError("只有操作者可以调整归类。")
+        if cmd.proposal:
+            proposal = entry(db, mid, cmd.proposal, "argument")
+            if proposal.get("suggested_mechanism") != cmd.mechanism or set(proposal["evidence"]) != set(cmd.ideas):
+                raise ValueError("待确认的归类与原建议不一致。")
         if cmd.undo:
-            if source != "human":
-                raise ValueError("只有操作者可以撤销归类。")
             previous = entry(db, mid, cmd.undo, "regroup")
             if previous.get("undo") or db.execute(
                 "SELECT 1 FROM journal WHERE mission=? AND kind='regroup' AND json_extract(body,'$.undo')=?",
@@ -75,6 +79,10 @@ def register(store, db, mid, cmd, source):
             entry(db, mid, idea, "idea")
         return record(db, mid, "regroup", cmd.model_dump(exclude_none=True), source)
     verify = isinstance(cmd, s.Verification)
+    if not verify and cmd.suggested_mechanism:
+        job = find(db, "tasks", source)
+        if job["mission"] != mid or not json.loads(job["request"]).get("grouping_review"):
+            raise ValueError("请通过语义归类评审提出建议。")
     body = cmd.model_dump()
     parent = {}
     if cmd.target:
@@ -225,7 +233,7 @@ def summarize(view):
                     labels[idea] = body["mechanism"]
         if e["kind"] == "fork" and body.get("idea"):
             versions[body["node"]] = body["idea"]
-        if e["kind"] == "sample":
+        if e["kind"] == "sample" and not body.get("grouping_review"):
             samples.append(e)
         if e["kind"] == "verification":
             for idea, outcome in body["outcomes"].items():

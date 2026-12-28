@@ -132,7 +132,7 @@ def strategies(view):
     samples = {}
     methods = {batch["id"]: batch["method"] for batch in pool["batches"]}
     for e in events:
-        if e["kind"] == "sample":
+        if e["kind"] == "sample" and e["id"] in methods:
             for member in e["body"]["members"]:
                 samples[member["task"]] = (member["perspective"], methods[e["id"]])
 

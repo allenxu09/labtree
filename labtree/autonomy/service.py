@@ -158,8 +158,13 @@ def providers_for(mid, spec, access, kind):
 
 
 def check_inputs(db, mid, cmd, *, lead=False):
+    if cmd.grouping_review and (
+        cmd.context != "review" or cmd.role != "review" or not 2 <= len(set(cmd.inputs)) <= 128
+        or (isinstance(cmd, s.Dispatch) and (cmd.kind != "agent" or cmd.idea or cmd.resume or cmd.edit))
+    ):
+        raise ValueError("请在只读评审中选择 2 至 128 个想法进行语义归类。")
     for ref in cmd.inputs:
-        body = scoped(db, mid, ref)
+        body = scoped(db, mid, ref, "idea" if cmd.grouping_review else None)
         if not lead and (
             find(db, "journal", ref)["kind"] in ("conversation", "lead", "lead_reply", "direction", "routing")
             or (body.get("op") == "message" and body.get("targets"))
@@ -303,11 +308,19 @@ def draws(cmd, rules=None):
             cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else ""
         )
         prompt = cmd.instruction + ("\nPerspective: " + lens if lens else "")
+        constraints = cmd.constraints
+        if cmd.grouping_review:
+            constraints = [*constraints, (
+                "仅比较引用想法的因果机制，不直接调整归类。只允许 argument，kind=claim。"
+                "evidence 填写至少两个所选想法 ID，text 解释相同点、关键差异和归类理由。"
+                "建议合并时加 suggested_mechanism 名称。证据不足或机制不同时省略该字段，保留分歧。"
+            )]
         req = s.Dispatch(
             kind="agent",
             instruction=prompt,
             role=cmd.role,
-            constraints=cmd.constraints,
+            grouping_review=cmd.grouping_review,
+            constraints=constraints,
             node=cmd.node,
             context=cmd.context,
             provider=route.provider if route else cmd.providers[i % len(cmd.providers)],
@@ -412,6 +425,8 @@ def dispatch(store, db, mid, cmd, source, *, channel=None, operator=False):
             if cooperation.owner(db, prior["work"])[1] != group["channel"]:
                 raise ValueError("任务已移交，请从接手的对话发起追问。")
             group.update(work=prior["work"], depth=prior["depth"], parent=cmd.resume)
+    if cmd.grouping_review and source != "human":
+        raise ValueError("只有操作者可以发起语义归类。")
     if cmd.op == "sample" and cmd.routes and source != "human":
         raise ValueError("只有操作者可以逐项分配采样模型。")
     if cmd.op == "sample" or cmd.kind == "agent":
@@ -751,7 +766,7 @@ def apply_evaluation(store, db, mid, source, request, answer):
 def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None):
     raw = cmd.model_dump()
     if isinstance(cmd, (s.Dispatch, s.Sample)):
-        for field in ("role", "constraints", "method", "expected_prompt", "routes", "confirmations"):
+        for field in ("role", "constraints", "method", "expected_prompt", "routes", "confirmations", "grouping_review"):
             if field not in cmd.model_fields_set:
                 raw.pop(field, None)
     if channel:
@@ -760,8 +775,12 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
         for field in ("assumptions", "falsifier", "difference"):
             if field not in cmd.model_fields_set:
                 raw.pop(field)
-    if isinstance(cmd, s.Regroup) and not cmd.undo:
-        raw.pop("undo")
+    if isinstance(cmd, s.Argument) and not cmd.suggested_mechanism:
+        raw.pop("suggested_mechanism")
+    if isinstance(cmd, s.Regroup):
+        for field in ("undo", "proposal"):
+            if not raw[field]:
+                raw.pop(field)
     if isinstance(cmd, s.Fork) and not cmd.combine:
         raw.pop("combine")
     if isinstance(cmd, s.Lead) and not cmd.thread:
@@ -833,7 +852,6 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
             "idea",
             "argument",
             "verification",
-            "regroup",
             "native_result",
             "dispatch",
             "sample",
@@ -852,14 +870,20 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
             "score",
             "argument",
             "verification",
-            "regroup",
             "native_result",
         }
         if task["kind"] == "lead":
             valid |= {"dispatch", "sample", "fork", "reply", "verdict"}
         elif task["kind"] == "agent" and cooperation.assignment(db, source):
             req = s.Dispatch.model_validate_json(task["request"])
-            if req.context != "fresh":
+            if req.grouping_review:
+                if not (
+                    isinstance(cmd, s.Argument) and cmd.kind == "claim"
+                    and not (cmd.node or cmd.protocol or cmd.target)
+                    and 2 <= len(cmd.evidence) == len(set(cmd.evidence)) and set(cmd.evidence) <= set(req.inputs)
+                ):
+                    raise ValueError("语义归类只能针对所选想法提交 claim 建议。")
+            elif req.context != "fresh":
                 valid |= {"dispatch", "sample"}
             if isinstance(cmd, s.Dispatch) and (cmd.kind == "run" or (cmd.edit and not req.edit)):
                 raise ValueError("子任务不能扩大执行权限。")
