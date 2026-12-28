@@ -249,12 +249,13 @@ export function ExecutionBar({
     if(!visible){setFull(false);setReferencing(false)}
     else if(docked)composer.current?.focus();
   },[visible,docked]);
-  const nativeCount=events.filter(e=>e.kind==='native_result').length;
   const managedWork=manager?snapshot.work||[]:[];
   const requests=manager?routeRequests(manager):[];
-  const activeWork=managedWork.filter(w=>w.tasks.some(t=>!['done','failed','cancelled','interrupted'].includes(t.state)));
-  const history=[...(snapshot.earlier??[]),...events];
-  const {cards,covered}=drawMessages(history,snapshot.work||[],tasks);
+  const history=useMemo(()=>[...(snapshot.earlier??[]),...events],[snapshot.earlier,events]);
+  const {cards,covered}=useMemo(()=>drawMessages(history,snapshot.work||[],tasks),[history,snapshot.work,tasks]);
+  const activeWork=managedWork.map(w=>w.tasks.find(t=>
+    !covered.has(t.task) && !['done','failed','cancelled','interrupted'].includes(t.state)
+  )).filter(Boolean);
   const items=new Map(history.filter(e=>e.kind==='observation').map(e=>[e.id,e.body as Observation]));
   const conversation=history.filter(e=>
     e.kind==='delivery' ? !e.body.batch || covered.get(e.body.task)!==e.body.batch :
@@ -262,7 +263,7 @@ export function ExecutionBar({
     e.kind==='native_result'||e.kind==='separator'||e.kind==='lead' || e.kind==='lead_reply' || (e.kind==='message'&&!e.body.targets?.length));
   const questions=new Map(conversation.filter(e=>e.kind==='lead').map(e=>[e.id,e.body.focus]));
   const decisions=events.filter(e=>e.kind==='decision'&&snapshot.pending.includes(e.id));
-  const managed=tasks.filter(t=>t.kind!=='lead');
+  const managed=tasks.filter(t=>t.kind!=='lead' && !covered.has(t.id));
   const activeJobs=managed.filter(t=>['starting','running','queued','unknown'].includes(t.state));
   const lastReply=conversation.at(-1)?.created ?? 0;
   const recentWork=managed.filter(t=>t.ended && t.ended>lastReply && ['done','failed'].includes(t.state))
@@ -510,12 +511,12 @@ export function ExecutionBar({
             </button>)}
         </div>
       </div>}
-      {manager&&(requests.length>0||managedWork.length>0||nativeCount>0)?
+      {manager&&(requests.length>0||activeWork.length>0)?
         <button className="mb-2 flex w-full items-center gap-2 text-left text-copy-13 hover:underline" onClick={()=>manager.show('work')}>
           <GitBranch size={14}/><span className={cn('shrink-0',requests.length>0&&'text-orange')}>
-            {requests.length?requests.length+' 项待分工':activeWork.length?activeWork.length+' 项协作中':'协作记录 · '+(managedWork.length+nativeCount)}
+            {requests.length?requests.length+' 项待分工':activeWork.length+' 项协作中'}
           </span>
-          <span className="truncate text-ink-2">{requests[0]?.body.text||activeWork[0]?.tasks[0]?.instruction}</span>
+          <span className="truncate text-ink-2">{requests[0]?.body.text||activeWork[0]?.instruction}</span>
           <ChevronRight size={14} className="ms-auto shrink-0"/>
         </button>:
       !message&&(!project&&decisions.length>0?
@@ -566,7 +567,7 @@ export function ExecutionBar({
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('list')}><History size={14}/>全部对话</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('edit')}>标题与分类</button>
                 {canSample&&<button type="button" className="lt-menu-item" title={'当前目标 · '+goalTitle}
-                  onClick={()=>onOrchestrate({kind:'sample',approach:'independent',mission:workspaceGoal})}>创意抽卡</button>}
+                  onClick={()=>onOrchestrate({kind:'sample',approach:'independent',mission:workspaceGoal})}>手动抽卡</button>}
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('work')}>协作记录</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('rules')}>子 Agent 分工</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('switch')}>切换负责人</button>
