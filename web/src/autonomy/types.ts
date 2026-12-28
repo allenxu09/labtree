@@ -389,6 +389,11 @@ export interface AgentChat {
 
 export type Outcome='testing'|'deferred'|'insufficient'|'implementation_failed'|'verified'|'refuted';
 export type ReviewKind='claim'|'challenge'|'response'|'recheck'|'dissent'|'conclusion';
+export type DrawRoute = Pick<WorkerRoute, 'provider' | 'model' | 'effort'> & { perspective?: string };
+export interface DrawPreview extends Required<DrawRoute> {
+  prompt: string;
+  signature: string;
+}
 export interface Draw {
   id:string; work?:string; instruction:string; method:string; count:number; completed:number;
   failures:number; ideas:string[]; mechanisms:number; new:number; unclassified:number; outcomes:Partial<Record<Outcome,number>>;
@@ -682,6 +687,9 @@ export type AutonomyCommand =
     }
   | {
       op: 'sample';
+      role?: WorkerRole;
+      routes?: DrawRoute[];
+      confirmations?: string[];
       method?:string;
       constraints?:string[];
       model?: string;

@@ -7,6 +7,7 @@ import type {
   BatchCommand,
   BatchPlan,
   BudgetPreviewResponse,
+  DrawPreview,
   AgentChat,
   MemoryRecord,
   Provider,
@@ -141,8 +142,9 @@ export class AutonomyClient {
     return res.json();
   }
 
-  async previewDraw(command:Extract<AutonomyCommand,{op:'sample'}>):Promise<{provider:Provider;perspective:string;prompt:string}[]>{
-    const res=await fetch(this.baseUrl+'/sample/preview',{
+  async previewDraw(command: Extract<AutonomyCommand, {op:'sample'}>, missionId?: string): Promise<DrawPreview[]> {
+    const query = missionId ? '?mission_id=' + encodeURIComponent(missionId) : '';
+    const res=await fetch(this.baseUrl+'/sample/preview'+query,{
       method:'POST',headers:buildHeaders(this.token,{'Content-Type':'application/json'}),body:JSON.stringify(command),
     });
     if(!res.ok)throw await parseError(res);
