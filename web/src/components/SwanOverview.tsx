@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesCombined, RefreshCw, CircleCheck, Check, ChevronDown, ChevronRight, Copy, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChartNoAxesCombined, RefreshCw, CircleCheck, Check, ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import { armLabel, regimeLabel, waveGoal } from '../lib/aliases';
 import { SelectField } from './ui/controls';
 import { Button } from './ui/button';
@@ -9,7 +9,7 @@ import { recordedVersionStatus, recordTime } from '../autonomy/lineage';
 import { metricLabel, measuredTraces, experimentRows, differingParams, evaluations, methodMatcher, probeColumns } from '../lib/experimentData';
 import { experimentObservation, liveMetric, type RunState, type UnifiedRow } from '../lib/experimentInspection';
 import type { Observation } from '../lib/observation';
-import { ObservationActions } from './ObservationActions';
+import { ObservationActions, useObservationSelection, type ObservationSelection } from './ObservationActions';
 import { cn } from '../lib/utils';
 import type {
   AliasGlossary,
@@ -30,7 +30,7 @@ interface SwanOverviewProps {
   loading: boolean;
   activeSeries: CurveSeries[];
   onFocusCurves: (ids: string[]) => void;
-  onReference?: (item: Observation) => void;
+  onSelection?: ObservationSelection;
   onOpenCharts: () => void;
   onRefresh: () => Promise<void>;
   gpu: GpuProbeResponse | null;
@@ -110,7 +110,7 @@ export function SwanOverview({
   tableMetrics,
   curves, loading,
   activeSeries,
-  onFocusCurves, onOpenCharts, onRefresh, onReference,
+  onFocusCurves, onOpenCharts, onRefresh, onSelection,
   gpu,
   colorMap,
   aliases,
@@ -354,7 +354,10 @@ export function SwanOverview({
   const onlyTraces = !steps.length && !node.metrics.length && !showWaves && !!curves?.series.length;
   const chosen = selection.flatMap(key => rawRows.filter(r => r.key === key));
   const snapshot = (rows: UnifiedRow[]) => experimentObservation(node, rows, onlyTraces ? [] : columns, curves, selectedStep);
-  const selected = chosen.length ? snapshot(chosen) : null;
+  const selected = chosen.length ? snapshot(chosen) : undefined;
+  const expanded = rawRows.find(r => r.key === expandedKey);
+  const detail = expanded && !selected && !collapsedGroups.has(expanded.regime) ? snapshot([expanded]) : undefined;
+  useObservationSelection(selected ?? detail, onSelection);
   const showRecord = !rawRows.length && !!node.metrics_source;
   const progressHeaders = ['最新步数', 'Seed 数', '最近更新'];
   const totalCols = 2 + (onlyTraces ? progressHeaders.length : columns.length);
@@ -400,14 +403,6 @@ export function SwanOverview({
             {node.pass_criteria && <div><div className="mb-1 font-medium text-ink">通过条件</div><p className="max-w-[82ch]">{node.pass_criteria}</p></div>}
           </div>
         </details>
-        {selected && <div className="sticky top-0 z-10 mb-2 flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface px-3 py-2 shadow-btn">
-          <div className="min-w-0 flex-[1_1_14rem] text-copy-13">
-            <p className="line-clamp-2 font-medium [overflow-wrap:anywhere]" title={selected.title}>{selected.title}</p>
-            <p className="line-clamp-2 text-xs text-ink-2" title={selected.summary}>{selected.summary}</p>
-          </div>
-          <ObservationActions item={selected} onReference={onReference}/>
-          <Button size="icon" variant="ghost" aria-label="清空实验选择" onClick={() => setSelection([])}><X size={14}/></Button>
-        </div>}
         {rawRows.length > 0 ? (
           <div className="table-border">
             <table
@@ -468,11 +463,12 @@ export function SwanOverview({
                       <tr
                         onClick={() => setExpandedKey((cur) => (cur === row.key ? null : row.key))}
                         title={[row.wave, row.goal || row.arm].filter(Boolean).join(' · ')}
-                        className={cn('run', (isExpanded || checked) && 'picked')}
+                        className={cn('run group/experiment', (isExpanded || checked) && 'picked')}
                       >
                         <td className={cn('py-3 pr-4', grouped ? 'pl-8' : 'pl-4')}>
                           <div className="flex min-w-0 items-center gap-1">
-                            <label className="grid size-7 shrink-0 cursor-pointer place-items-center"
+                            <label className={cn('grid size-7 shrink-0 cursor-pointer place-items-center',
+                              !chosen.length && '[@media(hover:hover)]:opacity-0 group-hover/experiment:opacity-100 focus-within:opacity-100')}
                               onClick={e => e.stopPropagation()} title={chosen.length === 2 && !checked ? '可同时对照两项' : '选择实验，可再选一项对照'}>
                               <input type="checkbox" aria-label={'选择实验 ' + [row.regime && row.displayRegime, row.displayArm].filter(Boolean).join(' · ')}
                                 className="size-3.5 cursor-pointer accent-accent disabled:cursor-default" checked={checked}
@@ -577,8 +573,7 @@ export function SwanOverview({
                           onStepChange={setSelectedStep}
                           curveIds={curveIds}
                           onFocusCurves={onFocusCurves}
-                          observation={selected ? undefined : snapshot([row])}
-                          onReference={onReference}
+                          observation={selected ?? detail}
                           runSeries={curves?.run_series}
                         />
                         </td></tr>
@@ -654,14 +649,13 @@ interface ExperimentDetailsProps {
   curveIds: (row: UnifiedRow) => string[];
   onFocusCurves: SwanOverviewProps['onFocusCurves'];
   observation?: Observation;
-  onReference: SwanOverviewProps['onReference'];
   runSeries?: CurveSeries[];
   readings:ReturnType<typeof measuredTraces>;
 }
 
 function ExperimentDetails({
   differingHparamKeys, diffOnlyHparams, setDiffOnlyHparams,
-  row, columns, selectedStep, onStepChange, curveIds, onFocusCurves, observation, onReference, runSeries, readings,
+  row, columns, selectedStep, onStepChange, curveIds, onFocusCurves, observation, runSeries, readings,
 }: ExperimentDetailsProps) {
   const [showCommand, setShowCommand] = useState(false);
   const [copied, setCopied] = useState('');
@@ -761,7 +755,7 @@ function ExperimentDetails({
                       {showCommand ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
                     </button>
                   )}
-                  {observation && <ObservationActions item={observation} onReference={onReference}/>}
+                  {observation && <ObservationActions item={observation}/>}
                 </div>
               </div>
 

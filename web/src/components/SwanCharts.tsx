@@ -17,7 +17,8 @@ import { ChartSeriesPanel, type SeriesListProps } from './Sidebar';
 import { Button } from './ui/button';
 import { emaSmooth, inspectChart, isMetricSmoothed, type ChartPin } from '../lib/chartInspection';
 import type { Observation } from '../lib/observation';
-import { ChartBrush, StepControls, PinnedReadings } from './ChartSelection';
+import type { ObservationSelection } from './ObservationActions';
+import { ChartBrush, type InspectChart } from './ChartSelection';
 import { metricLabel } from '../lib/experimentData';
 import { armLabel, regimeLabel } from '../lib/aliases';
 import { publishHoverReadout } from '../lib/hoverStore';
@@ -29,7 +30,7 @@ interface SwanChartsProps extends SeriesListProps {
   runs: CurveResponse['runs'];
   runSeries?: CurveSeries[];
   source?: string | null;
-  onReference?: (item: Observation) => void;
+  onSelection?: ObservationSelection;
   restoreObservation?: Observation | null;
   view: ChartView;
   onViewChange: (patch: ChartView) => void;
@@ -49,11 +50,6 @@ interface SeriesStats {
   color: string;
   last: number;
   delta: number | null;
-  smoothed: boolean;
-  min: number;
-  max: number;
-  mean: number;
-  count: number;
 }
 
 function fmtNum(val: number, unit: string): string {
@@ -226,20 +222,12 @@ function computeSeriesStats(
     const dispVals = useSmooth ? emaSmooth(pts, effSmooth).map((p) => p.value) : rawVals;
     const last = dispVals[dispVals.length - 1];
     const prev = dispVals.length >= 2 ? dispVals[dispVals.length - 2] : null;
-    const min = Math.min(...rawVals);
-    const max = Math.max(...rawVals);
-    const mean = rawVals.reduce((a, b) => a + b, 0) / rawVals.length;
     out.push({
       id: s.id,
       label: labelFn(s),
       color: colorMap.get(s.id) || '#528d59',
       last,
       delta: prev != null ? last - prev : null,
-      smoothed: useSmooth,
-      min,
-      max,
-      mean,
-      count: rawVals.length,
     });
   }
   return out;
@@ -279,8 +267,8 @@ function renderSplitTitle(ch: MetricSpec) {
   if (dotIdx > 0) {
     return (
       <span>
-        <span className="font-normal text-[#8C939D]">{ch.label.slice(0, dotIdx).trim()} · </span>
-        <span className="font-semibold text-[#111827]">{ch.label.slice(dotIdx + 1).trim()}</span>
+        <span className="font-normal text-ink-3">{ch.label.slice(0, dotIdx).trim()} · </span>
+        <span className="font-semibold text-ink">{ch.label.slice(dotIdx + 1).trim()}</span>
       </span>
     );
   }
@@ -288,12 +276,12 @@ function renderSplitTitle(ch: MetricSpec) {
   if (slashIdx > 0 && ch.label === ch.key) {
     return (
       <span className="font-mono">
-        <span className="font-normal text-[#8C939D]">{ch.key.slice(0, slashIdx + 1)}</span>
-        <span className="font-semibold text-[#111827]">{ch.key.slice(slashIdx + 1)}</span>
+        <span className="font-normal text-ink-3">{ch.key.slice(0, slashIdx + 1)}</span>
+        <span className="font-semibold text-ink">{ch.key.slice(slashIdx + 1)}</span>
       </span>
     );
   }
-  return <span className="font-semibold text-[#111827]">{ch.label}</span>;
+  return <span className="font-semibold text-ink">{ch.label}</span>;
 }
 
 const CHART_MARGIN = { top: 6, right: 8, left: 0, bottom: 0 };
@@ -346,6 +334,7 @@ interface PlotProps {
   logScale: boolean;
   flashedMap: Map<string, number>;
   onToggleSmooth: (ch: MetricSpec) => void;
+  onInspect: InspectChart;
 }
 
 function ChartCard({ groupId, isDragged, slot, onExpand, onPreview, onDrop, ...plot }: PlotProps & {
@@ -402,6 +391,7 @@ function ChartCard({ groupId, isDragged, slot, onExpand, onPreview, onDrop, ...p
       }}
       onDragStart={() => {
         gesture.current = 'dragging';
+        plot.onInspect(ch);
         publishHoverReadout(null);
       }}
       onDrag={(_, { point }) => {
@@ -450,6 +440,7 @@ const ChartPlot = memo(function ChartPlot({
   logScale,
   flashedMap,
   onToggleSmooth,
+  onInspect,
 }: PlotProps) {
   const isEval = ch.group.toLowerCase().includes('eval');
   const chartSmooth = isMetricSmoothed(ch);
@@ -749,6 +740,7 @@ const ChartPlot = memo(function ChartPlot({
                   />
                 );
               })}
+              <Customized component={<ChartBrush rows={data} ids={plottedSeries.map(s => s.id)} metric={ch} onInspect={onInspect}/>}/>
             </LineChart>
           </ResponsiveContainer>
         )}
@@ -758,7 +750,7 @@ const ChartPlot = memo(function ChartPlot({
 });
 
 export const SwanCharts = memo(function SwanCharts({
-  node, runs, runSeries, source, onReference, restoreObservation,
+  node, runs, runSeries, source, onSelection, restoreObservation,
   view,
   onViewChange,
   metrics,
@@ -861,6 +853,30 @@ export const SwanCharts = memo(function SwanCharts({
     [multiRegime, aliases],
   );
 
+  const logScale = scaleMode === 'log';
+  const scope = JSON.stringify([node.id, source, seriesControls.seriesMode, [...visibleIds].sort(), chartSearch, collapsedGroups]);
+  const previous = useRef<string>();
+  const listener = useRef(onSelection);
+  listener.current = onSelection;
+  const clear = useCallback(() => {
+    if (previous.current) listener.current?.();
+    previous.current = undefined;
+  }, []);
+  useEffect(() => clear, [scope, clear]);
+  const inspect = useCallback<InspectChart>((metric, point) => {
+    if (!point) return clear();
+    if (!listener.current) return;
+    const mode = seriesControls.seriesMode === 'seeds' && visibleSeries.some(s => s.seed !== undefined) ? 'seeds' : 'grouped';
+    const result = inspectChart({ node, metric, mode, runs, runSeries, source, visible:visibleSeries,
+      smoothing:isMetricSmoothed(metric) ? smoothing : 0, logScale, label:seriesLabel }, point);
+    const item = result?.observation;
+    if (!item) return clear();
+    const key = JSON.stringify({ ...item, observedAt:undefined });
+    if (key === previous.current) return;
+    previous.current = key;
+    listener.current(item);
+  }, [node,source,seriesControls.seriesMode,visibleSeries,runs,runSeries,smoothing,logScale,seriesLabel,clear]);
+
   const groups = useMemo(() => {
     const q = chartSearch.trim().toLowerCase();
     // Auto-detected train metrics share the sole training section in training-only logs.
@@ -908,8 +924,6 @@ export const SwanCharts = memo(function SwanCharts({
     delete orders[groupId];
     onViewChange({ orders });
   };
-
-  const logScale = scaleMode === 'log';
 
   return (
     <div className="@container/charts flex h-full flex-col bg-page">
@@ -986,7 +1000,7 @@ export const SwanCharts = memo(function SwanCharts({
       <div className="relative min-h-0 flex-1">
         {seriesOpen && <ChartSeriesPanel {...seriesControls} series={series} activity={activity} hiddenIds={hiddenIds}
           hoveredId={hoveredId} colorMap={colorMap} aliases={aliases} onClose={() => showSeries(false)}/>}
-        <motion.div layoutScroll data-chart-scroll className="h-full space-y-5 overflow-x-hidden overflow-y-auto px-3 pt-1 pb-4 [overflow-anchor:none] @[850px]/charts:px-5">
+        <motion.div layoutScroll data-chart-scroll onScroll={clear} className="h-full space-y-5 overflow-x-hidden overflow-y-auto px-3 pt-1 pb-4 [overflow-anchor:none] @[850px]/charts:px-5">
         {loading ? (
           <div className="py-16 text-center text-[13.5px] text-[#9CA3AF]">正在载入图表…</div>
         ) : series.length === 0 || groups.length === 0 ? (
@@ -1054,6 +1068,7 @@ export const SwanCharts = memo(function SwanCharts({
                         flashedMap={flashedMap}
                         isDragged={dragging?.groupId === grp.id && dragging?.key === ch.key}
                         onToggleSmooth={toggleChartSmooth}
+                        onInspect={inspect}
                         onExpand={setExpandedChartKey}
                         onPreview={previewMove}
                         onDrop={dropChart}
@@ -1071,15 +1086,13 @@ export const SwanCharts = memo(function SwanCharts({
       <Dialog.Root open={!!expandedChart} onOpenChange={open => { if (!open) setExpandedChartKey(null); }}>
         <Dialog.Portal>
           <Dialog.Backdrop className="lt-backdrop backdrop-blur-[1.5px]"/>
-          <Dialog.Popup className="lt-layer lt-modal" style={{ width: 'min(94vw,1120px)', maxHeight: '94dvh' }}>
+          <Dialog.Popup data-chart-dialog className="lt-layer lt-modal" style={{ width: 'min(94vw,1120px)', maxHeight: '94dvh' }}>
             {expandedChart && <ExpandedChart
               key={JSON.stringify([node.id, expandedChart.key, seriesControls.seriesMode, restoreObservation?.observedAt, !visibleSeries.length])}
-              ch={expandedChart} node={node} runs={runs} runSeries={runSeries} source={source}
-              visibleSeries={visibleSeries} seriesMode={seriesControls.seriesMode} seriesLabel={seriesLabel}
+              ch={expandedChart} visibleSeries={visibleSeries} seriesLabel={seriesLabel} onInspect={inspect}
               colorMap={colorMap} smoothing={smoothing} logScale={logScale}
               onViewChange={onViewChange} toggleChartSmooth={toggleChartSmooth}
-              restoreObservation={restoreObservation}
-              onReference={onReference && (item => { setExpandedChartKey(null); onReference(item); })}
+              restoreObservation={restoreObservation?.node === node.id ? restoreObservation : undefined}
             />}
           </Dialog.Popup>
         </Dialog.Portal>
@@ -1089,46 +1102,32 @@ export const SwanCharts = memo(function SwanCharts({
 });
 
 function ExpandedChart({
-  ch, node, runs, runSeries, source, visibleSeries, seriesMode, colorMap, seriesLabel, smoothing, logScale,
-  onViewChange, toggleChartSmooth, restoreObservation, onReference,
-}: Pick<SwanChartsProps, 'node' | 'runs' | 'runSeries' | 'source' | 'seriesMode' | 'onViewChange' | 'onReference' | 'restoreObservation'>
-  & Pick<PlotProps, 'ch' | 'visibleSeries' | 'colorMap' | 'seriesLabel' | 'smoothing' | 'logScale'>
+  ch, visibleSeries: series, colorMap, seriesLabel, smoothing, logScale,
+  onViewChange, toggleChartSmooth, restoreObservation, onInspect,
+}: Pick<SwanChartsProps, 'onViewChange' | 'restoreObservation'>
+  & Pick<PlotProps, 'ch' | 'visibleSeries' | 'colorMap' | 'seriesLabel' | 'smoothing' | 'logScale' | 'onInspect'>
   & { toggleChartSmooth: PlotProps['onToggleSmooth'] }) {
   const isEval = ch.group.toLowerCase().includes('eval');
   const chartRaw = !isMetricSmoothed(ch);
   const effSmooth = chartRaw ? 0 : smoothing;
   const scaleMode = logScale ? 'log' : 'linear';
-  const mode = seriesMode === 'seeds' && visibleSeries.some(s => s.seed !== undefined) ? 'seeds' : 'grouped';
-  const live = { visible: visibleSeries, node, runs, runSeries, source, mode, metric: ch, label: seriesLabel } as const;
-  // Keep both the chart and its readings on the same poll until the pin is released.
-  const [locked, setLocked] = useState<{ pin: ChartPin; snapshot: typeof live } | null>(() => {
-    const ref = restoreObservation;
-    if (ref?.node !== node.id || ref.metric !== ch.key || !ref.steps?.length) return null;
-    const [start, end = start] = ref.steps;
-    return { pin: {start, end, focus: ref.series?.[0]}, snapshot: live };
-  });
-  const base = locked?.snapshot ?? live;
-  const series = base.visible;
-  const readout = useMemo(() => locked
-    ? inspectChart({ ...locked.snapshot, smoothing: effSmooth, logScale }, locked.pin) : undefined,
-    [locked, effSmooth, logScale]);
-  const focused = useMemo(() => {
-    if (!locked || !readout || (readout.rows.length <= 4 && JSON.stringify(readout.observation).length <= 12000)) return;
-    const row = readout.rows.find(r => r.focused);
-    if (!row) return;
-    return inspectChart({ ...locked.snapshot, visible:[row.series], smoothing:effSmooth, logScale }, locked.pin)?.observation;
-  }, [locked, readout, effSmooth, logScale]);
-  const pin = locked && readout ? { ...locked.pin, focus: readout.observation.series?.[0] } : undefined;
-  const select = (next?: ChartPin) => setLocked(next ? {pin: next, snapshot: base} : null);
   const visibleIds = new Set(series.map(s => s.id));
-  const originalIds = restoreObservation?.series;
-  const changedSelection = pin && originalIds && (originalIds.length !== visibleIds.size ||
-    originalIds.some(id => !visibleIds.has(id)));
+  const [pin, setPin] = useState<ChartPin | undefined>(() => {
+    const ref = restoreObservation;
+    if (!ref || ref.metric !== ch.key || !ref.steps?.length) return;
+    const [start,end = start] = ref.steps;
+    const focus = ref.series?.[0];
+    return { start, end, focus:focus && visibleIds.has(focus) ? focus : undefined };
+  });
+  const cursor = useRef(pin);
+  const select = (point?: ChartPin) => {
+    cursor.current = point;
+    setPin(point);
+    onInspect(ch,point);
+  };
   const { baselines, curveIds } = splitBaselineRefs(series, visibleIds, ch.key, colorMap, seriesLabel);
   const plottedSeries = series.filter(s => curveIds.has(s.id));
   const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
-  const stats = pin ? [] : computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel, effSmooth);
-  const baselineIdSet = new Set(baselines.map(b => b.id));
   const baselineVals = baselines.map(b => b.value).filter(v => !logScale || v > 0);
   const lastStepBySeries = new Map<string, number>();
   for (const row of data) {
@@ -1142,7 +1141,6 @@ function ExpandedChart({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Dialog.Title className="flex min-w-0 items-baseline gap-2 text-sm leading-snug">
           <span className="truncate">{renderSplitTitle(ch)}</span>
-          {ch.label !== ch.key && <code className="truncate text-xs text-ink-3">{ch.key}</code>}
         </Dialog.Title>
 
         <div className="flex items-center gap-2.5 shrink-0 max-sm:w-full">
@@ -1196,48 +1194,21 @@ function ExpandedChart({
         </div>
       </div>
 
-      {changedSelection && <p className="mt-2 text-xs text-orange">已定位到引用步数，当前显示的曲线与原快照不同。</p>}
-      {data.length > 0 ? <StepControls rows={data} pin={pin} select={select} readout={readout} focused={focused} onReference={onReference}/>
-        : pin && <Button size="sm" variant="ghost" onClick={() => select()}>取消固定</Button>}
-      {pin && readout && <PinnedReadings pin={pin} readout={readout} colorMap={colorMap} select={select}/>}
-      {stats.length > 0 && (
-        <div className="my-4 max-h-[32dvh] overflow-auto">
-          <table aria-label="曲线统计" className="w-full whitespace-nowrap text-right text-[13px] tabular-nums text-ink-2">
-            <thead className="sticky top-0 z-10 bg-surface text-xs text-ink-3">
-              <tr>
-                {['实验','最新值','变化','最小值','最大值','均值','点数'].map(label=>
-                  <th scope="col" key={label} className="border-b border-line py-1.5 pl-5 font-medium first:pl-0 first:text-left">{label}</th>)}
-              </tr>
-            </thead>
-            <tbody>
-              {stats.map(st=>{
-                const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
-                const baseline = baselineIdSet.has(st.id);
-                return <tr key={st.id} className="hover:bg-hover">
-                  <th scope="row" title={st.label} className="py-1.5 text-left font-normal">
-                    <div className="flex min-w-36 max-w-[min(42vw,480px)] items-center gap-2">
-                      {baseline ? <span className="w-3 shrink-0 border-t-2 border-dashed" style={{borderColor:st.color}}/> :
-                        <span className="size-2 shrink-0 rounded-full" style={{backgroundColor:st.color}}/>}
-                      <span className="truncate">{st.label}</span>
-                      {baseline && <span className="text-xs text-ink-3">基线</span>}
-                    </div>
-                  </th>
-                  <td className="pl-5 font-medium text-ink">{fmtNum(st.last,ch.unit)}</td>
-                  <td className="pl-5" title={st.smoothed ? '平滑后较上一步变化' : '较上一步变化'}>
-                    {d && d.dir!=='flat' ? (d.dir==='up'?'↑ ':'↓ ')+d.text : '—'}
-                  </td>
-                  <td className="pl-5">{fmtNum(st.min,ch.unit)}</td>
-                  <td className="pl-5">{fmtNum(st.max,ch.unit)}</td>
-                  <td className="pl-5">{fmtNum(st.mean,ch.unit)}</td>
-                  <td className="pl-5">{st.count}</td>
-                </tr>;
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <div className="relative h-[min(38dvh,440px)] w-full touch-pan-y select-none pt-1 sm:h-[min(45dvh,440px)]">
+      <div className="relative mt-3 h-[min(52dvh,520px)] w-full touch-pan-y select-none"
+        tabIndex={0} role="group" aria-label={ch.label + ' 曲线，左右键移动，按住 Shift 选择区间，删除键取消'}
+        onKeyDown={e => {
+          if (!data.length || e.metaKey || e.ctrlKey || e.altKey) return;
+          if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); select(); return; }
+          if (!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+          e.preventDefault();
+          const current = cursor.current;
+          const step = e.key === 'Home' ? data[0].step : e.key === 'End' ? data.at(-1)!.step :
+            e.key === 'ArrowLeft' ? data.filter(r => r.step < (current?.start ?? Infinity)).at(-1)?.step :
+              data.find(r => r.step > (current?.end ?? -Infinity))?.step;
+          if (step == null) return;
+          const anchor = e.shiftKey && current ? (step < current.start ? current.end : current.start) : step;
+          select({start:Math.min(anchor,step), end:Math.max(anchor,step), focus:current?.focus});
+        }}>
         {data.length === 0 ? (
           <div className="flex h-full items-center justify-center text-[13.5px] text-[#9CA3AF]">
             {logScale ? '无正值数据 (log)' : '暂无数据'}
@@ -1274,9 +1245,9 @@ function ExpandedChart({
                 axisLine={false}
               />
               <Tooltip
-                cursor={pin ? false : { stroke: '#9CA3AF', strokeWidth: 1 }}
+                cursor={{ stroke: '#9CA3AF', strokeWidth: 1 }}
                 content={({ active, payload, label }) => {
-                  if (pin || !active || !payload || payload.length === 0) return null;
+                  if (!active || !payload || payload.length === 0) return null;
                   const items = payload.filter(
                     (item) =>
                       item.dataKey != null &&
@@ -1384,7 +1355,7 @@ function ExpandedChart({
                         }
                         return <g key={`mnone-${dotProps.payload?.step}`} />;
                       }}
-                      activeDot={pin ? false : { r: 4, stroke: '#ffffff', strokeWidth: 1.2 }}
+                      activeDot={{ r: 4, stroke: '#ffffff', strokeWidth: 1.2 }}
                       connectNulls
                       isAnimationActive={!pin}
                       animationDuration={220}
@@ -1393,7 +1364,8 @@ function ExpandedChart({
                   );
                 })}
               <Customized component={<ChartBrush rows={data} ids={plottedSeries.map(s => s.id)}
-                pin={pin} select={select}/>}/>
+                pin={pin} metric={ch} onPick={select}
+                onInspect={(metric,point) => { cursor.current = point; onInspect(metric,point); }}/>}/>
             </LineChart>
           </ResponsiveContainer>
         )}

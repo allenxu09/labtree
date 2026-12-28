@@ -1,16 +1,32 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Quote } from 'lucide-react';
 import { observationText, type Observation } from '../lib/observation';
 import { Button } from './ui/button';
 
-export function ObservationActions({ item: all, focused, onReference }: {
+export type ObservationSelection = (item?: Observation) => void;
+
+// Polls and parent renders can recreate identical observations with a new timestamp.
+export function useObservationSelection(item?: Observation, onSelection?: ObservationSelection) {
+  const callback = useRef(onSelection);
+  const previous = useRef<string>();
+  useEffect(() => {
+    callback.current = onSelection;
+    const key = item && onSelection ? JSON.stringify({ ...item, observedAt: undefined }) : undefined;
+    if (key === previous.current) return;
+    previous.current = key;
+    onSelection?.(item);
+  }, [item, onSelection]);
+  useEffect(() => () => {
+    if (previous.current) callback.current?.();
+    previous.current = undefined;
+  }, []);
+}
+
+export function ObservationActions({ item, onReference }: {
   item: Observation;
-  focused?: Observation;
   onReference?: (item: Observation) => void;
 }) {
   const [copied, setCopied] = useState<'ok' | 'error'>();
-  const [solo, setSolo] = useState(false);
-  const item = solo && focused ? focused : all;
   const size = JSON.stringify(item).length;
   const tooLarge = size > 32000 || item.facts.length > 128 || (item.refs?.length ?? 0) > 64 || (item.series?.length ?? 0) > 128;
   async function copy() {
@@ -23,10 +39,6 @@ export function ObservationActions({ item: all, focused, onReference }: {
     }
   }
   return <div className="flex flex-wrap items-center gap-1.5">
-    {focused && <label className="inline-flex items-center gap-1 text-xs text-ink-2">
-      <input type="checkbox" checked={solo} className="accent-accent" onChange={e => { setSolo(e.target.checked); setCopied(undefined); }}/>
-      仅选中曲线
-    </label>}
     {onReference && (tooLarge || size > 12000) && <span role="status" className="text-xs text-orange">
       {tooLarge ? '超出引用上限，请缩小选择或复制。' : '内容较长，建议缩小引用范围。'}
     </span>}

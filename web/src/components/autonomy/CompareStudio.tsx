@@ -1,5 +1,5 @@
-import { versionObservation, type CompareCandidate, type Reference } from '../../autonomy/resultObservations';
-import { ObservationActions } from '../ObservationActions';
+import { versionObservation, type CompareCandidate } from '../../autonomy/resultObservations';
+import { useObservationSelection, type ObservationSelection } from '../ObservationActions';
 import { SelectField } from '../ui/controls';
 import { fileLabel } from '../../autonomy/artifacts';
 import { metricName, metricValue } from '../../autonomy/activity';
@@ -38,7 +38,7 @@ import { StatusPill, Switch } from '../ui/primitives';
 import { ArtifactViewer, type ArtifactAnnotationOverlay } from './ArtifactViewer';
 
 interface CompareStudioProps {
-  onReference?: Reference;
+  onSelection?: ObservationSelection;
   nodes: AutonomyNode[];
   onChooseNode: (node:string)=>void;
   onPair: (value:{left:string;right:string;blind:boolean})=>void;
@@ -57,7 +57,7 @@ interface CompareStudioProps {
 type MessageChannel = 'note' | 'directive' | 'change';
 
 export function CompareStudio({
-  nodes, onChooseNode, onOpenTree, onPair, onReference,
+  nodes, onChooseNode, onOpenTree, onPair, onSelection,
   snapshot,
   client,
   isDemo,
@@ -162,7 +162,8 @@ export function CompareStudio({
   const candB = candidates.find((c) => c.id === rightId) ?? null;
   const slot1 = swapped ? candB : candA;
   const slot2 = swapped ? candA : candB;
-  const item = !blind && slot1 && slot2 && versionObservation(slot1, slot2, nodes, comparable(slot1,slot2));
+  const item = !blind && slot1 && slot2 ? versionObservation(slot1, slot2, nodes, comparable(slot1,slot2)) : undefined;
+  useObservationSelection(item, onSelection);
 
   const [choiceReason, setChoiceReason] = useState('');
   const [choiceBusy, setChoiceBusy] = useState(false);
@@ -419,8 +420,7 @@ export function CompareStudio({
       <section className="mb-3 grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-heading-14">{blind?'盲评':'项目版本 · '+versions.length}</h1>
-          <div className="flex flex-wrap items-center gap-3 text-[13px]">
-            {item && <ObservationActions item={item} onReference={onReference && (item => onReference([], '', item))}/>}
+          <div className="flex items-center gap-4 text-[13px]">
             {!blind && feedbackHistory.some(e=>e.body.location && Object.keys(e.body.location).length) && <button className="text-ink-2 hover:text-ink" aria-pressed={showNotes} onClick={()=>setShowNotes(v=>!v)}>{showNotes?'隐藏标注':'显示标注'}</button>}
             {writable && <label className="inline-flex items-center gap-1.5 font-medium text-ink">
               {blind ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5 text-ink-3" />}
