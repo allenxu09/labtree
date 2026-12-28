@@ -1,12 +1,17 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { FileText, Image as ImageIcon, X } from 'lucide-react';
-import Markdown from 'react-markdown';
+import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { AutonomyClient } from '../../autonomy/client';
 
 export const WorkspaceClientContext = createContext<AutonomyClient | null>(null);
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)(?:[?#].*)?$/i;
+
+function allowWorkspaceUrl(url: string): string {
+  if (/^file:\/\//i.test(url)) return url;
+  return defaultUrlTransform(url);
+}
 
 function isWorkspaceHref(href?: string): href is string {
   if (!href) return false;
@@ -205,6 +210,7 @@ export function MarkdownView({
         <Markdown
           remarkPlugins={[remarkGfm]}
           skipHtml
+          urlTransform={allowWorkspaceUrl}
           components={{
             a: ({ href, children }) => {
               if (href?.match(/^https?:\/\//i)) {
