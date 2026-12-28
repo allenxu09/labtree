@@ -356,7 +356,11 @@ def plan(store, mission, payload):
 @group.command("schema")
 @command
 def schema(store):
+    from .observations import Capture, Visible
+
     return {
+        "observation": Capture.model_json_schema(),
+        "visible": Visible.model_json_schema(),
         "start": Start.model_json_schema(),
         "budget_preview": BudgetPreview.model_json_schema(),
         "actions": parse_command.json_schema(),

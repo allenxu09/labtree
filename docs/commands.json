@@ -1,4 +1,360 @@
 {
+  "observation": {
+    "$defs": {
+      "Observation": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "chart",
+              "experiment",
+              "comparison",
+              "sample",
+              "log",
+              "version"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "node": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Node",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "facts": {
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Facts",
+            "type": "array"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "maxLength": 32000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "grouped",
+                  "seeds"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mode"
+          },
+          "series": {
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Series",
+            "type": "array"
+          },
+          "steps": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 1000,
+            "title": "Steps",
+            "type": "array"
+          },
+          "smoothing": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Smoothing"
+          },
+          "refs": {
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Refs",
+            "type": "array"
+          },
+          "observedAt": {
+            "title": "Observedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "node",
+          "title",
+          "summary",
+          "facts",
+          "observedAt"
+        ],
+        "title": "Observation",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "thread": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Thread"
+      },
+      "goal": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Goal"
+      },
+      "source": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source"
+      },
+      "item": {
+        "$ref": "#/$defs/Observation"
+      }
+    },
+    "required": [
+      "item"
+    ],
+    "title": "Capture",
+    "type": "object"
+  },
+  "visible": {
+    "$defs": {
+      "Observation": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "chart",
+              "experiment",
+              "comparison",
+              "sample",
+              "log",
+              "version"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "node": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Node",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "facts": {
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Facts",
+            "type": "array"
+          },
+          "metric": {
+            "anyOf": [
+              {
+                "maxLength": 32000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "grouped",
+                  "seeds"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mode"
+          },
+          "series": {
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Series",
+            "type": "array"
+          },
+          "steps": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 1000,
+            "title": "Steps",
+            "type": "array"
+          },
+          "smoothing": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Smoothing"
+          },
+          "refs": {
+            "items": {
+              "maxLength": 32000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Refs",
+            "type": "array"
+          },
+          "observedAt": {
+            "title": "Observedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "node",
+          "title",
+          "summary",
+          "facts",
+          "observedAt"
+        ],
+        "title": "Observation",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "thread": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+        "title": "Thread",
+        "type": "string"
+      },
+      "link": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+        "title": "Link",
+        "type": "string"
+      },
+      "tab": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+        "title": "Tab",
+        "type": "string"
+      },
+      "item": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Observation"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "thread",
+      "link",
+      "tab",
+      "item"
+    ],
+    "title": "Visible",
+    "type": "object"
+  },
   "start": {
     "$defs": {
       "Budget": {
@@ -432,6 +788,12 @@
               "conclusion"
             ],
             "title": "Kind",
+            "type": "string"
+          },
+          "suggested_mechanism": {
+            "default": "",
+            "maxLength": 32000,
+            "title": "Suggested Mechanism",
             "type": "string"
           },
           "text": {
@@ -1316,6 +1678,25 @@
             "title": "Role",
             "type": "string"
           },
+          "expected_prompt": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "const": "",
+                "type": "string"
+              }
+            ],
+            "default": "",
+            "title": "Expected Prompt"
+          },
+          "grouping_review": {
+            "default": false,
+            "title": "Grouping Review",
+            "type": "boolean"
+          },
           "constraints": {
             "default": [],
             "items": {
@@ -1543,6 +1924,54 @@
           "instruction"
         ],
         "title": "Dispatch",
+        "type": "object"
+      },
+      "DrawRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "enum": [
+              "codex",
+              "claude",
+              "agy"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Model",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "enum": [
+              "",
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra",
+              "persistent"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "perspective": {
+            "default": "",
+            "maxLength": 32000,
+            "title": "Perspective",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "DrawRoute",
         "type": "object"
       },
       "Feedback": {
@@ -1801,6 +2230,24 @@
             "title": "Mechanism",
             "type": "string"
           },
+          "assumptions": {
+            "default": "",
+            "maxLength": 32000,
+            "title": "Assumptions",
+            "type": "string"
+          },
+          "falsifier": {
+            "default": "",
+            "maxLength": 32000,
+            "title": "Falsifier",
+            "type": "string"
+          },
+          "difference": {
+            "default": "",
+            "maxLength": 32000,
+            "title": "Difference",
+            "type": "string"
+          },
           "prediction": {
             "default": "",
             "title": "Prediction",
@@ -1867,6 +2314,19 @@
             ],
             "default": null,
             "title": "Thread"
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observation"
           },
           "focus": {
             "anyOf": [
@@ -2311,18 +2771,18 @@
             "type": "string"
           },
           "ideas": {
+            "default": [],
             "items": {
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
               "type": "string"
             },
             "maxItems": 128,
-            "minItems": 1,
             "title": "Ideas",
             "type": "array"
           },
           "mechanism": {
+            "default": "",
             "maxLength": 32000,
-            "minLength": 1,
             "title": "Mechanism",
             "type": "string"
           },
@@ -2331,11 +2791,35 @@
             "minLength": 1,
             "title": "Reason",
             "type": "string"
+          },
+          "undo": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Undo"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Proposal"
           }
         },
         "required": [
-          "ideas",
-          "mechanism",
           "reason"
         ],
         "title": "Regroup",
@@ -2477,6 +2961,11 @@
             "title": "Method",
             "type": "string"
           },
+          "grouping_review": {
+            "default": false,
+            "title": "Grouping Review",
+            "type": "boolean"
+          },
           "instruction": {
             "maxLength": 32000,
             "minLength": 1,
@@ -2498,6 +2987,25 @@
               "type": "string"
             },
             "title": "Perspectives",
+            "type": "array"
+          },
+          "routes": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/DrawRoute"
+            },
+            "maxItems": 64,
+            "title": "Routes",
+            "type": "array"
+          },
+          "confirmations": {
+            "default": [],
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Confirmations",
             "type": "array"
           },
           "providers": {

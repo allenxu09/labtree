@@ -47,6 +47,7 @@ API 客户端使用 `Authorization: Bearer <项目令牌>`。令牌来自本地�
 | POST /missions/{mid}/actions | 一次一条动作。成功 200 返回 `{"id":"…"}`。可传 `Idempotency-Key` 防止重发 |
 | GET /missions/{mid}/report | 可选 `node`、`since`、`until`，返回 `{"markdown":"…"}` |
 | POST /sample/preview?mission_id=MID | 预览每份采样题面和工具配置，不创建任务 |
+| PUT /missions/{mid}/visible | 仅已连接、允许完整权限的本地对话可共享图表等当前画面。传 `{thread,link,tab,item}`，同标签页用 `item:null` 清除。没有任务和日志事件 |
 | POST /missions/{mid}/observations | 将明确选中的观察保存到当前段或目标，返回 `{id}`，支持 `Idempotency-Key` |
 | GET /missions/{mid}/observations/{ident} | 读取指定段或目标下已保存的观察 |
 | GET /missions/{mid}/tasks/{ident}/live | 运行中的 Lead 讨论或建议的公开正文片段、工具次数与已有计时。没有片段时为 `null` |
