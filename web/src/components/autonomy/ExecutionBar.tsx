@@ -43,7 +43,7 @@ interface ExecutionBarProps {
   incoming: {ids:string[];prompt:string;item?:Observation;channel?:string}|null;
   contextualize?: (text:string)=>Observation|undefined;
   onRestore: (item:Observation)=>void;
-  onExplore?: (item:Observation)=>void;
+  onExplore?: (item:Observation, observationId?:string)=>void;
   onReceived: () => void;
   message: TaskRow | null;
   setMessage: (value:TaskRow|null)=>void;
@@ -320,12 +320,13 @@ export function ExecutionBar({
     finally{setBusy(false)}
   };
   const model=provider && (modelName || spec.models[provider] || providerName[provider]);
-  function card(item:Observation,draft=false){
+  function card(item:Observation,id?:string){
+    const draft=!id;
     return <ObservationCard item={item} automatic={draft&&!!automatic}
       onUse={!busy&&!message?(value)=>{pin(value);composer.current?.focus()}:undefined}
       onRemove={draft&&!busy?()=>pin(null):undefined}
       onRestore={hasRecords&&item.kind==='chart'&&item.metric&&nodes.some(n=>n.id===item.node)?()=>onRestore(item):undefined}
-      onExplore={onExplore&&(()=>onExplore(item))}/>;
+      onExplore={onExplore&&(()=>onExplore(item,id))}/>;
   }
   const titleNode=manager ? <button type="button" aria-label={'选择对话，'+title} title={title}
       className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-copy-13 font-medium hover:bg-hover" onClick={()=>manager.show('list')}>
@@ -391,7 +392,7 @@ export function ExecutionBar({
               <span className="shrink-0 text-ink-2">{draw?draw.completed+' / '+draw.count+' · '+draw.mechanisms+' 种机制 · 新增 '+draw.new:'已完成 '+done+' / '+group.tasks.length}</span><ChevronRight size={14}/>
             </button>
           }
-          if(event.kind==='observation')return <div key={event.id}>{card(event.body)}</div>;
+          if(event.kind==='observation')return <div key={event.id}>{card(event.body,event.id)}</div>;
           const evidence=items.get(event.body.observation);
           if(event.kind==='separator')return <div key={event.id} className="flex items-center gap-3 text-xs text-ink-2 before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">{event.body.text}</div>;
           const mine=event.kind==='lead'||(event.kind==='message'&&event.source==='human');
@@ -428,7 +429,7 @@ export function ExecutionBar({
             <div className={cn('min-w-0 break-words',mine?'max-w-[90%] rounded-2xl bg-hover px-4 py-2.5':'w-full')}>
               <MarkdownView text={answer}/>
             </div>
-            {evidence&&card(evidence)}
+            {evidence&&card(evidence,event.body.observation)}
             {mine&&manager&&!ongoing&&<button className="inline-flex items-center gap-1 text-xs text-ink-2 hover:text-ink [@media(hover:hover)]:opacity-0 group-hover/entry:opacity-100 focus:opacity-100"
               onClick={()=>revise('fork',event.id)} disabled={busy}><GitBranch size={13}/>从这里分叉</button>}
             {event.body.targets?.length>0&&<span className="text-xs text-ink-2">
@@ -498,7 +499,7 @@ export function ExecutionBar({
         <span className="break-words">{notice}</span><button onClick={()=>setNotice('')} aria-label="关闭提示"><X size={14}/></button>
       </div>}
       <form onSubmit={send} className="rounded-xl border border-line-strong bg-surface p-2 shadow-btn focus-within:border-ink-3">
-        {observation&&<div className="mb-1">{card(observation,true)}</div>}
+        {observation&&<div className="mb-1">{card(observation)}</div>}
         {(references.length>0||target||message)&&<div className="flex flex-wrap items-center gap-1 px-1 pb-1 text-copy-13 text-ink-2">
           {target&&!observation&&<button type="button" className="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded px-1 tabular-nums hover:bg-hover" title={target.title}
             onClick={()=>open(hasRecords?'overview':'explore',target.id)}>
