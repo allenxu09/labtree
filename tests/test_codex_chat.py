@@ -124,6 +124,57 @@ class CodexChatTest(unittest.TestCase):
         self.assertIn("LABTREE_GOAL="+self.mid, params["developerInstructions"])
         self.assertFalse(self.state()["tasks"])
 
+    def test_changed_model_or_grant_requires_a_fresh_desktop_binding(self):
+        authorize(self.store, Access(native_agent=True, providers=["codex"]))
+        first = self.link()
+        stale = chat._link(self.store, self.mid)
+        self.send("change", reason="model", models={"codex": "new-model"})
+        self.assertEqual(list(chat._linked(self.store)), [])
+        chat._update(self.store, self.mid, stale, [desktop_turn()])
+        self.assertFalse(any(e["source"] == "codex" for e in self.state()["events"]))
+        second = self.link()
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.calls[-3][1]["model"], "new-model")
+        authorize(self.store, Access(providers=["codex"]))
+        with database(self.store, write=False) as db:
+            spec = mission(db, self.mid)[1]
+        self.assertFalse(chat.status(self.store, self.mid, spec)["enabled"])
+        with self.assertRaises(ValueError):
+            chat.send(self.store, self.mid, spec, "id", "question", lambda: "", Mock())
+        self.assertNotEqual(self.link()["id"], second["id"])
+        self.assertEqual(self.calls[-3][1]["sandbox"], "read-only")
+        self.assertFalse(self.state()["tasks"])
+
+    def test_active_writer_cannot_receive_a_prompt_after_a_grant_change(self):
+        authorize(self.store, Access(native_agent=True, providers=["codex"]))
+        self.link()
+        with database(self.store, write=False) as db:
+            spec = mission(db, self.mid)[1]
+
+        def resume(server, method, **params):
+            self.assertEqual(method, "thread/resume")
+            authorize(self.store, Access(providers=["codex"]))
+            raise RuntimeError("already has an active writer")
+
+        queued = Mock()
+        with patch.object(chat, "_request", side_effect=resume) as call:
+            with self.assertRaises(ValueError):
+                chat.send(self.store, self.mid, spec, "client", "message", lambda: "", queued)
+            call.assert_called_once()
+            queued.assert_not_called()
+
+    def test_linked_answer_publishes_progress_on_the_original_turn(self):
+        link = self.link()
+        with database(self.store, write=False) as db:
+            spec = mission(db, self.mid)[1]
+        publish = Mock()
+        with patch.object(chat.rpc, "run", return_value=("reply", {"requests": 1})) as run:
+            answer = chat.send(self.store, self.mid, spec, "client", "message", lambda: "", Mock(), publish=publish)
+            self.assertEqual(answer, ("reply", {"requests": 1}))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[1], link["id"])
+            self.assertEqual(run.call_args.kwargs, {"client_id": "client", "publish": publish})
+
     def test_macos_opens_only_the_operator_bound_chat(self):
         saved = self.link()
         with patch.object(chat.sys, "platform", "darwin"), patch.object(chat.subprocess, "run") as launch:

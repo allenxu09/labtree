@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -54,11 +55,16 @@ def available(store, spec):
     )
 
 
+def _session_key(store, spec):
+    # A desktop-owned writer keeps the settings of the thread it opened.
+    return hashlib.sha256(encode([str(store.root), spec.goal, _options(store, spec)]).encode()).hexdigest()
+
+
 def status(store, mid, spec):
     if not available(store, spec):
         return None
     link = _link(store, mid)
-    if not link:
+    if not link or link.get("key") != _session_key(store, spec):
         return {"enabled": False}
     return {key: link[key] for key in ("id", "enabled", "error")}
 
@@ -212,7 +218,10 @@ def configure(store, mid, enabled, *, observation=None):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        key = _session_key(store, spec)
         link = _link(store, mid)
+        if enabled and link and link.get("key") != key:
+            link = None
         if link and enabled == link["enabled"] and (not selected or link.get("observation") == observation):
             return status(store, mid, spec)
         if not enabled and not link:
@@ -233,6 +242,7 @@ def configure(store, mid, enabled, *, observation=None):
                     link = {
                         "id": _start(server, store, mid, spec, seed, (thread or {}).get("title")),
                         "cursor": None,
+                        "key": key,
                         "observation": observation,
                     }
                 elif not link["enabled"]:
@@ -261,8 +271,8 @@ def configure(store, mid, enabled, *, observation=None):
         link.update(enabled=enabled, error="")
         with database(store) as db:
             _, spec = mission(db, mid)
-            if enabled and not available(store, spec):
-                raise ValueError("此目标的 Lead 已更换。")
+            if enabled and (not available(store, spec) or _session_key(store, spec) != key):
+                raise ValueError("目标的模型或权限已更换，请重新连接。")
             atomic(path, encode(link))
             record(db, mid, "codex_link", {"enabled": enabled})
     return status(store, mid, spec)
@@ -392,7 +402,7 @@ def _update(store, mid, link, turns, error=""):
         return
     with database(store) as db:
         _, spec = mission(db, mid)
-        if not available(store, spec) or _link(store, mid) != link:
+        if not available(store, spec) or link.get("key") != _session_key(store, spec) or _link(store, mid) != link:
             return
         previous = link.copy()
         for turn in turns:
@@ -421,7 +431,7 @@ def _linked(store):
         if link and link["enabled"]:
             with database(store, write=False) as db:
                 _, spec = mission(db, mid)
-            if available(store, spec):
+            if available(store, spec) and link.get("key") == _session_key(store, spec):
                 yield mid, link
 
 
@@ -502,11 +512,22 @@ def _queue_on_desktop(server, tid, text, client_id, poll, queued):
         time.sleep(1)
 
 
-def send(store, mid, spec, client_id, text, poll, queued):
+def send(store, mid, spec, client_id, text, poll, queued, *, publish=None):
     link = status(store, mid, spec)
     if not link or not link["enabled"]:
         raise ValueError("本目标的 Codex 同步已暂停。")
     tid = link["id"]
+
+    def check_current():
+        with database(store, write=False) as db:
+            _, latest = mission(db, mid)
+            current = status(store, mid, latest)
+            if not current or not current["enabled"] or current["id"] != tid:
+                raise ValueError("Codex 对话、模型或权限已更换，未发送消息。")
+        if poll():
+            raise RuntimeError("已取消发送。")
+
+    check_current()
     with connection() as server:
         try:
             with _timeout(server):
@@ -520,11 +541,11 @@ def send(store, mid, spec, client_id, text, poll, queued):
         except RuntimeError as exc:
             if "active writer" not in str(exc).lower():
                 raise
+            check_current()
             return _queue_on_desktop(server, tid, text, client_id, poll, queued)
         if resumed["thread"]["id"] != tid:
             raise RuntimeError("Codex 返回的对话与目标不匹配。")
-        if poll():
-            raise RuntimeError("已取消发送。")
+        check_current()
         stop = threading.Event()
 
         def monitor():
@@ -536,7 +557,7 @@ def send(store, mid, spec, client_id, text, poll, queued):
         timer = threading.Thread(target=monitor, daemon=True)
         timer.start()
         try:
-            return rpc.run(server, tid, text, spec.efforts.get("codex", ""), client_id=client_id)
+            return rpc.run(server, tid, text, spec.efforts.get("codex", ""), client_id=client_id, publish=publish)
         finally:
             stop.set()
             timer.join(timeout=1)
