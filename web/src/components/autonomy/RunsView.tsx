@@ -1,3 +1,4 @@
+import { runObservation, type Reference } from '../../autonomy/resultObservations';
 import { gpuUsage } from '../../autonomy/compute';
 import { useMemo, useState } from 'react';
 import { AtSign, ChevronRight, File, FlaskConical, GitBranch, History, Inbox, ListChecks, Plus, Search, Table2 } from 'lucide-react';
@@ -27,7 +28,7 @@ interface Props {
   onEvaluation: () => void;
   onDispatch: (preset: OrchestratePreset) => void;
   onLegacy?: () => void;
-  onReference: (ids: string[], prompt: string) => void;
+  onReference: Reference;
 }
 
 const columns = 'grid grid-cols-[minmax(0,1fr)_auto_14px] @xl:grid-cols-[minmax(0,1fr)_108px_28%_14px] @4xl:grid-cols-[minmax(0,1.4fr)_108px_minmax(0,1fr)_minmax(0,1fr)_108px_14px] items-center gap-3 px-3 @xl:px-4';
@@ -198,7 +199,7 @@ function RunDetails({ run, data, actions }: { run: RunRecord; data: ReturnType<t
         task.state === 'failed' && 'text-red', task.state === 'unknown' && 'text-orange')}>{taskResult(task)}</p>}
       {task.state === 'unknown' && <p className="text-orange">请先核实原作业是否退出，避免重复启动。</p>}
       <div className="flex flex-wrap gap-2 pt-1">
-        <Button size="sm" onClick={() => { onSelectRun(null); onReference([task.id], ask); }}><AtSign size={14}/>引用到 Lead</Button>
+        <Button size="sm" onClick={() => { onSelectRun(null); onReference([task.id], ask, runObservation(run)); }}><AtSign size={14}/>引用到 Lead</Button>
         <Button size="sm" variant="outline" onClick={() => onTask(task.id)}><ListChecks size={14}/>任务详情</Button>
         <Button size="sm" variant="outline" disabled={!files.length} onClick={() => onArtifacts(task.id)}><File size={14}/>成果 {files.length}</Button>
       </div>
