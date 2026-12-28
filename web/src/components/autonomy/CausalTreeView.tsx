@@ -796,7 +796,7 @@ export function CausalTreeView({
                 </div>
 
                 {pool&&<DrawHistory key={snapshot.mission.id} snapshot={snapshot} client={isDemo ? null : client} onSample={onOrchestrate}/>}
-                {pool&&<MechanismReview snapshot={snapshot} save={onExecuteAction}/>}
+                {pool&&<MechanismReview snapshot={snapshot} save={onExecuteAction} onPrepare={onOrchestrate}/>}
                 {pool&&<EvidenceReview snapshot={snapshot} save={onExecuteAction} onReview={onOrchestrate} onProbe={proposeProbe}/>}
                 {pool&&<CompareIdeas snapshot={snapshot} save={onExecuteAction} request={probe} onPrepare={onOrchestrate}/>}
                 {/* Flat idea list */}

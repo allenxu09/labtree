@@ -47,6 +47,8 @@ export const approaches = {
     instruction: '只改变原想法中的一个关键假设，说明保留和改变的部分，预测结果如何变化。' },
   fuse: { name: '融合', context: 'focused',
     instruction: '组合所选想法，说明各自贡献、冲突和失效条件，给出能区别于各个原想法的预测。' },
+  group: { name: '语义归类建议', context: 'review',
+    instruction: '比较所选想法背后的因果机制。区分措辞相近与机制相同，说明关键假设、反证条件和建议依据。' },
   gap: { name: '定向补采样', context: 'focused',
     instruction: '针对当前证据缺口，提出不同机制和能区分解释的最小观察，保留尚未被证据排除的可能。' },
 } as const;
@@ -70,13 +72,16 @@ export function sampleCommand(approach: Approach, data: {
   routes: DrawRoute[]; context: ContextMode; inputs: string[]; node: string;
 }): SampleCommand {
   const fresh = approach === 'independent';
+  const grouping = approach === 'group';
   const inputs = fresh ? [] : data.inputs;
   return {
-    op: 'sample', role: approach === 'challenge' ? 'rebut' : 'explore',
+    op: 'sample', role: grouping ? 'review' : approach === 'challenge' ? 'rebut' : 'explore',
+    grouping_review: grouping || undefined,
     method: data.method.trim() || approaches[approach].name,
     instruction: data.instruction.trim(), count: data.count,
     constraints: data.constraints.split('\n').map(line => line.trim()).filter(Boolean),
-    context: fresh ? 'fresh' : data.context, inputs, node: fresh ? null : data.node || null,
+    context: fresh ? 'fresh' : grouping ? 'review' : data.context, inputs,
+    node: fresh || grouping ? null : data.node || null,
     routes: data.routes,
   };
 }
@@ -85,6 +90,9 @@ export function sampleIssue(approach: Approach, count: number, providers: (Provi
   if (providers.some(provider => !provider)) return '请为每组视角选择模型工具。';
   if (providers.length > count) return '尝试次数少于视角组数，请增加次数或减少分组。';
   const ideas = selected.filter(e => e.kind === 'idea');
+  if (approach === 'group' && (ideas.length<2 || ideas.length>128 || ideas.length!==selected.length)) {
+    return '请选取 2 至 128 个想法，让评审比较机制。';
+  }
   if (approach === 'mutate' && !ideas.length) return '变异需要引用一个原想法。';
   if (approach === 'fuse' && ideas.length < 2) return '融合需要引用至少两个不同的想法。';
   if (approach === 'challenge' && !selected.some(e => ['idea','argument','verification'].includes(e.kind))) {

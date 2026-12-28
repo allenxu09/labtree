@@ -26,7 +26,8 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
     initialRefs.length || (preset?.context && preset.context !== 'fresh') ? 'gap' : 'independent');
   const [approach, choose] = useState<Approach>(initial);
   const [context, setContext] = useState<ContextMode>(preset?.context && preset.context !== 'fresh' ? preset.context : approaches[initial].context);
-  const material = preset?.material;
+  const grouping = approach === 'group';
+  const material = grouping ? undefined : preset?.material;
   const [stored, setStored] = useState(material?.localId);
   const [include, setInclude] = useState(!!material);
   const [receipt] = useState(()=>material ? createIdempotencyKey('draw-observation') : '');
@@ -40,7 +41,7 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
   const [method, setMethod] = useState(preset?.method ?? '');
   const [constraints, setConstraints] = useState('');
   const [count, setCount] = useState(preset?.count ?? (approach === 'independent' ? 3 : 1));
-  const role = approach === 'challenge' ? 'rebut' : 'explore';
+  const role = grouping ? 'review' : approach === 'challenge' ? 'rebut' : 'explore';
   const rule = snapshot.directions?.[role] || worker?.rules?.[role] || worker?.rules?.any ||
     worker?.provider && worker || index.routing?.[role] || index.routing?.any;
   const [routes, setRoutes] = useState<Route[]>([{
@@ -51,15 +52,15 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fresh = approach === 'independent';
-  const materials = snapshot.events.filter(e=>e.id!==stored && materialLabel(e)).reverse();
+  const materials = grouping ? snapshot.ideas : snapshot.events.filter(e=>e.id!==stored && materialLabel(e)).reverse();
   const selected = materials.filter(e => inputs.includes(e.id));
-  const needsCapture = !fresh && include && !stored;
+  const needsCapture = !fresh && !grouping && include && !stored;
   const issue = (needsCapture ? '请先保存选中的观察，或取消引用。' : '') ||
     sampleIssue(approach, count, routes.map(r => r.provider), selected) ||
     (!fresh && selected.length !== inputs.length ? '引用材料已变化，请重新选择。' : '');
   const command = sampleCommand(approach, {
     instruction, count, method, constraints, context, node,
-    inputs: include && stored ? [...new Set([...inputs,stored])] : inputs,
+    inputs: !grouping && include && stored ? [...new Set([...inputs,stored])] : inputs,
     routes: routes.filter((r): r is DrawRoute => !!r.provider),
   });
   const key = JSON.stringify(command);
@@ -114,7 +115,7 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
     <span className="me-auto min-w-0 truncate text-copy-13 text-ink-2">{receiver ? '回执 · '+receiver : '回执保存在任务页'}</span>
     <Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
     <Button data-submit type="submit" disabled={busy || !!issue || !instruction.trim() || (!!items && over)}>
-      {busy ? '处理中…' : isDemo ? '记录示例' : items ? '确认采样 '+count+' 次' : '预览每份题面'}
+      {busy ? '处理中…' : isDemo ? '记录示例' : items ? (grouping ? '确认评审 ' : '确认采样 ')+count+' 次' : '预览每份题面'}
     </Button>
   </>}>
     {tabs}
@@ -122,7 +123,10 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
       <Field label="采样方式">
         <SelectField variant="field" label="采样方式" value={approach}
           options={(Object.keys(approaches) as Approach[]).map(value=>({value,label:approaches[value].name}))}
-          onChange={v=>{choose(v);setContext(approaches[v].context);setMethod('');setError(null)}} />
+          onChange={v=>{
+            choose(v);setContext(approaches[v].context);setMethod('');setError(null);
+            if (v==='group') setInputs(inputs.filter(id=>snapshot.ideas.some(idea=>idea.id===id)));
+          }} />
       </Field>
       <Field label="尝试次数">
         <input className={control} type="number" value={count || ''} min={1} max={64} required
@@ -169,7 +173,9 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
           </>}
         </>}
       </section>}
-      <div className={columns}>
+      {grouping ? <p className="text-copy-13 text-ink-2">
+        只读评审仅比较选中的想法，返回建议和理由。确认归类后才会改变分组。
+      </p> : <div className={columns}>
         <Field label="上下文">
           <SelectField variant="field" label="上下文" value={context} onChange={setContext}
             options={[{value:'informed',label:'参考项目历史'},{value:'focused',label:'聚焦所选路线'},{value:'review',label:'只读评审 · 目标、约束与引用'}]}/>
@@ -178,8 +184,8 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
           <SelectField variant="field" label="版本" value={node} onChange={setNode}
             options={[{value:'',label:'不指定版本'},...index.nodes.map(n=>({value:n.id,label:n.title}))]}/>
         </Field>
-      </div>
-      <details className="min-w-0 text-copy-13" open={!!inputs.length || ['challenge','mutate','fuse'].includes(approach)}>
+      </div>}
+      <details className="min-w-0 text-copy-13" open={!!inputs.length || ['challenge','mutate','fuse','group'].includes(approach)}>
         <summary className="cursor-pointer font-medium">{material ? '其他引用材料' : '引用材料'} · 已选 {inputs.length} 项</summary>
         <div className="mt-2 max-h-44 overflow-auto overscroll-contain">
           {!materials.length && <p className="text-ink-2">这个目标下还没有公开材料。</p>}

@@ -171,8 +171,11 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
         <span className="line-clamp-2" title={i.body.text}>{i.body.text}</span>
       </label>)}</div>
       {ids.length===0 && <p className="text-ink-2">选择一个或多个想法。同一份观察可以检验不同预测。</p>}
-      {ids.length>0 && (mode==='regroup' ?
-        <input name="mechanism" aria-label="新机制名称" className={control} placeholder="机制名称" required/> : <>
+      {ids.length>0 && (mode==='regroup' ? <>
+        {ids.length>=2 && <Button type="button" size="sm" variant="outline" className="justify-self-start"
+          onClick={()=>onPrepare({kind:'sample',approach:'group',ideas:ids})}>请模型建议归类</Button>}
+        <input name="mechanism" aria-label="新机制名称" className={control} placeholder="机制名称" required/>
+      </> : <>
         <div className="flex flex-wrap gap-2">
           {ids.length>1 && <Button size="sm" type="button" variant="outline"
             onClick={()=>onPrepare({kind:'sample',approach:'fuse',ideas:ids})}>融合所选</Button>}
@@ -219,7 +222,9 @@ export function CompareIdeas({snapshot,save,request,onPrepare}:{
   </details>;
 }
 
-export function MechanismReview({snapshot,save}:{snapshot:MissionSnapshot;save:Save}) {
+export function MechanismReview({snapshot,save,onPrepare}:{
+  snapshot: MissionSnapshot; save: Save; onPrepare: (preset:OrchestratePreset)=>void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -228,7 +233,9 @@ export function MechanismReview({snapshot,save}:{snapshot:MissionSnapshot;save:S
   const history = snapshot.events.filter(e=>e.kind==='regroup').reverse();
   const changes = history.filter(e=>!e.body.undo);
   const undone = new Set(history.map(e=>e.body.undo));
-  if (!pool || (!candidates.length && !changes.length)) return null;
+  const proposals = snapshot.events.filter(e=>e.kind==='argument' && e.body.suggested_mechanism);
+  const pending = proposals.filter(e=>!changes.some(c=>c.body.proposal===e.id));
+  if (!pool || (!candidates.length && !changes.length && !proposals.length)) return null;
 
   async function update(cmd: Extract<AutonomyCommand,{op:'regroup'}>) {
     if (busy) return;
@@ -246,9 +253,26 @@ export function MechanismReview({snapshot,save}:{snapshot:MissionSnapshot;save:S
   }
 
   return <details className="min-w-0 py-3 text-copy-13">
-    <summary className="cursor-pointer font-medium">机制归类 · {candidates.length} 个相近候选 · {changes.length} 次调整</summary>
+    <summary className="cursor-pointer font-medium">
+      机制归类 · {candidates.length} 组候选 · {pending.length ? pending.length+' 条待确认' : changes.length+' 次调整'}
+    </summary>
     {notice && <p role="status" className="pt-2 text-green">{notice}</p>}
     {error && <p role="alert" className="pt-2 text-red">{error}</p>}
+    {pending.map(e=>{
+      const {suggested_mechanism: mechanism,evidence:ideas,text:reason} = e.body;
+      const author = snapshot.tasks.find(t=>t.id===e.source);
+      const matching = snapshot.ideas.filter(i=>ideas.includes(i.id));
+      const stale = !!e.review || matching.length!==ideas.length;
+      return <details key={e.id} className="mt-2 border-b border-line-soft pb-2 [overflow-wrap:anywhere]">
+        <summary className="cursor-pointer">模型建议 · {ideas.length} 条归入 {mechanism}</summary>
+        <p className="mt-1 text-ink-2">{author?.provider && providerName[author.provider]} {String(author?.request.model||'')} · {formatUnixTime(e.created)}</p>
+        <p className="my-1 whitespace-pre-wrap">{reason}</p>
+        {matching.map(i=><p className="my-1 text-ink-2" key={i.id}>{pool.ideas[i.id]?.mechanism || '未分类'} · {i.body.text}</p>)}
+        {stale ? <p className="text-orange">想法或引用已变化，请重新核对。</p> :
+          <Button type="button" size="sm" variant="outline" disabled={busy}
+            onClick={()=>update({op:'regroup',proposal:e.id,ideas,mechanism,reason})}>确认归类</Button>}
+      </details>;
+    })}
     {candidates.length>0 && <p className="pt-2 text-ink-2">本地匹配只供核对。预测相同也可能来自不同机制。</p>}
     <div className="divide-y divide-line-soft [overflow-wrap:anywhere]">
       {candidates.map(({left,right,reason})=>{
@@ -266,6 +290,8 @@ export function MechanismReview({snapshot,save}:{snapshot:MissionSnapshot;save:S
                 disabled={busy || !ideas.length || ideas.length>128}
                 onClick={()=>update({op:'regroup',ideas,mechanism,reason})}>统一归入 {i===0?'A':'B'}</Button>;
             })}
+            <Button type="button" size="sm" variant="ghost" disabled={busy}
+              onClick={()=>onPrepare({kind:'sample',approach:'group',ideas:groups.flat().map(i=>i.id)})}>请模型核对</Button>
           </div>
         </details>;
       })}

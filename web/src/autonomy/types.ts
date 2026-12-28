@@ -566,7 +566,7 @@ export interface BatchPlan {
 export type AutonomyCommand =
   | {op:'argument'; kind:ReviewKind; text:string; target?:string; node?:string; evidence?:string[]; prediction?:string; probe?:string}
   | {op:'verification'; text:string; target?:string; predictions:Record<string,string>; outcomes:Record<string,Outcome>; evidence:string[]}
-  | {op:'regroup'; ideas:string[]; mechanism:string; reason:string; undo?:never}
+  | {op:'regroup'; ideas:string[]; mechanism:string; reason:string; proposal?:string; undo?:never}
   | {op:'regroup'; undo:string; reason:string}
   | {op:'assign'; decision:string; route?:WorkerRoute; remember?:boolean}
   | {op:'takeover'; work:string; thread:string; previous:string}
@@ -705,6 +705,7 @@ export type AutonomyCommand =
       op: 'sample';
       role?: WorkerRole;
       routes?: DrawRoute[];
+      grouping_review?: boolean;
       confirmations?: string[];
       method?:string;
       constraints?:string[];

@@ -62,3 +62,14 @@ test('neutral drafts use only the typed phenomenon and metric, and never overrid
   const edited=sampleCommand('independent',{...data,instruction:'My own full question.'});
   assert.equal(edited.instruction,'My own full question.');
 });
+
+test('semantic comparison is a deliberate review of selected ideas, separate from drawing',()=>{
+  const grouped=sampleCommand('group',data);
+  assert.equal(grouped.grouping_review,true);
+  assert.equal(grouped.context,'review');
+  assert.equal(grouped.role,'review');
+  assert.equal(grouped.node,null);
+  assert.match(sampleIssue('group',1,['codex'],[{kind:'idea'},{kind:'observation'}]),/想法/);
+  assert.equal(sampleIssue('group',1,['codex'],[{kind:'idea'},{kind:'idea'}]),'');
+  assert.equal(sampleCommand('independent',data).grouping_review,undefined);
+});
