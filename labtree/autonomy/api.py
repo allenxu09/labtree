@@ -382,10 +382,57 @@ def router(current, *, local_project: str | None = None, file_changes=None):
         job = find(db, "tasks", ident)
         if job["mission"] != mid or job["kind"] != "lead":
             raise HTTPException(404, "这条对话中没有此回复。")
+        if job["state"] != "running":
+            return None
         question = service.lead_request(db, job)
+        data = None
         if question and question["intent"] in ("discuss", "suggest"):
-            return live.read(store, job)
-        return None
+            data = live.read(store, job)
+        if active := live.active_runs_summary(store, db, mid):
+            return {**(data or {"text": "", "tools": 0}), "active_runs": active}
+        return data
+
+    def run_job(db, mid, ident):
+        job = find(db, "tasks", ident)
+        if job["mission"] != mid or job["kind"] != "run":
+            raise HTTPException(404, "当前目标中没有这条运行记录。")
+        return job
+
+    @api.get("/missions/{mid}/runs/{ident}/live")
+    def run_live(mid: str, ident: str, store=auth, db=read):
+        return live.read_run(store, run_job(db, mid, ident))
+
+    @api.get("/missions/{mid}/runs/{ident}/file")
+    def run_file(mid: str, ident: str, path: str, store=auth, db=read):
+        job = run_job(db, mid, ident)
+        try:
+            file = live.resolve_run_file(store, job, path)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        media = live.IMAGES.get(file.suffix.lower(), "application/octet-stream")
+        if live.file_kind(file) in ("text", "json") and file.stat().st_size <= 1024 * 1024:
+            media = "text/plain; charset=utf-8"
+        return FileResponse(
+            file, media_type=media,
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+        )
+
+    @api.get("/workspace-file")
+    def workspace_file(path: str, store=auth):
+        try:
+            file = live.resolve_workspace_file(store, path)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        media = live.IMAGES.get(file.suffix.lower(), "application/octet-stream")
+        if media == "application/octet-stream" and file.stat().st_size <= 1024 * 1024 and (
+            live.file_kind(file) in ("text", "json")
+            or file.suffix.lower() in (".py", ".js", ".ts", ".tsx", ".yaml", ".yml", ".toml", ".sh", ".css", ".html")
+        ):
+            media = "text/plain; charset=utf-8"
+        return FileResponse(
+            file, media_type=media,
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+        )
 
     @api.get("/tasks/{ident}/context")
     def context(ident: str, store=auth, db=read):

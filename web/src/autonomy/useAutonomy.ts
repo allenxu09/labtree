@@ -23,6 +23,11 @@ export type AutonomySseStatus =
 const TAB_KEY = 'labtree:autonomy:tab';
 const MISSION_KEY = 'labtree:autonomy:mission';
 
+export function hasMission(index: AutonomyIndexResponse, id: string) {
+  return index.project_chat?.id === id || index.missions.some(m => m.id === id)
+    || index.conversations?.some(c => c.channel === id);
+}
+
 function forgetTab() {
   try {
     sessionStorage.removeItem(TAB_KEY);
@@ -135,7 +140,7 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
         const targetMid =
           overrideMid !== undefined
             ? overrideMid
-            : currentMid.current && (idx.project_chat?.id===currentMid.current || idx.missions.some(m=>m.id===currentMid.current))
+            : currentMid.current && hasMission(idx, currentMid.current)
               ? currentMid.current
               : idx.project_chat?.id ?? idx.missions[0]?.id ?? null;
         currentMid.current = targetMid;
@@ -197,7 +202,7 @@ export function useAutonomy(initialDemo: string | null = null, ready = true) {
       try { if (!entry && restoring && !last) last = sessionStorage.getItem(MISSION_KEY); } catch { /* Storage disabled */ }
       const projectId = idx.project_chat?.id ?? (idx.providers.length && !idx.preview_plan ? (await testClient.projectChat()).id : null);
       if (version !== generation.current) return;
-      currentMid.current = idx.missions.find(m => m.id === last)?.id ?? projectId ?? idx.missions[0]?.id ?? null;
+      currentMid.current = last && hasMission(idx, last) ? last : projectId ?? idx.missions[0]?.id ?? null;
       await refreshLive(testClient, currentMid.current);
     }, [refreshLive],
   );

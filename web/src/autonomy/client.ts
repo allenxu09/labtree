@@ -16,13 +16,47 @@ import type {
   MissionSnapshot,
   StartMissionPayload,
   TaskContextResponse,
+  TaskState,
 } from './types';
+
+export interface LiveRunFile {
+  path: string;
+  name: string;
+  relpath: string;
+  size: number;
+  mtime: number;
+  kind: 'image' | 'json' | 'text' | 'other';
+}
+
+export interface LiveRun {
+  task: string;
+  state: TaskState;
+  node: string | null;
+  started: number | null;
+  ended: number | null;
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  lines: string[];
+  files: LiveRunFile[];
+  image_count: number;
+}
+
+export interface ActiveRunPreview {
+  id: string;
+  node: string | null;
+  label: string;
+  started: number | null;
+  lines: string[];
+  image_count: number;
+}
 
 export interface LiveText {
   text:string;
   tools:number;
   activity?:string;
   steps?:{label:string;elapsed:number}[];
+  active_runs?: ActiveRunPreview[];
   submitted_seconds?:number;
   first_text_seconds?:number;
 }
@@ -294,6 +328,31 @@ export class AutonomyClient {
     });
     if(!res.ok) throw await parseError(res);
     return res.json();
+  }
+
+  async liveRun(mid: string, id: string, signal?: AbortSignal): Promise<LiveRun> {
+    const res = await fetch(`${this.baseUrl}/missions/${encodeURIComponent(mid)}/runs/${encodeURIComponent(id)}/live`, {
+      headers: buildHeaders(this.token), cache: 'no-store', signal,
+    });
+    if (!res.ok) throw await parseError(res);
+    return res.json();
+  }
+
+  async runFileBlob(mid: string, id: string, path: string, signal?: AbortSignal): Promise<Blob> {
+    const url = `${this.baseUrl}/missions/${encodeURIComponent(mid)}/runs/${encodeURIComponent(id)}/file`;
+    const res = await fetch(url + '?path=' + encodeURIComponent(path), {
+      headers: buildHeaders(this.token), cache: 'no-store', signal,
+    });
+    if (!res.ok) throw await parseError(res);
+    return res.blob();
+  }
+
+  async workspaceFileBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    const res = await fetch(`${this.baseUrl}/workspace-file?path=${encodeURIComponent(path)}`, {
+      headers: buildHeaders(this.token), cache: 'no-store', signal,
+    });
+    if (!res.ok) throw await parseError(res);
+    return res.blob();
   }
 
   async getTaskContext(taskId: string): Promise<TaskContextResponse> {

@@ -1,0 +1,144 @@
+import json
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+from click.testing import CliRunner
+
+from labtree.autonomy import live, runner, scheduler, service
+from labtree.autonomy.schema import Access, Budget, Dispatch, Lead, Start
+from labtree.autonomy.storage import authorize, database, find, history, tasks
+from labtree.cli import main
+from tests import test_autonomy as fixtures
+
+
+class LiveRunsTest(unittest.TestCase):
+    project_client = fixtures.AutonomyTest.project_client
+
+    def setUp(self):
+        fixtures.AutonomyTest.setUp(self)
+        self.store.add_node(node_id="v1", title="Baseline")
+        authorize(self.store, Access(providers=["agy"], native_agent=True))
+
+    def test_wait_in_workspace_from_project_chat_and_sole_goal(self):
+        script = self.store.root / "render.py"
+        script.write_text("""
+import base64, os, pathlib, sys
+out = pathlib.Path(os.environ["LABTREE_RUN_OUT"])
+assert out == pathlib.Path.cwd() / "runs/exp1"
+print("rendering")
+(out / "foo.png").write_bytes(base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+print("finished")
+print("diagnostic", file=sys.stderr)
+""")
+
+        def work_once(store):
+            with patch.object(scheduler, "launch", side_effect=runner.execute) as launch:
+                scheduler.worker(store, once=True)
+                launch.assert_called_once()
+
+        for project in (True, False):
+            with self.subTest(project=project), patch.object(scheduler, "ensure_worker", work_once):
+                if not project:
+                    with database(self.store) as db:
+                        goal = service.start(self.store, db, Start(
+                            goal="Try v1", providers=["agy"], limits=Budget(runs=1),
+                        ), discussion=True)
+                result = CliRunner().invoke(main, [
+                    "--repo", str(self.store.root), "run", "--node" if project else "--version", "v1",
+                    "--inplace", "--out", "runs/exp1", "--wait", "--", sys.executable, script.name,
+                ], env={"LABTREE_GOAL": None, "LABTREE_TASK": None})
+                self.assertEqual(result.exit_code, 0, result.output or str(result.exception))
+                data = json.loads(result.output)
+                self.assertEqual((data["state"], data["exit_code"]), ("done", 0), data)
+                self.assertEqual(data["tail"], ["rendering", "finished"])
+                with database(self.store) as db:
+                    mid = service.project_chat(self.store, db) if project else goal
+                    job = find(db, "tasks", data["task"])
+                    self.assertEqual(job["mission"], mid)
+                    self.assertIsNone(job["revision"])
+                    self.assertEqual(find(db, "missions", mid)["state"], "discussion" if project else "active")
+                    self.assertEqual(len(history(db, mid, "round")), 0 if project else 1)
+                client = self.project_client()
+                base = f"/api/autonomy/missions/{mid}/runs/{data['task']}"
+                info = client.get(base + "/live").json()
+                self.assertEqual(info["stdout"], "rendering\nfinished\n")
+                self.assertEqual(info["stderr"], "diagnostic\n")
+                self.assertEqual(info["lines"], data["tail"])
+                self.assertEqual(info["image_count"], 1)
+                self.assertEqual(info["files"][0]["path"], "out:foo.png")
+                image = client.get(base + "/file", params={"path": "out:foo.png"})
+                self.assertEqual(image.headers["content-type"], "image/png")
+                self.assertEqual(image.headers["x-content-type-options"], "nosniff")
+                self.assertEqual(image.headers["cache-control"], "private, no-store")
+                self.assertTrue(image.content.startswith(b"\x89PNG"))
+                (self.store.root / "runs/exp1/foo.png").unlink()
+                self.assertEqual(client.get(base.replace(mid, "other") + "/live").status_code, 404)
+                self.assertEqual(client.get(base + "/file", params={"path": "out:../../render.py"}).status_code, 404)
+
+    def test_lead_live_before_public_text_and_output_scope(self):
+        with database(self.store) as db:
+            mid = service.project_chat(self.store, db)
+            service.ask_lead(self.store, db, mid, Lead(text="Render", intent="discuss", after_completion=True))
+            lead = tasks(db, mid)[0]["id"]
+            run = service.queue(self.store, db, mid, Dispatch(
+                kind="run", node="v1", target="local", instruction="Render",
+            ), lead, local_args=["render"])
+            db.execute("UPDATE tasks SET state='running', started=?", (time.time(),))
+        folder = self.store.dir / "runs" / run
+        output = folder / "output"
+        output.mkdir(parents=True)
+        (folder / "stderr").write_bytes(b"x" * 20000 + b"\n1\n 2 \n\n3\n\x1b[32m4\x1b[0m\n")
+        (output / "render.jpg").write_bytes(b"jpg")
+        (output / ".hidden").write_text("private")
+        (output / "leak").symlink_to(folder / "stderr")
+        client = self.project_client()
+        base = f"/api/autonomy/missions/{mid}"
+        response = client.get(f"{base}/tasks/{lead}/live").json()
+        self.assertEqual((response["text"], response["tools"]), ("", 0))
+        active = response["active_runs"][0]
+        self.assertEqual((active["id"], active["label"], active["image_count"]), (run, "Render", 1))
+        self.assertEqual(active["lines"], ["2", "3", "4"])
+        info = client.get(f"{base}/runs/{run}/live").json()
+        self.assertLessEqual(len(info["stderr"]), 16384)
+        self.assertEqual([f["path"] for f in info["files"]], ["output:render.jpg"])
+        for path in ("output:leak", "output:.hidden", "output:../stderr", "out:render.jpg", f"output:{folder}/stderr"):
+            self.assertEqual(client.get(f"{base}/runs/{run}/file", params={"path": path}).status_code, 404)
+        self.assertEqual(client.get(f"{base}/runs/{lead}/live").status_code, 404)
+
+    def test_workspace_output_cannot_escape(self):
+        (self.store.root / "link").symlink_to(self.root, target_is_directory=True)
+        with database(self.store) as db:
+            mid = service.project_chat(self.store, db)
+            for name in ("../outside", str(self.root), "link/out"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    cmd = Dispatch(kind="run", node="v1", instruction="Render", target="local", output_dir=name)
+                    service.queue(self.store, db, mid, cmd, "local", local_args=["render"])
+
+    def test_interleaved_tool_labels(self):
+        turn = live.Turn(self.root, time.time())
+        for label in ("read", "search", "read", "search", "render", "read"):
+            turn.accept("tool", label)
+        self.assertEqual(turn.tools, 6)
+        self.assertEqual([s["label"] for s in turn.steps], ["read", "search", "render", "read"])
+
+    def test_workspace_file_preview_and_boundaries(self):
+        img = self.store.root / "runs" / "renders" / "grid.png"
+        img.parent.mkdir(parents=True)
+        img.write_bytes(b"\x89PNG\r\n\x1a\n")
+        note = self.store.root / "README.md"
+        note.write_text("# Summary\n", encoding="utf-8")
+        client = self.project_client()
+        res_rel = client.get("/api/autonomy/workspace-file", params={"path": "runs/renders/grid.png"})
+        self.assertEqual(res_rel.status_code, 200)
+        self.assertEqual(res_rel.headers["content-type"], "image/png")
+        res_file = client.get("/api/autonomy/workspace-file", params={"path": f"file://{img}"})
+        self.assertEqual(res_file.status_code, 200)
+        self.assertEqual(res_file.content, b"\x89PNG\r\n\x1a\n")
+        res_anchor = client.get("/api/autonomy/workspace-file", params={"path": f"file://{note}#L1-L5"})
+        self.assertEqual(res_anchor.status_code, 200)
+        self.assertIn("# Summary", res_anchor.text)
+        for bad in (".labtree/runtime.db", "../outside.txt", f"file://{self.root}/outside.txt"):
+            self.assertEqual(client.get("/api/autonomy/workspace-file", params={"path": bad}).status_code, 404)

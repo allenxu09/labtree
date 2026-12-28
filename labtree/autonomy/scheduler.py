@@ -70,7 +70,10 @@ def tick(store, db, mid, now):
             record(db, mid, "lost", {"task": t["id"], "reason": "Check job and checkpoint before resuming"})
             t["state"] = "unknown"
     current = [t for t in jobs if t["state"] in LIVE]
-    queued = [t for t in jobs if t["state"] == "queued" and (not chat or t["kind"] == "agent")]
+    queued = [
+        t for t in jobs if t["state"] == "queued"
+        and (not chat or t["kind"] == "agent" or (t["kind"] == "run" and dialogues.hidden(mid)))
+    ]
     unknown = [t for t in jobs if t["state"] == "unknown"]
     if state == "stopping" and not current and not unknown:
         set_state(db, mid, "stopped", m["reason"])
@@ -181,6 +184,9 @@ def tick(store, db, mid, now):
         if req.gpus > available:
             continue
         task_cap = limits.task_seconds if limits.task_seconds is not None else float("inf")
+        # Managed Lead turns retain their default deadline independently of local experiments.
+        if limits.task_seconds is None and t["kind"] == "lead" and not access.native_agent:
+            task_cap = 900
         timeout = min(task_cap, req.timeout if req.timeout is not None else task_cap, expires - now)
         if req.gpus:
             timeout = min(timeout, seconds_left / req.gpus)
@@ -488,7 +494,7 @@ def worker(store, once=False):
                     for r in db.execute(
                         "SELECT id FROM missions WHERE state NOT IN ('draft','discussion','completed','stopped') "
                         "OR (state='discussion' AND EXISTS (SELECT 1 FROM tasks WHERE mission=missions.id "
-                        "AND kind='agent' AND state IN ('queued','starting','running','stopping','killing')))"
+                        "AND kind IN ('agent','run') AND state IN ('queued','starting','running','stopping','killing')))"
                     )
                 ]
             for mid in active:

@@ -1,5 +1,5 @@
 import { SelectField } from '../ui/controls';
-import { metricName, metricValue, scoreCoverage, taskResult } from '../../autonomy/activity';
+import { metricName, metricValue, scoreCoverage, taskInstruction, taskResult } from '../../autonomy/activity';
 import { buildIterations, type Iteration } from '../../autonomy/iteration';
 import { RunTimeline } from './RunTimeline';
 import { DrawHistory } from './DrawHistory';
@@ -60,6 +60,7 @@ interface CausalTreeViewProps {
   selectedNodeId: string | null;
   onSelectNode: (id: string) => void;
   onTask: (task: string) => void;
+  onRun?: (id: string) => void;
   onReference?: (ids: string[], prompt: string) => void;
   onDraw?: () => void;
   onQuote?: (id:string) => void;
@@ -72,6 +73,7 @@ interface CausalTreeViewProps {
 
 interface TreeNodeData extends Record<string, unknown> {
   summary: Iteration;
+  onRun?: (id: string) => void;
   selected: boolean;
   dimmed: boolean;
   causalHighlighted: boolean;
@@ -97,6 +99,7 @@ const CARD_WIDTH = 264;
 function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
   const { summary, selected, dimmed, causalHighlighted, shiftComparePicked } = data;
   const { node, metric, status, runningCount, ideas, notes } = summary;
+  const activeRun = summary.tasks.find(t => t.kind === 'run' && (t.state === 'starting' || t.state === 'running'));
   const change = node.bet || node.verdict;
   const contributions = Object.keys(node.contributions ?? {}).filter(id=>id!==node.parent && id!==node.id).length;
   const rebuttals = notes.filter(n=>n.rebuttal).length;
@@ -123,7 +126,11 @@ function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
             : node.metrics_source ? '实验曲线' : '暂无评分'}</span>}
       </div>
       <div className="mt-2 flex flex-wrap gap-1 text-[11px] leading-5 text-ink-2 empty:hidden [&>span]:rounded [&>span]:px-1.5">
-        {runningCount > 0 && <span className="bg-green-tint text-green">{runningCount} 运行中</span>}
+        {activeRun && data.onRun ? <button type="button" title={taskInstruction(activeRun)}
+          className="nodrag max-w-full truncate rounded bg-green-tint px-1.5 text-green hover:underline"
+          onClick={event => { event.stopPropagation(); data.onRun?.(activeRun.id); }}>
+          运行中 · {taskInstruction(activeRun) || activeRun.id}
+        </button> : runningCount > 0 && <span className="bg-green-tint text-green">{runningCount} 运行中</span>}
         {contributions > 0 && <span className="bg-accent-tint text-accent-ink">+{contributions} 融合</span>}
         {ideas.size > 0 && <span className="bg-hover">{ideas.size} 想法</span>}
         {rebuttals > 0 && <span className="bg-hover">{rebuttals} 反驳</span>}
@@ -142,6 +149,7 @@ function layoutGraph(
     sinceLens: boolean;
     causalNodes: Set<string> | null;
     comparePick: string | null;
+    onRun?: (id: string) => void;
   },
 ): { rfNodes: Node<TreeNodeData>[]; rfEdges: Edge[] } {
   const g = new dagre.graphlib.Graph();
@@ -211,6 +219,7 @@ function layoutGraph(
       position: { x: pos.x - pos.width/2, y: pos.y - pos.height/2 },
       data: {
         summary,
+        onRun: opts.onRun,
         selected: opts.selectedNodeId === n.id,
         dimmed,
         causalHighlighted: isCausal,
@@ -240,7 +249,7 @@ export function CausalTreeView({
   isDemo,
   lastVisitedSec,
   selectedNodeId: requestedNode,
-  onSelectNode, onExplore, onReference, onTask, onDraw, onQuote,
+  onSelectNode, onExplore, onReference, onTask, onRun, onDraw, onQuote,
   highlightedFeedbackId,
   onHighlightFeedback,
   onJumpToCompare,
@@ -298,8 +307,9 @@ export function CausalTreeView({
         sinceLens,
         causalNodes: activeImpact ? activeImpact.affectedNodeIds : null,
         comparePick,
+        onRun,
       }),
-    [visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick],
+    [visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick, onRun],
   );
 
   const selectedSummary = selectedNodeId ? summaries.get(selectedNodeId) ?? null : null;
@@ -651,16 +661,18 @@ export function CausalTreeView({
                     <div className="font-medium text-ink">运行记录 ({selectedSummary.tasks.length})</div>
                     <div className="divide-y divide-line-soft">
                         {selectedSummary.tasks.map((t) => (
-                          <div key={t.id} className="flex flex-col gap-0.5 py-2">
-                            <div className="flex items-center justify-between gap-2">
+                          <button key={t.id} type="button"
+                            className="flex w-full flex-col gap-0.5 py-2 text-left hover:bg-inset"
+                            onClick={() => t.kind === 'run' && onRun ? onRun(t.id) : onTask(t.id)}>
+                            <span className="flex items-center justify-between gap-2">
                               <span className="font-mono text-ink">{t.id}</span>
                               <StatusPill tone={TASK_STATE_META[t.state].tone}>
                                 {TASK_STATE_META[t.state].label}
                               </StatusPill>
-                            </div>
-                            <p className="text-ink-2">{taskResult(t) || '—'}</p>
+                            </span>
+                            <span className="text-ink-2">{taskResult(t) || taskInstruction(t) || '—'}</span>
                             <span className="font-mono text-ink-3">{formatUnixTime(t.ended || t.started || t.created)}</span>
-                          </div>
+                          </button>
                         ))}
                       </div>
                   </div>}

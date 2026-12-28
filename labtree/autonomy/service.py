@@ -13,6 +13,7 @@ from . import (
     evaluation,
     exploration,
     goal_chat,
+    live,
     routing,
 )
 from . import schema as s
@@ -144,7 +145,7 @@ def local_args_path(store, ident):
 
 def run_permitted(store, access, req, ident):
     target = access.targets.get(req.target)
-    if not target:
+    if not target or (req.inplace and (not access.native_agent or req.target != "local" or target.host)):
         return False
     if req.command:
         return req.command in target.commands
@@ -198,6 +199,13 @@ def queue(
     store, db, mid, cmd, source, *, lead=False, recovery=False, follow_up=False, local_args=None, group=None
 ):
     m, spec = mission(db, mid)
+    access = access_for(store)
+    kind = "lead" if lead else cmd.kind
+    is_run = kind == "run"
+    project_run = (
+        m["state"] == "discussion" and is_run and bool(local_args)
+        and access.native_agent and cmd.target == "local" and dialogues.hidden(mid)
+    )
     allowed = ("active", "waiting") if lead else ("active",)
     if recovery:
         allowed = ("active", "waiting", "finishing", "paused", "draining")
@@ -206,14 +214,18 @@ def queue(
             raise ValueError("Only a read-only Lead response is available after completion")
         allowed = CHAT_ONLY
     discussion = m["state"] == "discussion" and not lead and group and cmd.kind == "agent" and not cmd.edit
-    if discussion:
+    if discussion or project_run:
         allowed = ("discussion",)
     if m["state"] not in allowed or spec.mode == "manual":
         raise ValueError("Activate assisted or autonomous mode before dispatch")
     if not (follow_up or discussion) and time.time() >= spec.limits.deadline(m["round_started"]):
         raise ValueError("Mission deadline passed")
-    access = access_for(store)
-    kind = "lead" if lead else cmd.kind
+    if cmd.inplace and not (is_run and access.native_agent and cmd.target == "local"):
+        raise ValueError("In-place execution requires a local run with native Agent access")
+    if cmd.output_dir:
+        if not is_run:
+            raise ValueError("Only runs can specify an output directory")
+        live.workspace_output(store, cmd.output_dir)
     if spec.ideas_only and (cmd.edit or kind == "run"):
         raise ValueError("Ideas-only mission")
     if cmd.idea:
@@ -244,6 +256,8 @@ def queue(
     if kind == "run":
         cmd.target = cmd.target or access.primary
         target = access.targets.get(cmd.target)
+        if cmd.inplace and target and target.host:
+            raise ValueError("In-place execution requires a local target")
         if local_args:
             if not access.native_agent or not target or cmd.target != "local" or cmd.command:
                 raise ValueError("本机命令需要当前项目的完整 Agent 权限和本地执行目标。")
@@ -276,10 +290,9 @@ def queue(
                 or json.loads(old["request"])["context"] != cmd.context
             ):
                 raise ValueError("Can only resume a completed session in the same context")
-    is_run = kind == "run"
     allocated = allocated_count(db, mid, is_run)
     cap = spec.limits.runs if is_run else spec.limits.turns
-    if not follow_up and cap is not None and allocated >= cap:
+    if not (follow_up or project_run) and cap is not None and allocated >= cap:
         raise ValueError("Run or turn budget exhausted")
     ident = key(kind)
     if is_run and local_args:
@@ -806,7 +819,8 @@ def apply_evaluation(store, db, mid, source, request, answer):
 def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None):
     raw = cmd.model_dump()
     if isinstance(cmd, (s.Dispatch, s.Sample)):
-        for field in ("role", "constraints", "method", "expected_prompt", "routes", "confirmations", "grouping_review"):
+        for field in ("role", "constraints", "method", "expected_prompt", "routes", "confirmations",
+                      "grouping_review", "inplace", "output_dir"):
             if field not in cmd.model_fields_set:
                 raw.pop(field, None)
         for route in raw.get("routes", []):

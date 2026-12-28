@@ -1,11 +1,17 @@
-"""A bounded preview of public Lead text, never a raw provider log."""
+"""Bounded previews of public Lead text and supervised experiment output."""
 
 from __future__ import annotations
 
 import json
+import os
+import re
+import stat
 import time
+from heapq import nlargest
+from pathlib import Path
+from urllib.parse import unquote
 
-from .storage import atomic, encode
+from .storage import atomic, encode, rows
 
 
 class Turn:
@@ -36,21 +42,14 @@ class Turn:
             self.text = (self.text + text)[:32000]
             if self.text.strip():
                 self.times.setdefault("first_text_seconds", elapsed)
-        elif event == "tool":
-            self.tools += 1
-            self.text = ""
+        elif event in ("tool", "status"):
+            if event == "tool":
+                self.tools += 1
+                self.text = ""
             label = " ".join(str(text or "").split())[:120]
             if label:
                 self.activity = label
-                if not self.steps or self.steps[-1]["label"] != label:
-                    self.steps.append({"label": label, "elapsed": round(elapsed, 1)})
-                    self.steps = self.steps[-12:]
-        elif event == "status":
-            label = " ".join(str(text or "").split())[:120]
-            if not label:
-                return
-            self.activity = label
-            if not self.steps or self.steps[-1]["label"] != label:
+            if label and not any(s["label"] == label for s in self.steps[-2:]):
                 self.steps.append({"label": label, "elapsed": round(elapsed, 1)})
                 self.steps = self.steps[-12:]
         elif event == "reset":
@@ -134,3 +133,161 @@ def read(store, job):
     if not isinstance(data, dict) or not isinstance(data.get("text"), str):
         return None
     return {k: data[k] for k in ("text", "tools", "activity", "steps", "submitted_seconds", "first_text_seconds") if k in data}
+
+
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+
+
+def file_kind(path):
+    suffix = path.suffix.lower()
+    if suffix in IMAGES:
+        return "image"
+    if suffix in (".json", ".jsonl"):
+        return "json"
+    if suffix in (".log", ".txt", ".md", ".csv", ".tsv", ".ldr"):
+        return "text"
+    return "other"
+
+
+def workspace_output(store, name):
+    path = (store.root / name).resolve()
+    if not path.is_relative_to(store.root.resolve()):
+        raise ValueError("Output directory must stay inside the workspace")
+    return path
+
+
+def _visible(name):
+    return not name.startswith(".") and name not in ("__pycache__", "node_modules")
+
+
+def _roots(store, job):
+    roots = {}
+    output = store.dir / "runs" / job["id"] / "output"
+    request = job["request"]
+    if isinstance(request, str):
+        request = json.loads(request)
+    try:
+        if output.resolve() == output:
+            roots["output"] = output
+        if directory := request.get("output_dir"):
+            path = workspace_output(store, directory)
+            if all(map(_visible, path.relative_to(store.root).parts)):
+                roots["out"] = path
+    except (ValueError, OSError, RuntimeError):
+        # A run may move or replace its output directory between polls.
+        pass
+    return roots
+
+
+def _run_file(root, relative):
+    if relative.is_absolute() or not all(map(_visible, relative.parts)):
+        raise ValueError("Invalid run file path")
+    path = (root / relative).resolve(strict=True)
+    if not all(map(_visible, path.relative_to(root).parts)):
+        raise ValueError("Hidden run file")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular file")
+    return path, info
+
+
+def resolve_run_file(store, job, rel_spec):
+    scope, _, name = rel_spec.partition(":")
+    try:
+        root = _roots(store, job)[scope]
+        return _run_file(root, Path(name))[0]
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("Invalid or missing run file") from exc
+
+
+def resolve_workspace_file(store, raw_path):
+    text = unquote(str(raw_path or "").strip())
+    text = text.split("#", 1)[0].split("?", 1)[0].strip()
+    if text.lower().startswith("file://"):
+        text = text[7:]
+        if text.startswith("localhost/"):
+            text = text[9:]
+    if not text or "\0" in text:
+        raise ValueError("Invalid workspace file path")
+    base = store.root.resolve()
+    candidate = Path(text)
+    try:
+        path = candidate.resolve(strict=True) if candidate.is_absolute() else (base / candidate).resolve(strict=True)
+        relative = path.relative_to(base)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("Workspace file not found") from exc
+    if not relative.parts or not all(map(_visible, relative.parts)):
+        raise ValueError("Hidden workspace file")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular file")
+    return path
+
+
+def _files(store, job):
+    for scope, root in _roots(store, job).items():
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = [name for name in dirs if _visible(name)]
+            folder = Path(folder)
+            for name in names:
+                if not _visible(name):
+                    continue
+                path = folder / name
+                relative = path.relative_to(root)
+                try:
+                    # os.walk skips directory links. Resolve only individual file links on each poll.
+                    info = path.lstat()
+                    if stat.S_ISLNK(info.st_mode):
+                        path, info = _run_file(root, relative)
+                    elif not stat.S_ISREG(info.st_mode):
+                        continue
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                rel = relative.as_posix()
+                yield {
+                    "path": f"{scope}:{rel}", "name": name, "relpath": rel,
+                    "size": info.st_size, "mtime": info.st_mtime, "kind": file_kind(path),
+                }
+
+
+def _tail(path, limit):
+    try:
+        if path.resolve() != path or not path.is_file():
+            return ""
+        with path.open("rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - limit))
+            return ANSI.sub("", stream.read(limit).decode("utf-8", errors="replace"))
+    except (OSError, RuntimeError):
+        return ""
+
+
+def read_run(store, job, *, max_bytes=16384):
+    if job["kind"] != "run":
+        raise ValueError("Expected an experiment run")
+    folder = store.dir / "runs" / job["id"]
+    stdout = _tail(folder / "stdout", max_bytes)
+    stderr = _tail(folder / "stderr", max_bytes)
+    lines = [line.strip()[:180] for line in (stdout.strip() or stderr).splitlines() if line.strip()]
+    files = nlargest(60, _files(store, job), key=lambda item: item["mtime"])
+    return {
+        "task": job["id"], "state": job["state"], "node": job["node"], "started": job["started"],
+        "ended": job["ended"], "exit_code": job["exit_code"], "stdout": stdout, "stderr": stderr,
+        "lines": lines[-5:], "files": files, "image_count": sum(f["kind"] == "image" for f in files),
+    }
+
+
+def active_runs_summary(store, db, mid):
+    jobs = db.execute(
+        "SELECT * FROM tasks WHERE mission=? AND kind='run' AND state IN ('starting','running') "
+        "ORDER BY created DESC LIMIT 4", (mid,),
+    )
+    active = []
+    for row in rows(jobs):
+        info = read_run(store, row, max_bytes=4096)
+        active.append({
+            "id": row["id"], "node": row["node"], "label": row["request"]["instruction"],
+            "started": row["started"], "lines": info["lines"][-3:], "image_count": info["image_count"],
+        })
+    return active

@@ -34,13 +34,14 @@ import { useVisibleObservation } from './autonomy/useVisibleObservation';
 import { useConversations } from './autonomy/useConversations';
 import { ThreadLibrary } from './components/autonomy/ThreadLibrary';
 import { Rules } from './components/autonomy/WorkPanel';
-import { useAutonomy } from './autonomy/useAutonomy';
+import { hasMission, useAutonomy } from './autonomy/useAutonomy';
 import { CausalTreeView } from './components/autonomy/CausalTreeView';
 import { CommandPalette, type PaletteItem } from './components/autonomy/CommandPalette';
 import { CompareStudio } from './components/autonomy/CompareStudio';
 import { ConnectDialog } from './components/autonomy/ConnectionBar';
 import { ControlConfirmModal } from './components/autonomy/ControlConfirmModal';
 import { ExecutionBar, LeadStatusBar } from './components/autonomy/ExecutionBar';
+import { WorkspaceClientContext } from './components/autonomy/MarkdownView';
 import { AgentChatLink, type NativeHandoff } from './components/autonomy/AgentChatLink';
 import { MissionForm } from './components/autonomy/MissionForm';
 import { PulseView } from './components/autonomy/PulseView';
@@ -573,7 +574,7 @@ export default function App() {
       if (dest && sameProject && autonomy.index.conversations?.some(c=>c.id===dest&&!c.archived)) chats.select(dest);
       const threadId = parsed.tab==='versions' ? projectChat : parsed.goalId;
       if (threadId && threadId !== autonomy.activeMissionId && !demo &&
-          sameProject && (threadId===projectChat||autonomy.index.missions.some(m=>m.id===threadId))) {
+          sameProject && hasMission(autonomy.index, threadId)) {
         void autonomy.selectMission(threadId);
       }
       if (parsed.projectSlug === 'example') {
@@ -1166,6 +1167,10 @@ export default function App() {
   const contextNode = ['charts','overview','explore','compare'].includes(nav)?requestedNodeId??undefined:undefined;
   const agentModel=chats.snapshot?.mission.spec.providers[0]==='agy'?chats.snapshot.mission.spec.models.agy:undefined;
   function openWorkspace(page:NavView,version?:string){
+    if(page==='runs' && version){
+      if(talk && talk.mission.id!==autonomy.activeMissionId)void autonomy.selectMission(talk.mission.id);
+      return handleSelectTab('runs',version);
+    }
     if(version)pickNode(version);
     if(page==='compare'&&version)setCompareInit({left:version,right:projectNodes.find(n=>n.id===version)?.parent??null});
     handleSelectTab(page);
@@ -1221,6 +1226,7 @@ export default function App() {
   if (!demo && (opening || (!legacyChecked && !state))) return <div className="grid h-dvh place-items-center text-ink-3">正在打开项目…</div>;
   return (
     <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
+    <WorkspaceClientContext.Provider value={demo ? null : autonomy.client}>
     <div data-compact={railCompact} data-research={snapshotRail} className={cn('relative flex h-dvh min-w-0 flex-col overflow-hidden bg-page', !landing&&'lt-shell', narrowRail&&'pl-14', !prefs.animationsEnabled && 'no-motion')}>
       <WorkspaceHeader navigation={navigation}
         current={landing?'':projectTitle} path={state?.repo_root} projects={projects} view={nav}
@@ -1312,6 +1318,7 @@ export default function App() {
             <Suspense fallback={<p className="p-5 text-ink-2">正在加载…</p>}>
               {nav==='runs'&&<RunsView key={autonomy.snapshot.mission.id}
                 snapshot={autonomy.snapshot} nodes={goalNodes} isDemo={demo} workerRunning={workerRunning}
+                client={autonomy.client} onControl={!demo && !autonomy.preview ? handleRequestControl : undefined}
                 initialRun={runId} onSelectRun={id=>handleSelectTab('runs',id)}
                 onTask={showTask} onNode={handleJumpToAutonomyNode} onArtifacts={id=>handleSelectTab('artifacts',id)}
                 onEvaluation={onEvaluations}
@@ -1355,6 +1362,7 @@ export default function App() {
             <CausalTreeView key={autonomy.activeMissionId}
               ideas={viewingIdeas} showIdeas={value=>showIdeas(value?autonomy.activeMissionId:null)}
               nodes={summaryNodes} imported={imported} onTask={showTask}
+              onRun={id=>handleSelectTab('runs',id)}
               onResearch={state && !demo ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}
               snapshot={autonomy.snapshot}
               client={autonomy.client}
@@ -1594,6 +1602,7 @@ export default function App() {
         />
       )}
     </div>
+    </WorkspaceClientContext.Provider>
     </MotionConfig>
   );
 }

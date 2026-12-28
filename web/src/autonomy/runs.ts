@@ -88,6 +88,13 @@ export function matchingRuns(rows: RunRecord[], version: string, state: string, 
 
 export const runStatus = (state: TaskState) => state === 'unknown' ? '状态未知' : TASK_STATE_META[state].label;
 
+export function runElapsed(started: number, now: number) {
+  const seconds = Math.max(0, Math.floor(now - started));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return (hours ? hours + ' 小时 ' : '') + (seconds >= 60 ? minutes + ' 分 ' : '') + seconds % 60 + ' 秒';
+}
+
 export function runSteps({ task, events }: RunRecord) {
   const steps: { at: number; label: string }[] = [];
   const has = (kind: string) => events.some(e => e.kind === kind);

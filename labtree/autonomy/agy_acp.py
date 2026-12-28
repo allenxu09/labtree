@@ -37,10 +37,11 @@ def _tool_summary(event):
         if not detail:
             cmd = raw.get("CommandLine") or raw.get("command") or ""
             if isinstance(cmd, str) and cmd.strip():
-                first_line = cmd.strip().splitlines()[0]
-                tokens = [t for t in first_line.split() if "=" not in t and not t.startswith("-")]
-                if tokens:
-                    detail = " ".join(os.path.basename(t) if "/" in t else t for t in tokens[:3])
+                # Command arguments may contain private values. Only show a script basename.
+                for token in cmd.strip().splitlines()[0].split():
+                    if "=" not in token and token.endswith((".py", ".sh", ".js", ".mjs", ".ts")):
+                        detail = os.path.basename(token)
+                        break
     label = f"{title}: {detail}" if title and detail and detail.lower() not in title.lower() else (title or detail)
     return " ".join(label.split())[:96]
 

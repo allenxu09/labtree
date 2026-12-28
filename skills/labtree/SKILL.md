@@ -59,6 +59,16 @@ Read `summary`, `evidence` and `pending` directly. Add `--goal` to resolve ambig
 
 Keep the shared record useful for the next iteration. Record authorized changes with the CLI.
 
+Launch every local experiment, probe, benchmark, training or rendering script through
+`labtree run --version <node> --label "<short title>" --out <output_dir> --inplace --wait -- <command...>`
+so users see live logs and images. Write outputs under `$LABTREE_RUN_OUT`. Omit `--wait`
+only when launching parallel scripts.
+
+Report results in plain, human language: lead with a 2–3 sentence verdict (what improved,
+what broke, next choice), keep replies under ~400 words without walls of raw logP tables
+(save long tables to a file and link it), and embed key result images inline with
+`![caption](relative/path.png)` so they render right in chat.
+
 ```sh
 labtree add v8 --parent v7 --title "按用户划分" --bet "同一用户跨集合造成虚高"
 labtree signal v8 mixed --why "复测下降，仍需跨种子验证"

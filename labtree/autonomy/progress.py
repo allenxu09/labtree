@@ -386,6 +386,7 @@ def turn(store, db, mid, text, question, task, *, first=False):
 
     chunks = []
     if first:
+        chunks.append("Use your native tools for authorized project work. Keep experiments visible in LabTree.")
         chunks.append((SKILLS / "references" / "conversation.md").read_text().strip())
     if question.get("intent") == "discuss":
         chunks.append(
@@ -402,8 +403,17 @@ def turn(store, db, mid, text, question, task, *, first=False):
             "access) instead of --role review. No experiments or follow-up draws without authorization."
         )
     chunks.append(
-        "Answer directly in the user's language. Do not start a job, delegate or edit without an explicit "
-        "request. Respect worker_rules and limits. Bound project CLI prefix: " + command(store, mid, task)
+        "Answer directly in the user's language in plain, human words — lead with a 2–3 sentence verdict "
+        "(what improved, what broke, what to decide next). Keep every reply and experiment summary short and "
+        "scannable (target under ~400 words; no walls of text, no LaTeX formulas, no dense logP/statistical "
+        "jargon tables in chat — save full tables to a file and link it). When reporting visual results or plots, "
+        "embed the key comparison image(s) inline with ![caption](relative/path.png) so the user can view and "
+        "click-zoom them directly in chat. Do not start a job, delegate or edit without an explicit "
+        "request. Respect worker_rules and limits. Launch every authorized local experiment, probe, benchmark, "
+        "training or rendering script through the bound CLI so users see live logs and rendered images. "
+        'Use labtree run --version <node> --label "<short title>" --out <output_dir> --inplace --wait -- <command...> '
+        "instead of running the script directly. Write outputs under $LABTREE_RUN_OUT. Omit --wait only for parallel scripts. "
+        "Bound project CLI prefix: " + command(store, mid, task)
     )
     instructions, frame = turn_facts(store, db, mid, text, question, first=first)
     return bounded_prompt([*chunks, *instructions], {**frame, "user_request": text})

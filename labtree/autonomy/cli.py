@@ -24,6 +24,7 @@ from . import (
     exploration,
     insights,
     intro,
+    live,
     observations,
     profiles,
     progress,
@@ -435,10 +436,12 @@ def start(store, mission):
     return {"id": mission, "worker": status}
 
 
-def _start_assignment(store, db, goal, cmd):
+def _start_assignment(store, db, goal, cmd, *, local_run=False):
     if not access_for(store).native_agent:
         raise ValueError("此项目未启用本机 Agent 完整权限。")
     if dialogues.hidden(goal):
+        if local_run and cmd.kind == "run":
+            return
         raise ValueError("请指定目标，项目对话没有实验预算。")
     row, spec = load_mission(db, goal)
     if row["state"] == "discussion" and spec.mode == "assisted":
@@ -595,6 +598,13 @@ def delegate(
         time.sleep(0.25)
 
 
+def _open_goals(db):
+    return [
+        mid for (mid,) in db.execute("SELECT id FROM missions WHERE state IN ('active','discussion')")
+        if not dialogues.hidden(mid)
+    ]
+
+
 def ask_goal(db, goal, thread):
     if goal:
         if dialogues.hidden(goal):
@@ -602,10 +612,7 @@ def ask_goal(db, goal, thread):
         return goal
     if thread and (not dialogues.hidden(thread["channel"]) or not thread["goals"]):
         return thread["channel"]
-    opened = [
-        mid for (mid,) in db.execute("SELECT id FROM missions WHERE state IN ('active','discussion')")
-        if not dialogues.hidden(mid) and (not thread or mid in thread["goals"])
-    ]
+    opened = [mid for mid in _open_goals(db) if not thread or mid in thread["goals"]]
     if not opened:
         raise ValueError("没有开放的目标，请先创建或启动一个目标。")
     if len(opened) > 1:
@@ -774,22 +781,29 @@ def inbox(store, thread, after, work):
 
 
 @click.command("run")
-@click.option("--goal", envvar="LABTREE_GOAL", required=True, help="Goal ID with a run budget.")
-@click.option("--version", required=True, help="Version ID to run in an independent checkout.")
+@click.option("--goal", envvar="LABTREE_GOAL", default=None, help="Defaults to the sole open goal or project chat.")
+@click.option("--version", "--node", "version", required=True, help="Version/node ID to associate with this run.")
 @click.option("--label", help="Public task description.")
+@click.option("--out", "output_dir", default="", help="Workspace-relative output directory to expose live images/files.")
+@click.option("--inplace/--isolated", default=False,
+              help="Run directly in the project workspace instead of an isolated checkout (requires native_agent).")
+@click.option("--wait", is_flag=True, default=False, help="Wait for the run to finish and return exit status and output tail.")
 @click.option("--timeout", type=click.IntRange(min=1))
 @click.option("--gpus", default=0, type=click.IntRange(min=0))
 @click.argument("argv", nargs=-1, type=click.UNPROCESSED, required=True)
 @command
-def run_local(store, goal, version, label, timeout, gpus, argv):
+def run_local(store, goal, version, label, output_dir, inplace, wait, timeout, gpus, argv):
     """Queue a supervised local job. Pass the exact command after -- without shell expansion."""
     cmd = Dispatch(kind="run", node=version, target="local", instruction=label or Path(argv[0]).name,
-                   timeout=timeout, gpus=gpus)
+                   timeout=timeout, gpus=gpus, output_dir=output_dir, inplace=inplace)
     with database(store) as db:
+        if not goal:
+            opened = _open_goals(db)
+            goal = opened[0] if len(opened) == 1 else service.project_chat(store, db)
         source, channel = caller(db, goal)
         if channel and source != "native" and find(db, "tasks", source)["kind"] != "lead":
             raise ValueError("只有负责人可以发起本机命令。")
-        _start_assignment(store, db, goal, cmd)
+        _start_assignment(store, db, goal, cmd, local_run=True)
         ident = service.queue(
             store,
             db,
@@ -800,6 +814,16 @@ def run_local(store, goal, version, label, timeout, gpus, argv):
             group=cooperation.plan(db, goal, source, channel),
         )
     status = scheduler.ensure_worker(store)
+    if wait:
+        while True:
+            with database(store, write=False) as db:
+                row = find(db, "tasks", ident)
+            if row["state"] in ("done", "failed", "cancelled", "interrupted", "unknown"):
+                return {
+                    "task": ident, "state": row["state"], "exit_code": row["exit_code"],
+                    "summary": row["summary"], "tail": live.read_run(store, row)["lines"],
+                }
+            time.sleep(0.5)
     return {"task": ident, "worker": status}
 
 

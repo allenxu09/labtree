@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { AutonomyClient, LiveText } from '../../autonomy/client';
+import { runElapsed } from '../../autonomy/runs';
 import type { TaskRow } from '../../autonomy/types';
 import { MarkdownView } from './MarkdownView';
 
-export function LiveReply({task,client,tools,inspect}:{
+export function LiveReply({task,client,tools,inspect,onOpenRun}:{
   task:TaskRow; client:AutonomyClient; tools:string[]; inspect:()=>void;
+  onOpenRun?:(id:string)=>void;
 }) {
   const [partial,setPartial]=useState<LiveText|null>(null);
   const [now,tick]=useState(Date.now);
@@ -18,7 +20,7 @@ export function LiveReply({task,client,tools,inspect}:{
       let delay=350;
       try{
         const data=await client.liveText(task.mission,task.id,signal);
-        if(!signal.aborted&&data)setPartial(data);
+        if(!signal.aborted)setPartial(data);
       }catch{
         // The journal still delivers the final answer if live progress is unavailable.
         delay=1800;
@@ -48,6 +50,20 @@ export function LiveReply({task,client,tools,inspect}:{
   const recent=steps.slice(-4);
   return <div className="grid w-full min-w-0 gap-2 text-start" aria-busy="true">
     {partial?.text&&<MarkdownView text={partial.text}/>}
+    {partial?.active_runs?.map(run=><div key={run.id} className="grid min-w-0 gap-1.5 rounded-control border border-line bg-surface p-2.5 text-xs">
+      <div className="flex items-center gap-2 tabular-nums text-ink-2">
+        <LoaderCircle size={13} className="shrink-0 text-green motion-safe:animate-spin"/>
+        <span className="mr-auto truncate font-medium text-ink" title={run.label}>运行中 · {run.label}</span>
+        {run.started!=null&&<span className="shrink-0">{runElapsed(run.started,now/1000)}</span>}
+        {run.image_count>0&&<span className="shrink-0">{run.image_count} 张图</span>}
+      </div>
+      {!!run.lines.length&&<div className="rounded bg-inset px-2 py-1.5 font-mono text-[11.5px] text-ink-2">
+        {run.lines.slice(-3).map((line,i)=><div key={i} title={line} className="truncate">{line}</div>)}
+      </div>}
+      {onOpenRun&&<button type="button" className="w-fit text-accent-ink hover:underline" onClick={()=>onOpenRun(run.id)}>
+        查看实时日志与图片
+      </button>}
+    </div>)}
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-copy-13 tabular-nums text-ink-2">
       <LoaderCircle size={14} className="shrink-0 motion-safe:animate-spin"/>
       <span className="min-w-0 truncate font-medium text-ink">{stage}</span>

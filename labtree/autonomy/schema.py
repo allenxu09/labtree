@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 Provider = Literal["codex", "claude", "agy"]
 Effort = Literal["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
@@ -270,6 +271,8 @@ class Dispatch(Model):
     resume: ID | None = None
     edit: bool = False
     target: ID | None = None
+    inplace: bool = False
+    output_dir: str = Field(default="", max_length=512)
     command: ID | None = None
     protocol: ID | None = None
     idea: ID | None = None
@@ -277,6 +280,13 @@ class Dispatch(Model):
     timeout: int | None = Field(default=None, gt=0)
     params: dict[str, Scalar] = {}
     after: list[ID] = []
+
+    @field_validator("output_dir")
+    @classmethod
+    def relative_output(cls, value):
+        if value and (Path(value).is_absolute() or ".." in Path(value).parts):
+            raise ValueError("Output directory must be workspace-relative")
+        return value
 
     @model_validator(mode="after")
     def review_context(self):

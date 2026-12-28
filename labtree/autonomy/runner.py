@@ -748,7 +748,9 @@ def work(store, task, folder, reconnect):
     if task["kind"] != "run":
         return agent_work(store, task, folder, req, base, question, spec, poll)
     text = None
-    if reconnect:
+    if req.inplace and access.native_agent and req.target == "local":
+        cwd, revision = store.root, None
+    elif reconnect:
         cwd, revision = Path(task["workspace"]), task["revision"]
     else:
         cwd, revision = workspace.prepare(store, task, base, folder)
@@ -757,7 +759,7 @@ def work(store, task, folder, reconnect):
             "UPDATE tasks SET workspace=?,revision=?,context=? WHERE id=?", (str(cwd), revision, text, ident)
         )
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", LABTREE_OUTPUT=str(out))
-    for name in ("LABTREE_RESUME_FROM", "LABTREE_CHECKPOINT"):
+    for name in ("LABTREE_RESUME_FROM", "LABTREE_CHECKPOINT", "LABTREE_RUN_OUT"):
         env.pop(name, None)
     if poll() and not reconnect:
         finish(store, task, -1, "Stopped before execution")
@@ -765,6 +767,12 @@ def work(store, task, folder, reconnect):
     access = access_for(store)
     if not run_permitted(store, access, req, ident):
         raise ValueError("任务的执行授权已更改。")
+    if req.output_dir:
+        run_out = live.workspace_output(store, req.output_dir)
+        run_out.mkdir(parents=True, exist_ok=True)
+        env["LABTREE_RUN_OUT"] = str(run_out)
+    if not req.command:
+        env.setdefault("PYTHONUNBUFFERED", "1")
     target = access.targets[req.target]
     devices = json.loads(task["devices"])
     job = {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchingRuns, runIndex, runSteps } from '../src/autonomy/runs.ts';
+import { AutonomyClient } from '../src/autonomy/client.ts';
+import { matchingRuns, runElapsed, runIndex, runSteps } from '../src/autonomy/runs.ts';
 
 const mission = { id: 'goal' };
 const nodes = [{ id: 'a', title: '加宽底座' }, { id: 'b', title: '轻量方案' }];
@@ -9,6 +10,27 @@ const job = (id, created, extra) => ({
   request: { command: 'Predict', params: { seed: 0 } }, started: null, ended: null, ...extra,
 });
 const event = (seq, kind, body, created = seq) => ({ mission: 'goal', id: kind + '-' + seq, seq, kind, body, created });
+
+test('live run files preserve nested filenames and use the same authenticated request as logs', async t => {
+  const client = new AutonomyClient({ token: 'Session tab' });
+  const path = 'out:图表/a+b & c#1.png';
+  const { signal } = new AbortController();
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input, 'http://localhost');
+    assert.equal(options.headers.Authorization, 'Session tab');
+    assert.equal(options.signal, signal);
+    if (url.pathname === '/api/autonomy/missions/goal/runs/run-1/live') {
+      return Response.json({ started: 5, files: [{ path }] });
+    }
+    assert.equal(url.pathname, '/api/autonomy/missions/goal/runs/run-1/file');
+    assert.equal(url.searchParams.get('path'), path);
+    return new Response('preview', { headers: { 'Content-Type': 'image/png' } });
+  });
+  const info = await client.liveRun('goal', 'run-1', signal);
+  assert.equal(runElapsed(info.started, 203.4), '3 分 18 秒');
+  const blob = await client.runFileBlob('goal', 'run-1', info.files[0].path, signal);
+  assert.equal(blob.type, 'image/png');
+});
 
 test('indexes only the selected goal and real runs, keeping a failed metric gate separate from execution', () => {
   const tasks = [job('a1', 2), job('b1', 6, { node: 'b' }), job('elsewhere', 8, { mission: 'elsewhere' }),
