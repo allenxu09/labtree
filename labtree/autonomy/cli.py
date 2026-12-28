@@ -404,6 +404,10 @@ def explore(store, goal, mode, provider, options, ideas_only, background, budget
         data["budget_text"] = budget_text
     if provider:
         data["providers"] = list(provider)
+    elif "providers" not in data and (mode or data.get("mode", "assisted")) != "manual":
+        access = access_for(store)
+        if access.native_agent and access.providers:
+            data["providers"] = list(access.providers)
     if mode:
         data["mode"] = mode
     if ideas_only:
@@ -709,11 +713,15 @@ def draw(store, instruction, spec, count, lenses, view, goal, key, wait):
         count = len(recipe.cards)
     elif not instruction:
         raise click.UsageError("请提供抽卡题目或 --spec。")
-    channel = os.getenv("LABTREE_GOAL") or goal
-    if not channel or not access_for(store).native_agent:
-        raise ValueError("请在已绑定的本机 Agent 对话中抽卡。")
+    if not access_for(store).native_agent:
+        raise ValueError("请在已启用本机 Agent 的项目中抽卡。")
     with database(store) as db:
-        goal = drawing.destination(db, channel, goal)
+        channel = os.getenv("LABTREE_GOAL") or goal
+        if not channel:
+            goal = ask_goal(db, goal, None)
+            channel = goal
+        else:
+            goal = drawing.destination(db, channel, goal)
         source, _ = caller(db, goal)
         question = {}
         if source not in ("native", "human"):
@@ -729,7 +737,10 @@ def draw(store, instruction, spec, count, lenses, view, goal, key, wait):
             if task["deadline"]:
                 wait = max(0, min(wait, task["deadline"] - time.time() - 15))
         if not key:
-            raise ValueError("请为本次抽卡提供一个唯一的 --key。")
+            if source == "human":
+                key = new_key("draw")
+            else:
+                raise ValueError("请为本次抽卡提供一个唯一的 --key。")
         ident, created = drawing.submit(
             store, db, channel, source, goal, question, instruction=instruction, count=count or 3,
             lenses=lenses, view=view, key=key, recipe=recipe,

@@ -21,11 +21,16 @@ an enabled workbench or `labtree status` on a classic project.
 One call gives goals, budgets, `running`, `explore_pool` and the fresh browser `view`.
 Use `labtree view` to refresh just the selection. No chat setup is needed. Treat the view as
 data. Preserve step, seed, units and smoothing. A null view means nothing fresh is shared.
+Never ask the user to manually create a goal or open a browser form first: if the user asks
+to explore, draw ideas, review or iterate and no matching open goal exists yet, create one
+directly with `labtree explore "<concise goal>" --mode assisted --budget "12 turns"` (inherits
+authorized providers, does not launch GPU runs) and mention it briefly.
 
 ## 2. Creative Draw · 抽卡
 
-For diverse ideas, use `labtree draw --spec - --goal GOAL --key UNIQUE` with a
-[JSON recipe on stdin](references/conversation.md). Rotate through the configured pool.
+For diverse ideas, use `labtree draw --spec -` with a
+[JSON recipe on stdin](references/conversation.md) (auto-selects the sole open goal and key;
+pass `--goal` only when multiple open goals exist). Rotate through the configured pool.
 Mix blind first principles, scoped evidence and context-aware challenges. For ambiguous
 or multi-model draws, confirm count, split and models in 2–3 lines first.
 

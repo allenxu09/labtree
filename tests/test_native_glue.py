@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from labtree.autonomy import agents, dialogues, goal_chat, observations, scheduler, service
+from labtree.cli import main
 from labtree.autonomy.schema import Access, Idea, Start
 from labtree.autonomy.storage import authorize, database, find, history, record, tasks
 from tests import test_cooperation as fixtures
@@ -162,3 +163,20 @@ class NativeGlueTest(unittest.TestCase):
             record(db, self.mid, "decision", {"blocking": True, "text": "Pending"})
         self.assertIn("待决定", self.invoke(*args, fail=True))
         self.worker.assert_not_called()
+
+    def test_native_draw_auto_selects_goal_key_and_explore_inherits_providers(self):
+        # Fresh native draw works without --goal or --key when one open goal exists
+        self.client.put("/api/autonomy/routing", json={"explore_pool": [{"provider": "codex"}]}).raise_for_status()
+        batch = self.invoke("draw", "Auto goal draw", "-n", "1", "--wait", "0")
+        self.assertEqual(len(batch["cards"]), 1)
+        # explore without explicit --provider inherits project authorized providers
+        res = self.cli.invoke(
+            main,
+            ["--repo", str(self.store.root), "explore", "New auto goal", "--mode", "assisted", "--budget", "6 turns"],
+        )
+        self.assertEqual(res.exit_code, 0, res.output)
+        created = res.output.strip().splitlines()[-1]
+        with database(self.store, write=False) as db:
+            spec = json.loads(find(db, "missions", created)["spec"])
+            self.assertEqual(spec["providers"], self.providers)
+
