@@ -88,7 +88,10 @@ export function sampleCommand(approach: Approach, data: {
     constraints: data.constraints.split('\n').map(line => line.trim()).filter(Boolean),
     context: fresh ? 'fresh' : grouping ? 'review' : data.context, inputs,
     node: fresh || grouping ? null : data.node || null,
-    routes: data.routes,
+    routes: data.routes.map(({inputs:subset, ...route}) => {
+      if (fresh || grouping || !subset) return route;
+      return {...route, inputs:subset.filter(id=>inputs.includes(id))};
+    }),
   };
 }
 

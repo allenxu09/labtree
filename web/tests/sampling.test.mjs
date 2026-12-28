@@ -73,3 +73,19 @@ test('semantic comparison is a deliberate review of selected ideas, separate fro
   assert.equal(sampleIssue('group',1,['codex'],[{kind:'idea'},{kind:'idea'}]),'');
   assert.equal(sampleCommand('independent',data).grouping_review,undefined);
 });
+
+test('per-model subsets never restore deselected evidence or leak into a blind or grouping draw',()=>{
+  const draft={...data,routes:[
+    {provider:'codex',inputs:['idea-a','removed']},
+    {provider:'claude',inputs:[]},
+    {provider:'codex'},
+  ]};
+  const scoped=sampleCommand('inherit',draft);
+  assert.deepEqual(scoped.routes.map(r=>r.inputs),[['idea-a'],[],undefined]);
+  assert.equal(scoped.count,3);
+  for(const approach of ['independent','group']){
+    const draw=sampleCommand(approach,draft);
+    assert.ok(draw.routes.every(r=>!('inputs' in r)));
+    assert.deepEqual(draw.inputs,approach==='independent'?[]:data.inputs);
+  }
+});

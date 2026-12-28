@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
 import { createIdempotencyKey } from '../../autonomy/client';
 import { ObservationCard } from './ObservationCard';
-import { approaches, materialLabel, neutralQuestion, perspectiveOptions, sampleCommand, sampleIssue, type Approach } from '../../autonomy/sampling';
+import { approaches, contexts, materialLabel, neutralQuestion, perspectiveOptions, sampleCommand, sampleIssue, type Approach } from '../../autonomy/sampling';
 import type { ContextMode, DrawPreview, DrawRoute, Provider } from '../../autonomy/types';
 import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
@@ -55,6 +55,8 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
   const materials = grouping ? snapshot.ideas : snapshot.events.filter(e=>e.id!==stored && materialLabel(e)).reverse();
   const selected = materials.filter(e => inputs.includes(e.id));
   const needsCapture = !fresh && !grouping && include && !stored;
+  const available = selected.map(e=>({id:e.id,label:materialLabel(e)}));
+  if (include && material && stored) available.push({id:stored,label:'观察 · '+material.item.title});
   const issue = (needsCapture ? '请先保存选中的观察，或取消引用。' : '') ||
     sampleIssue(approach, count, routes.map(r => r.provider), selected) ||
     (!fresh && selected.length !== inputs.length ? '引用材料已变化，请重新选择。' : '');
@@ -225,9 +227,30 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
           {routes.length>1 && <Button type="button" size="icon" variant="ghost" aria-label={`移除第 ${i+1} 组`}
             onClick={()=>setRoutes(routes.filter((_,j)=>j!==i))}><X size={15}/></Button>}
         </div>
+        {!fresh && !grouping && (available.length>0 || route.inputs!==undefined) && <details className="min-w-0 text-copy-13">
+          <summary className="cursor-pointer text-ink-2">本组引用 · {route.inputs===undefined
+            ? `沿用本批 ${available.length} 项` : `只读评审 · ${available.filter(ref=>route.inputs?.includes(ref.id)).length} 项`}</summary>
+          <p className="mt-1 text-ink-2">单独选择后，本组只读所选材料。即使不选材料，仍会发送目标、题面、必要约束和本组视角。</p>
+          <div className="my-1 max-h-40 overflow-auto overscroll-contain">
+            {available.map(ref=><label key={ref.id} className="flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-1 hover:bg-hover">
+              <input type="checkbox" className="size-4 shrink-0 accent-ink"
+                checked={route.inputs===undefined || route.inputs.includes(ref.id)}
+                onChange={event=>{
+                  const selected=route.inputs ?? available.map(item=>item.id);
+                  updateRoute(i,{inputs:event.target.checked ? [...selected,ref.id] : selected.filter(id=>id!==ref.id)});
+                }}/>
+              <span className="line-clamp-2 break-words" title={ref.label}>{ref.label}</span>
+            </label>)}
+          </div>
+          <div className="flex gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={()=>updateRoute(i,{inputs:[]})}>本组不引用</Button>
+            <Button type="button" size="sm" variant="ghost" disabled={route.inputs===undefined}
+              onClick={()=>updateRoute(i,{inputs:undefined})}>恢复本批设置</Button>
+          </div>
+        </details>}
       </div>)}</div>
       <Button type="button" size="sm" variant="outline" disabled={routes.length>=64}
-        onClick={()=>setRoutes([...routes,{...routes[routes.length-1],perspective:''}])}><Plus size={14}/>添加模型或视角</Button>
+        onClick={()=>setRoutes([...routes,{...routes[routes.length-1],perspective:'',inputs:undefined}])}><Plus size={14}/>添加模型或视角</Button>
     </fieldset>
     <Field label="方法名称（可选，便于对照历史）">
       <input className={control} maxLength={120} value={method} onChange={e=>setMethod(e.target.value)} placeholder={approaches[approach].name}/>
@@ -238,7 +261,10 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
       {items ? <>
         <p role="status" className="font-medium text-ink">已生成 {items.length} 份题面，尚未派发。确认前请核对模型与引用材料。</p>
         {items.map((job,i)=><details key={i} className="min-w-0 border-t border-line pt-2">
-          <summary className="cursor-pointer break-words text-ink">{[i+1,providerName[job.provider],job.model||'工具默认模型',job.effort,job.perspective].filter(Boolean).join(' · ')}</summary>
+          <summary className="cursor-pointer break-words text-ink">{[
+            i+1,providerName[job.provider],job.model||'工具默认模型',job.effort,contexts[job.context],
+            job.context!=='fresh' && job.inputs && '引用 '+job.inputs.length+' 项',job.perspective,
+          ].filter(Boolean).join(' · ')}</summary>
           <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-inset p-3 text-xs [overflow-wrap:anywhere]">{job.prompt}</pre>
         </details>)}
       </> : !isDemo && <p>{fresh ? '独立抽卡只发送问题、约束和各自视角。' : ''}预览不调用模型，也不占用回合。</p>}
