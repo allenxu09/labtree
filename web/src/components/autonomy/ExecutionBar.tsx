@@ -178,7 +178,10 @@ export function ExecutionBar({
   }
   const ids=new Set([...(snapshot.thread?.versions??[]),...(spec.scope?.nodes??[]),...tasks.map(t=>t.node)]);
   const related=nodes.filter(n=>project || ids.has(n.id) || n.id===focus).reverse();
-  const goalTitle=manager?.index.missions.find(g=>g.id===workspaceGoal)?.spec.goal;
+  const drawGoal=manager?.index.missions.find(g=>g.id===workspaceGoal);
+  const goalTitle=drawGoal?.spec.goal;
+  const canSample=drawGoal&&['discussion','active'].includes(drawGoal.state)&&drawGoal.spec.mode!=='manual'&&
+    drawGoal.spec.providers.some(p=>manager?.index.providers.includes(p));
   const different=manager&&workspaceGoal&&!manager.current?.goals.includes(workspaceGoal);
   const title=manager?.current?.title || (project?'对话':spec.goal);
   const recipient=message?.id??'lead';
@@ -547,6 +550,8 @@ export function ExecutionBar({
               {manager&&<>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('list')}><History size={14}/>全部对话</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('edit')}>标题与分类</button>
+                {canSample&&<button type="button" className="lt-menu-item" title={'当前目标 · '+goalTitle}
+                  onClick={()=>onOrchestrate({kind:'sample',approach:'independent',mission:workspaceGoal})}>创意抽卡</button>}
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('work')}>协作记录</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('rules')}>子 Agent 分工</button>
                 <button type="button" className="lt-menu-item" onClick={()=>manager.show('switch')}>切换负责人</button>
