@@ -17,6 +17,7 @@ from labtree.store import LabTreeStore
 
 USAGE = ("requests", "input_tokens", "output_tokens", "cached_input_tokens", "cost_usd")
 TIMING = ("submitted_seconds", "first_text_seconds", "elapsed_seconds")
+AUDIT = ("repeated_work", "misattributions", "human_interventions")
 
 
 def _number(value):
@@ -94,6 +95,15 @@ def recorded(store, db, mid):
             ],
         })
 
+    # Time to a conclusion requires an actual, still-valid verification, not a confident reply.
+    checked = [events[i["verification"]]["created"] for i in ideas
+               if i["outcome"] in ("verified", "refuted") and i["evidence"] and i["protocol"]]
+    first = min(checked) if checked else None
+    timing["first_verified_conclusion_seconds"] = (
+        round(first - start, 4) if first is not None and start is not None and first >= start else None
+    )
+    compute = view["usage"]["round_gpu"]
+    worker_ids = {j["id"] for j in jobs if j["kind"] == "agent"}
     managed = _totals([j["usage"] for j in agents])
     # Public native receipts cannot establish the number or cost of hidden child calls.
     return {
@@ -108,6 +118,9 @@ def recorded(store, db, mid):
         "native_results": [{"id": e["id"], "provider": e["body"]["provider"], "self_reported": True,
                             "text": e["body"]["text"], "evidence": e["body"].get("evidence", [])} for e in native],
         "task_ids": [j["id"] for j in jobs],
+        "managed_compute": {"gpu_seconds": compute["seconds"], "estimated_usd": compute["estimated_usd"]},
+        "worker_models": sorted({(e["body"]["provider"], e["body"].get("model","")) for e in events.values()
+                                 if e["kind"] == "provider" and e["body"]["task"] in worker_ids}),
         "managed_usage": managed, "usage": _totals([]) if native else managed,
         "timing": timing, "proposals": len(view["ideas"]),
         "mechanisms": len(strategy["mechanisms"]), "testable": ideas,
@@ -142,7 +155,7 @@ def public_report(path):
     }
 
 
-def compare(rows, *, fixed=False):
+def compare(rows, *, fixed=False, audit=None):
     problems = []
     if fixed:
         problems.append("fixed replay, unsuitable for model performance or cost claims")
@@ -159,10 +172,11 @@ def compare(rows, *, fixed=False):
     for mode, row in rows.items():
         managed = row["tasks"].get("agent", 0)
         receipts = len(row["native_results"])
+        routes = row.get("worker_models") or row["providers"]
         if mode in ("skill", "native"):
             if managed or (mode == "native") != bool(receipts):
                 problems.append(f"{mode}: missing or conflicting native receipts")
-        elif not managed or receipts or (mode == "mixed") != (len(row["providers"]) > 1):
+        elif not managed or receipts or (mode == "mixed") != (len(routes) > 1):
             problems.append(f"{mode}: provider or assignment mismatch")
         if not row["providers"] or (not row["tasks"] and row["source"] == "labtree" and not receipts):
             problems.append(f"{mode}: no recorded execution")
@@ -171,6 +185,18 @@ def compare(rows, *, fixed=False):
         times = [timing[k] for k in TIMING if timing[k] is not None]
         if times != sorted(times) or any(t < 0 for t in times):
             problems.append(f"{mode}: inconsistent timestamps")
+        # Independent proposals can share a mechanism. Count repeat work and attribution
+        # mistakes only when a human review names the affected public evidence.
+        notes = (audit or {}).get(row["id"], {})
+        row["review"] = {}
+        for key in AUDIT:
+            refs = notes.get(key)
+            if refs is not None and (not isinstance(refs, list) or not all(
+                isinstance(ref, str) and ref.strip() for ref in refs
+            )):
+                raise ValueError(f"{mode}.{key} must contain a list of public evidence IDs")
+            row["review"][key] = None if refs is None else list(dict.fromkeys(refs))
+        row["review_counts"] = {key: len(refs) if refs is not None else None for key, refs in row["review"].items()}
         ideas = row["testable"]
         row["counts"] = None if ideas is None else {
             "testable": len(ideas),
@@ -181,6 +207,8 @@ def compare(rows, *, fixed=False):
         key: not problems and all(row[section][key] is not None for row in rows.values())
         for section, keys in (("usage", USAGE), ("timing", TIMING)) for key in keys
     }
+    for key in AUDIT:
+        eligible[key] = not problems and all(row["review"][key] is not None for row in rows.values())
     eligible["testable"] = not problems and all(row["counts"] is not None for row in rows.values())
     protocols = {idea.get("protocol") for row in rows.values() for idea in row["testable"] or []}
     eligible["verification"] = (
@@ -188,6 +216,9 @@ def compare(rows, *, fixed=False):
         and all(row["source"] == "labtree" and row["testable"] and
                 all(idea["outcome"] in ("verified", "refuted") for idea in row["testable"])
                 for row in rows.values())
+    )
+    eligible["first_verified_conclusion_seconds"] = eligible["verification"] and all(
+        row["timing"].get("first_verified_conclusion_seconds") is not None for row in rows.values()
     )
     return {
         "source": "fixed_replay" if fixed else "records",
@@ -207,7 +238,9 @@ def compare(rows, *, fixed=False):
 @click.option("--single", required=True, help="Single-provider LabTree goal ID")
 @click.option("--mixed", required=True, help="Mixed-provider LabTree goal ID")
 @click.option("--fixed", is_flag=True, help="Mark all inputs as synthetic replay, never a real comparison.")
-def main(repo, fixed, **sources):
+@click.option("--audit", type=click.Path(path_type=Path, exists=True, dir_okay=False),
+              help="Optional human-reviewed evidence IDs by record and error/intervention type.")
+def main(repo, fixed, audit, **sources):
     """Read four existing workflows and print the evidence and comparability of each measure."""
     store = LabTreeStore(repo)
     if not (store.dir / "runtime.db").is_file():
@@ -219,7 +252,12 @@ def main(repo, fixed, **sources):
                 else recorded(store, db, value)
                 for mode, value in sources.items()
             }
-        click.echo(json.dumps(compare(rows, fixed=fixed), ensure_ascii=False, indent=2))
+        notes = json.loads(audit.read_text()) if audit else {}
+        if not isinstance(notes, dict) or any(not isinstance(v, dict) for v in notes.values()):
+            raise ValueError("Expected a review object keyed by record ID")
+        if notes.keys() - {row["id"] for row in rows.values()}:
+            raise ValueError("Review references a record outside the selected comparison")
+        click.echo(json.dumps(compare(rows, fixed=fixed, audit=notes), ensure_ascii=False, indent=2))
     except (ValueError, KeyError, OSError, TypeError) as exc:
         raise click.ClickException(str(exc)) from exc
 

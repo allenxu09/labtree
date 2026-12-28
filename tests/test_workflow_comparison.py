@@ -92,6 +92,17 @@ class WorkflowComparison(unittest.TestCase):
             }
         report = workflows.compare(rows)
         self.assertTrue(report["comparable"]["cost_usd"])
+        self.assertIsNone(rows["skill"]["review"]["misattributions"])
+        self.assertFalse(report["comparable"]["misattributions"])
+        audit = {r["id"]: {"misattributions": []} for r in rows.values()}
+        audit["mixed"]["misattributions"] = ["event-a","event-a"]
+        rows["mixed"]["worker_models"] = [("agy", "first"), ("agy", "second")]
+        reviewed = workflows.compare(rows, audit=audit)
+        self.assertTrue(reviewed["comparable"]["misattributions"])
+        self.assertEqual(reviewed["workflows"]["mixed"]["review"]["misattributions"], ["event-a"])
+        self.assertFalse(reviewed["comparable"]["human_interventions"])
+        self.assertEqual(rows["mixed"]["review_counts"]["misattributions"], 1)
+        self.assertIsNone(rows["mixed"]["review_counts"]["human_interventions"])
         self.assertFalse(report["comparable"]["input_tokens"])
         self.assertFalse(report["comparable"]["verification"])
         for row in rows.values():

@@ -44,6 +44,16 @@ python -m examples.workflow_comparison --repo "$PROJECT" \
 
 原生单工具组省略 `native_results`。只有工具提供覆盖全部子任务的汇总时，才填写 `"includes_children": true`。可提供的用量字段为 `requests`、`input_tokens`、`output_tokens`、`cached_input_tokens` 和 `cost_usd`。公开 JSON 的结论一律标记为自报，不能替代有证据的验证记录。
 
+## 核验时间与人工复核
+
+当提案已有同协议、可追溯且仍有效的验证或证伪记录，`timing.first_verified_conclusion_seconds` 记录从提问到首个有效结论的时间。四组验证条件不一致时不作横向比较。计算资源单列在 `managed_compute`，只包含 LabTree 调度的 GPU 秒数和按已配置费率计算的估价。客户端自行运行的任务不计入其中。
+
+如已完成人工复核，为同一命令加 `--audit review.json`。各记录使用原目标 ID 或自报文件的 ID，下面仅示意一条。每次重复工作、错误归因或人工介入以一个对应的公开记录 ID 标记。相同 ID 只记一次，空数组表示已核对且未发现，缺项为未知。四组都复核过的字段才会标记为可比。机制相近、意见不同、正常并行验证均不能直接推断为重复工作。
+
+```json
+{"mission-example":{"repeated_work":["agent-example"],"misattributions":[],"human_interventions":["reply-example"]}}
+```
+
 ## 离线检查
 
 运行 `python -m unittest tests.test_workflow_comparison` 可用临时项目回放四组固定脚本。处理其他固定回放记录时加 `--fixed`，输出会标记为 `fixed_replay` 并关闭各项横向比较。固定脚本只检验记录和计算流程，无法反映模型速度、费用或创造力。
