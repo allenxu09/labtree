@@ -294,8 +294,17 @@ def summarize(view):
                 "outcomes": dict(count),
             }
         )
+    from .insights import similar_mechanisms
+
+    counts = Counter(v["mechanism"] or "未分类" for v in states.values())
     return {
         "ideas": states,
         "batches": batches,
-        "mechanisms": dict(Counter(v["mechanism"] or "未分类" for v in states.values())),
+        "mechanisms": dict(counts),
+        "candidates": similar_mechanisms(ideas, states),
+        "minority": [
+            ident for ident, v in states.items()
+            if v["mechanism"] and counts[v["mechanism"]] == 1
+            and v["status"] in ("untested", "insufficient", "recheck", "implementation_failed")
+        ],
     }

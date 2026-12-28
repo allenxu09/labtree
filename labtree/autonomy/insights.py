@@ -20,6 +20,59 @@ def terms(text):
     }
 
 
+def similar_mechanisms(ideas, states, limit=12):
+    """Only surface a comparison. A shared name, prediction or test cannot establish equivalence."""
+    groups = defaultdict(list)
+    for ident, state in states.items():
+        if state["mechanism"]:
+            groups[state["mechanism"]].append(ideas[ident]["body"])
+    words = {}
+    index = defaultdict(list)
+    matches = {}
+    for name, members in groups.items():
+        label = exploration.normalize(name)
+        words[name] = terms(label)
+        signals = {("word", w) for w in words[name]}
+        for alias in {label, *(exploration.normalize(m["mechanism"]) for m in members)}:
+            compact = re.sub(r"[\W_]+", "", alias)
+            if compact:
+                signals.add(("alias", compact))
+            parts = re.findall(r"[a-z0-9]+", alias)
+            if len(parts) > 1:
+                signals.add(("alias", "".join(word[0] for word in parts)))
+            for short in re.findall(r"\(([^()]+)\)", alias):
+                signals.add(("alias", short.strip()))
+        for field in ("prediction", "probe"):
+            for member in members:
+                text = exploration.normalize(member.get(field, ""))
+                if len(text) >= 4:
+                    signals.add((field, text))
+        for kind, value in sorted(signals):
+            key = kind, value
+            # Compare at most a few neighbours per shared term even in large pools.
+            for other in index[key][-6:]:
+                if kind == "word":
+                    shared = words[name] & words[other]
+                    if len(shared) < 2 or 4 * len(shared) < len(words[name]) + len(words[other]):
+                        continue
+                    score, reason = 1, "机制名称共有词语 " + "、".join(sorted(shared)[:4])
+                else:
+                    reason = {
+                        "alias": "名称、缩写或曾用分类相同",
+                        "prediction": "预测相同",
+                        "probe": "验证方法相同",
+                    }[kind] + " · " + value[:80]
+                    score = 3 if kind == "alias" else 2
+                pair = (other, name)
+                if pair not in matches or score > matches[pair][0]:
+                    matches[pair] = score, reason
+            index[key].append(name)
+    return [
+        {"left": left, "right": right, "reason": reason}
+        for (left, right), (_, reason) in sorted(matches.items(), key=lambda x: -x[1][0])[:limit]
+    ]
+
+
 def recall(entries, text, node, limit=12):
     """Prefer relevant evidence and the assigned branch. Retain a few recent updates."""
     words = terms(text)

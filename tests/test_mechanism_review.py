@@ -31,3 +31,24 @@ class MechanismReviewTest(unittest.TestCase):
         self.start()
         with self.assertRaisesRegex(ValueError, "同一目标"):
             self.send("regroup", undo=change, reason="Different goal")
+
+    def test_local_candidates_explain_matches_and_leave_untested_ideas_visible(self):
+        first = self.send("idea", text="Expand", mechanism="Chain of Thought")
+        second = self.send("idea", text="Reason", mechanism="CoT")
+        self.send("idea", text="Scale", mechanism="拓宽底座", prediction="倾角超过 20 度")
+        self.send("idea", text="Scale differently", mechanism="加宽底座")
+        self.send("idea", text="Mass", mechanism="降低重心", prediction="倾角超过 20 度")
+        self.send("idea", text="Unclassified", mechanism=" 未分类 ")
+        before = self.state()["events"]
+        pool = self.pool()
+        reasons = {(c["left"], c["right"]): c["reason"] for c in pool["candidates"]}
+        self.assertIn("缩写", reasons["Chain of Thought", "CoT"])
+        self.assertIn("底座", reasons["拓宽底座", "加宽底座"])
+        self.assertIn("预测相同", reasons["拓宽底座", "降低重心"])
+        self.assertEqual(len(pool["minority"]), 5)
+        self.assertEqual(self.state()["events"], before)
+        self.send("regroup", ideas=[first, second], mechanism="CoT", reason="Acronym")
+        self.assertNotIn(first, self.pool()["minority"])
+        self.assertEqual(len(self.pool()["ideas"]), 6)
+        self.send("idea", text="A new spelling", mechanism="Chain of Thought")
+        self.assertTrue(any("曾用分类" in c["reason"] for c in self.pool()["candidates"]))

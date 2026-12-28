@@ -402,6 +402,8 @@ export interface Exploration {
   ideas:Record<string,{mechanism:string;status:Outcome|'untested'|'recheck';ref?:string;text?:string}>;
   batches:Draw[];
   mechanisms:Record<string,number>;
+  candidates?: {left:string; right:string; reason:string}[];
+  minority?: string[];
 }
 
 export interface MissionSnapshot {
