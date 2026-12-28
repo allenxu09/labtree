@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 import { ArrowDown, ArrowUp, AtSign, Bot, ChartNoAxesCombined, Check, ChevronDown, ChevronRight,
   CircleStop, Ellipsis, GitBranch, History, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Pin, PinOff, Plus, X } from 'lucide-react';
 import type { NativeHandoff } from './AgentChatLink';
+import { LiveReply } from './LiveReply';
 import { ObservationCard } from './ObservationCard';
 import { createIdempotencyKey } from '../../autonomy/client';
 import type { Observation } from '../../lib/observation';
@@ -435,7 +436,9 @@ export function ExecutionBar({
             {event.body.targets?.length>0&&<span className="text-xs text-ink-2">
               {event.body.targets.map((id:string)=>'@'+(titles.get(id)||id)).join(' · ')}
             </span>}
-            {ongoing&&<span className="flex items-center gap-2 text-copy-13 text-ink-2">
+            {ongoing&&task.state==='running'&&manager?.client&&task.kind==='lead'&&['discuss','suggest'].includes(event.body.intent)?
+              <LiveReply key={task.id} task={task} client={manager.client} tools={calls??[]} inspect={()=>inspect(task.id)}/>:
+              ongoing&&<span className="flex items-center gap-2 text-copy-13 text-ink-2">
               {task.state!=='unknown'&&<LoaderCircle size={14} className="animate-spin"/>}
               {task.state==='running'?(calls?.length?'已调用 '+calls.at(-1):'Lead 正在处理…'):queued?'等待上一条回复':TASK_STATE_META[task.state].label}
               {queued?<button className="hover:underline" onClick={()=>onRequestControl('stop',{task:task.id})}>取消排队</button>:

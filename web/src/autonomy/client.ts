@@ -18,6 +18,13 @@ import type {
   TaskContextResponse,
 } from './types';
 
+export interface LiveText {
+  text:string;
+  tools:number;
+  submitted_seconds?:number;
+  first_text_seconds?:number;
+}
+
 export class AutonomyApiError extends Error {
   status: number;
   detail: string;
@@ -260,6 +267,14 @@ export class AutonomyClient {
       { headers: buildHeaders(this.token), cache: 'no-store' },
     );
     if (!res.ok) throw await parseError(res);
+    return res.json();
+  }
+
+  async liveText(mid:string,id:string,signal:AbortSignal):Promise<LiveText|null> {
+    const res=await fetch(this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/tasks/'+encodeURIComponent(id)+'/live',{
+      headers:buildHeaders(this.token),cache:'no-store',signal,
+    });
+    if(!res.ok) throw await parseError(res);
     return res.json();
   }
 
