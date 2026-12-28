@@ -596,7 +596,7 @@ const ChartPlot = memo(function ChartPlot({
               />
               <Tooltip
                 cursor={TOOLTIP_CURSOR}
-                content={({ active, payload, label }) => {
+                content={({ active, payload, label, viewBox }) => {
                   if (!active || !payload || payload.length === 0) return null;
                   const items = payload.filter(
                     (item) =>
@@ -606,7 +606,7 @@ const ChartPlot = memo(function ChartPlot({
                   );
                   if (items.length === 0) return null;
                   return (
-                    <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-2.5 py-1.5 shadow-sm font-mono text-[11px] tabular-nums">
+                    <div style={{ maxWidth:viewBox?.width }} className="rounded-md border border-[#E5E8EB] bg-white/95 px-2.5 py-1.5 shadow-sm font-mono text-[11px] tabular-nums">
                       <div className="mb-1 text-[#6B7280]">step {label}</div>
                       <div className="space-y-0.5">
                         {items.map((item) => (
@@ -614,14 +614,14 @@ const ChartPlot = memo(function ChartPlot({
                             key={String(item.dataKey)}
                             className="flex items-center justify-between gap-3 leading-4"
                           >
-                            <span className="flex items-center gap-1.5 text-[#4B5563]">
+                            <span className="flex min-w-0 items-center gap-1.5 text-[#4B5563]">
                               <span
                                 className="h-1.5 w-1.5 rounded-full shrink-0"
                                 style={{ backgroundColor: item.color || '#528d59' }}
                               />
                               <span className="max-w-[140px] truncate">{item.name}</span>
                             </span>
-                            <span className="font-semibold text-[#111827]">
+                            <span className="shrink-0 whitespace-nowrap font-semibold text-[#111827]">
                               {fmtNum(Number(item.value), ch.unit)}
                             </span>
                           </div>
@@ -631,7 +631,7 @@ const ChartPlot = memo(function ChartPlot({
                             key={`tip-b-${b.id}`}
                             className="flex items-center justify-between gap-3 border-t border-[#F0F2F5] pt-0.5 leading-4 text-[#6B7280]"
                           >
-                            <span className="flex items-center gap-1.5">
+                            <span className="flex min-w-0 items-center gap-1.5">
                               <span
                                 className="inline-block w-2 border-t border-dashed shrink-0"
                                 style={{ borderColor: b.color }}
@@ -855,7 +855,7 @@ export const SwanCharts = memo(function SwanCharts({
 
   const logScale = scaleMode === 'log';
   const scope = JSON.stringify([node.id, source, seriesControls.seriesMode, [...visibleIds].sort(), chartSearch, collapsedGroups]);
-  const previous = useRef<string>();
+  const previous = useRef<{key:string; point:ChartPin; metric:string; smoothing:number; logScale:boolean}>();
   const listener = useRef(onSelection);
   listener.current = onSelection;
   const clear = useCallback(() => {
@@ -872,10 +872,19 @@ export const SwanCharts = memo(function SwanCharts({
     const item = result?.observation;
     if (!item) return clear();
     const key = JSON.stringify({ ...item, observedAt:undefined });
-    if (key === previous.current) return;
-    previous.current = key;
+    if (key === previous.current?.key) return;
+    previous.current = {key, point, metric:metric.key, smoothing:item.smoothing ?? 0, logScale};
     listener.current(item);
   }, [node,source,seriesControls.seriesMode,visibleSeries,runs,runSeries,smoothing,logScale,seriesLabel,clear]);
+  useEffect(() => {
+    const last = previous.current;
+    if (!last) return;
+    const metric = metrics.find(m => m.key === last.metric);
+    if (!metric) return clear();
+    if (last.logScale !== logScale || last.smoothing !== (isMetricSmoothed(metric) ? smoothing : 0)) {
+      inspect(metric, last.point);
+    }
+  }, [metrics, smoothing, logScale, inspect, clear]);
 
   const groups = useMemo(() => {
     const q = chartSearch.trim().toLowerCase();
@@ -1246,7 +1255,7 @@ function ExpandedChart({
               />
               <Tooltip
                 cursor={{ stroke: '#9CA3AF', strokeWidth: 1 }}
-                content={({ active, payload, label }) => {
+                content={({ active, payload, label, viewBox }) => {
                   if (!active || !payload || payload.length === 0) return null;
                   const items = payload.filter(
                     (item) =>
@@ -1256,22 +1265,22 @@ function ExpandedChart({
                   );
                   if (items.length === 0) return null;
                   return (
-                    <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-3 py-2 shadow-sm font-mono text-[12px] tabular-nums">
+                    <div style={{ maxWidth:viewBox?.width }} className="rounded-md border border-[#E5E8EB] bg-white/95 px-3 py-2 shadow-sm font-mono text-[12px] tabular-nums">
                       <div className="mb-1 text-[#6B7280]">step {label}</div>
                       <div className="space-y-1">
                         {items.map((item) => (
                           <div
                             key={String(item.dataKey)}
-                            className="flex items-center justify-between gap-5 leading-4"
+                            className="flex items-center justify-between gap-2 leading-4 sm:gap-5"
                           >
-                            <span className="flex items-center gap-1.5 text-[#4B5563]">
+                            <span className="flex min-w-0 items-center gap-1.5 text-[#4B5563]">
                               <span
                                 className="h-2 w-2 rounded-full shrink-0"
                                 style={{ backgroundColor: item.color || '#528d59' }}
                               />
                               <span className="max-w-[220px] truncate">{item.name}</span>
                             </span>
-                            <span className="font-semibold text-[#111827]">
+                            <span className="shrink-0 whitespace-nowrap font-semibold text-[#111827]">
                               {fmtNum(Number(item.value), ch.unit)}
                             </span>
                           </div>
