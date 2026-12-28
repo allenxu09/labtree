@@ -120,6 +120,7 @@ class ExperimentDiscovery(unittest.TestCase):
 
     def test_project_summary_tracks_archived_versions_and_independent_metric_definitions(self):
         from fastapi.testclient import TestClient
+
         from labtree.server import create_app
         from labtree.store import LabTreeStore
 

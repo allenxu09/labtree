@@ -118,7 +118,7 @@ def public_report(path):
     """Read only explicit native receipts, never conversation files or provider histories."""
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("usage", {}), dict):
-        raise ValueError("Expected a public JSON object with optional usage")
+        raise TypeError("Expected a public JSON object with optional usage")
     receipts = data.get("native_results", [])
     complete = not receipts or data.get("includes_children") is True
     return {

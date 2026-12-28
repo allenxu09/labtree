@@ -94,7 +94,7 @@ def discover_runs(source: Path) -> list[ExperimentRun]:
         arm = parts[-2] if len(parts) >= 2 else directory.name
         seed = config.get("seed", summary.get("seed"))
         if not isinstance(seed, (str, int)) or isinstance(seed, bool):
-            match = re.fullmatch(r"(?:s(?:eed)?[_-]?)?(\d+)", directory.name, re.I)
+            match = re.fullmatch(r"(?:s(?:eed)?[_-]?)?(\d+)", directory.name, re.IGNORECASE)
             seed = match[1] if match and len(parts) >= 2 else ""
         runs.append(ExperimentRun(
             directory, regime, arm, str(seed), config, summary,

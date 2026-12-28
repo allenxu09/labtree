@@ -10,12 +10,11 @@ from typing import Any
 from labtree.experiment_runs import ExperimentRun
 from labtree.models import MetricSpec
 
-
 # Methods may have different hyperparameters, but their evaluation must be the same.
 PROTOCOL = re.compile(
     r"(^|_)(eval|evaluation|validation|test|dataset|data|splits?|task|benchmark|model|"
     r"layer|layers|fpr|threshold|thr|steps|epochs|version|samples|temperature|top_p|top_k|"
-    r"tokens|protocol|scorer|decoding|precision|metric|limit|regime)(_|$)", re.I
+    r"tokens|protocol|scorer|decoding|precision|metric|limit|regime)(_|$)", re.IGNORECASE
 )
 
 

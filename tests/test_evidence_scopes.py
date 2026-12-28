@@ -1,7 +1,7 @@
 """Evidence should cross a role boundary only when selected."""
 
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 from labtree.autonomy import agents, continuity, dialogues, progress, service, workspace
 from labtree.autonomy.schema import Access, Dispatch, Sample

@@ -125,6 +125,7 @@ class ObservationTest(unittest.TestCase):
 
     def test_linked_view_is_transient_scoped_and_saved_only_on_a_question(self):
         from unittest.mock import patch
+
         from labtree.autonomy import goal_chat
 
         with patch.object(goal_chat.shutil, "which", return_value="/example/bin/agy"):

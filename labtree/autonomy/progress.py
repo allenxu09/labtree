@@ -15,7 +15,7 @@ from labtree.metrics import (
 from labtree.store import now_bj_iso
 
 from . import dialogues, observations, routing
-from .storage import encode, home, mission, operator, rows
+from .storage import home, mission, operator, rows
 
 
 def record_tool(store, name):

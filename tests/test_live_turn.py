@@ -8,8 +8,8 @@ import unittest
 from types import SimpleNamespace
 
 from labtree.autonomy import codex_rpc, live
-from labtree.autonomy.storage import authorize
 from labtree.autonomy.schema import Access
+from labtree.autonomy.storage import authorize
 from tests import test_autonomy as fixtures
 from tests.test_terminal_chat import AGY
 

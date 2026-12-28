@@ -6,7 +6,12 @@ import math
 import re
 
 from labtree.experiment_runs import discover_runs
-from labtree.metrics import _flatten_dict, _resolve_path, effective_node_config, load_curves_from_dir
+from labtree.metrics import (
+    _flatten_dict,
+    _resolve_path,
+    effective_node_config,
+    load_curves_from_dir,
+)
 from labtree.models import MetricSpec
 
 
@@ -89,14 +94,14 @@ def _parameters(config):
     result = {}
     for key, value in _flatten_dict(config).items():
         if not re.fullmatch(r"[\w./-]+", key) or re.search(
-            r"password|passwd|secret|auth|credential|cookie|private|command|cmd|path|dir$|token$|api.?key|access.?key", key, re.I
+            r"password|passwd|secret|auth|credential|cookie|private|command|cmd|path|dir$|token$|api.?key|access.?key", key, re.IGNORECASE
         ):
             continue
-        if isinstance(value, (int, float)) and math.isfinite(value):
-            result[key] = value
-        elif isinstance(value, str) and re.fullmatch(r"[\w.-]{1,64}", value) and re.search(
+        number = isinstance(value, (int, float)) and math.isfinite(value)
+        label = isinstance(value, str) and re.fullmatch(r"[\w.-]{1,64}", value) and re.search(
             r"(^|[/_])(arm|method|optimizer|model|dataset|benchmark|split|mode|type|version|precision|fpr_key|protocol)$", key
-        ):
+        )
+        if number or label:
             result[key] = value
     return result
 
