@@ -1,4 +1,4 @@
-import type { CurveSeries, GpuEvalSnapshot, GpuWorker, MetricSpec, MetricRow } from '../types';
+import type { CurveResponse, CurveSeries, GpuEvalSnapshot, GpuWorker, MetricSpec, MetricRow } from '../types';
 
 // Keep the direction when a short English alias repeats a Chinese metric name.
 export function metricLabel(label: string) {
@@ -40,16 +40,27 @@ export function methodMatcher(methods: Method[]) {
 export function experimentRows(
   recorded: MetricRow[], series: CurveSeries[], columns: MetricSpec[],
   matches: (a: Method, b: Method) => boolean, includeTraces: boolean,
+  runs: CurveResponse['runs'] = [],
 ) {
-  const rows = recorded.map(row => ({ row, curveOnly: false, series: series.find(s => matches(row,s)) }));
+  const rows: {
+    row: MetricRow; curveOnly: boolean; series?: CurveSeries;
+    source: 'recorded' | 'summary' | 'trace' | 'pending';
+  }[] = recorded.map(row => ({
+    row, curveOnly: false, series: series.find(s => matches(row, s)), source: 'recorded',
+  }));
   if (!includeTraces) return rows;
-  for (const s of series) {
-    if (recorded.some(r => matches(r,s))) continue;
-    const last = evaluations(columns, s).at(-1);
+  for (const method of [...series, ...runs]) {
+    if (rows.some(({row}) => matches(row, method))) continue;
+    const trace = series.find(s => matches(method, s));
+    const completed = runs.filter(r => matches(method, r) && r.completed && r.summary && Object.keys(r.summary).length);
+    // A set of seeds needs the server's aggregate. Never promote the first seed to the group.
+    const summary = completed.length === 1 ? completed[0].summary : undefined;
+    const last = evaluations(columns, trace).at(-1);
     rows.push({
-      row: { arm: s.arm, regime: s.regime, values: last?.values ?? {} },
-      curveOnly: true,
-      series: s,
+      row: { arm: method.arm, regime: method.regime, values: summary ?? last?.values ?? {} },
+      curveOnly: !summary,
+      series: trace,
+      source: summary ? 'summary' : trace ? 'trace' : 'pending',
     });
   }
   return rows;

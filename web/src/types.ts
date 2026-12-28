@@ -316,6 +316,8 @@ export interface CurveResponse {
     last_step: number;
     values: Record<string, number | null>;
     primary_val?: number | null;
+    summary?: Record<string, number>;
+    status?: 'completed' | 'failed' | 'partial' | 'pending';
     completed: boolean;
     updated_at: string;
     config?: Record<string, string | number | boolean>;
