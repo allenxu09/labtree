@@ -156,3 +156,44 @@ class SamplingTest(unittest.TestCase):
         self.assertIn("Only in this conversation", prompt)
         self.mid = goal
         self.assertFalse(self.state()["tasks"])
+
+    def test_explicit_observation_copy_is_scoped_and_reaches_only_confirmed_inherited_draws(self):
+        self.store.add_node(node_id="v1", title="Bird")
+        item = {
+            "kind": "chart", "node": "v1", "title": "Tilt", "summary": "Seed 4",
+            "facts": ["19.83 degrees"], "observedAt": "2026-12-28T06:00:00Z", "steps": [23],
+        }
+        client = self.project_client()
+        api = "/api/autonomy/missions/"
+        original = self.mid
+        path = api + original + "/observations"
+        source = client.post(path, json={"thread": original, "item": item}).json()["id"]
+        reused = client.post(path, json={"goal": original, "source": source, "item": item})
+        self.assertEqual(reused.json(), {"id": source})
+        self.assertEqual(len([e for e in self.state()["events"] if e["kind"] == "observation"]), 1)
+        self.send("message", text="Private unrelated note", targets=["someone"])
+        self.start(providers=self.providers)
+        path = api + self.mid + "/observations"
+        copy = {"source": source, "item": item, "goal": self.mid}
+        for invalid in ({"goal": original}, {"source": "observation-unknown"},
+                        {"item": item | {"facts": ["modified"]}}, {"thread": self.mid}):
+            self.assertEqual(client.post(path, json=copy | invalid).status_code, 409)
+        self.assertFalse(any(e["kind"] == "observation" for e in self.state()["events"]))
+        saved = client.post(path, json=copy, headers={"Idempotency-Key": "copy"}).json()["id"]
+        self.assertNotEqual(saved, source)
+        self.assertEqual(client.post(path, json=copy, headers={"Idempotency-Key": "copy"}).json()["id"], saved)
+        self.assertEqual(client.get(path + "/" + saved).json()["refs"], [source])
+        endpoint = "/api/autonomy/sample/preview?mission_id=" + self.mid
+        spec = {"instruction": "Explain", "count": 1, "providers": ["codex"]}
+        self.assertNotIn("19.83", client.post(endpoint, json=spec).json()[0]["prompt"])
+        with_ref = spec | {"context": "focused", "node": "v1", "inputs": [saved]}
+        self.assertEqual(client.post(endpoint, json=with_ref | {"inputs": [source]}).status_code, 409)
+        preview, = client.post(endpoint, json=with_ref).json()
+        self.assertIn("19.83", preview["prompt"])
+        self.assertNotIn("Private unrelated note", preview["prompt"])
+        self.assertFalse(self.state()["tasks"])
+        self.send("sample", **with_ref, confirmations=[preview["signature"]])
+        job, = self.state()["tasks"]
+        self.assertEqual(job["request"]["inputs"], [saved])
+        with database(self.store, write=False) as db:
+            self.assertEqual(agents.prompt(self.store, db, find(db, "tasks", job["id"])), preview["prompt"])

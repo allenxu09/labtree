@@ -37,7 +37,9 @@ class Observation(Model):
 
 
 class Capture(Model):
-    thread: ID
+    thread: ID | None = None
+    goal: ID | None = None
+    source: ID | None = None
     item: Observation
 
 
@@ -52,11 +54,26 @@ def resolve(db, mid, ident, focus=None):
 
 
 def capture(store, db, mid, request, receipt=None):
-    thread = dialogues.get(db, request.thread)
-    if thread["channel"] != mid or thread.get("archived"):
-        raise ValueError("对话已切换或归档，请重新选择。")
+    if request.thread:
+        thread = dialogues.get(db, request.thread)
+        if request.goal or request.source or thread["channel"] != mid or thread.get("archived"):
+            raise ValueError("对话已切换或归档，请重新选择。")
+    elif request.goal != mid or dialogues.hidden(mid):
+        raise ValueError("请选择保存观察的目标。")
     mission(db, mid)
     body = request.item.model_dump(exclude_none=True, exclude_unset=True)
+    existing = None
+    if request.source:
+        original = find(db, "journal", request.source)
+        if original["kind"] != "observation" or json.loads(original["body"]) != body:
+            raise ValueError("观察内容与原记录不一致，请重新选择。")
+        if original["mission"] == mid:
+            existing = request.source
+        else:
+            # Copy the selected facts only. A reference never grants access to the source conversation.
+            body["refs"] = list(dict.fromkeys([*body.get("refs", []), request.source]))
+            if len(body["refs"]) > 64:
+                raise ValueError("观察的来源过多，请缩小引用范围。")
     if not store.get_node(body["node"]):
         raise ValueError("当前项目没有这个版本。")
     payload = encode(body)
@@ -69,7 +86,7 @@ def capture(store, db, mid, request, receipt=None):
             if prior["command"] != payload:
                 raise ValueError("同一请求不能保存不同的观察记录。")
             return prior["result"]
-    ident = record(db, mid, "observation", body)
+    ident = existing or record(db, mid, "observation", body)
     if receipt:
         db.execute("INSERT INTO receipts VALUES(?,?,?,?)", (mid, key, payload, ident))
     return ident
