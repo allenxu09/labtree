@@ -142,3 +142,44 @@ print("diagnostic", file=sys.stderr)
         self.assertIn("# Summary", res_anchor.text)
         for bad in (".labtree/runtime.db", "../outside.txt", f"file://{self.root}/outside.txt"):
             self.assertEqual(client.get("/api/autonomy/workspace-file", params={"path": bad}).status_code, 404)
+
+    def test_mode_propagation_context_prompts_and_cli_switch(self):
+        from labtree.autonomy import agents, intro, progress
+
+        with database(self.store) as db:
+            mid = service.start(self.store, db, Start(goal="Auto goal", providers=["agy"], mode="assisted"), discussion=True)
+            project = service.project_chat(self.store, db)
+            run_id = service.queue(self.store, db, project, Dispatch(
+                kind="run", node="v1", target="local", instruction="Probe",
+            ), "local", local_args=["probe"])
+            db.execute("UPDATE tasks SET state='running', started=? WHERE id=?", (time.time(), run_id))
+
+        ctx = intro.context(self.store)
+        goal_item = next(g for g in ctx["goals"] if g["id"] == mid)
+        self.assertEqual(goal_item["mode"], "assisted")
+        self.assertIn(run_id, [r["id"] for r in ctx["running"]])
+
+        with database(self.store, write=False) as db:
+            assisted_prompt = progress.turn(self.store, db, mid, "看看现状", {"id": "q1", "intent": "discuss"}, "lead-1")
+            self.assertIn('"mode":"assisted"', assisted_prompt)
+            self.assertIn("Current mode is assisted", assisted_prompt)
+
+        with patch.object(scheduler, "ensure_worker", return_value={"running": True}):
+            res = CliRunner().invoke(main, ["--repo", str(self.store.root), "mode", "autonomous"])
+            self.assertEqual(res.exit_code, 0, res.output)
+            payload = json.loads(res.output)
+            self.assertEqual((payload["goal"], payload["mode"], payload["state"]), (mid, "autonomous", "active"))
+
+        ctx2 = intro.context(self.store)
+        self.assertEqual(next(g for g in ctx2["goals"] if g["id"] == mid)["mode"], "autonomous")
+
+        with database(self.store, write=False) as db:
+            auto_prompt = progress.turn(self.store, db, mid, "继续", {"id": "q2", "intent": "discuss"}, "lead-2")
+            self.assertIn('"mode":"autonomous"', auto_prompt)
+            self.assertIn("AUTONOMOUS mode", auto_prompt)
+            self.assertNotIn("No unrequested experiments", auto_prompt)
+
+            job = {"id": "lead-auto", "mission": mid, "kind": "lead", "node": None, "provider": "agy",
+                   "origin": None, "request": Dispatch(kind="agent", instruction="iterate").model_dump_json()}
+            lead_prompt = agents.prompt(self.store, db, job)
+            self.assertIn('"mode":"autonomous"', lead_prompt)

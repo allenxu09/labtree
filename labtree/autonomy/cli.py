@@ -37,6 +37,7 @@ from .schema import (
     Access,
     Batch,
     BudgetPreview,
+    Change,
     Control,
     Dispatch,
     Message,
@@ -827,6 +828,46 @@ def run_local(store, goal, version, label, output_dir, inplace, wait, timeout, g
     return {"task": ident, "worker": status}
 
 
+@click.command("mode")
+@click.argument("target_mode", type=click.Choice(["manual", "assisted", "autonomous"]))
+@click.option("--goal", envvar="LABTREE_GOAL", default=None, help="Goal ID to switch (auto-selects sole open goal).")
+@click.option("--reason", default="User switched execution mode", help="Short reason recorded in the mission journal.")
+@command
+def set_mode(store, target_mode, goal, reason):
+    """Switch a goal between manual, assisted, and autonomous mode."""
+    with database(store) as db:
+        mid = goal
+        if not mid or dialogues.hidden(mid):
+            opened = [
+                g["id"]
+                for g in evidence.mission_index(db)
+                if g["state"] in ("active", "waiting", "discussion", "paused", "draft")
+            ]
+            if len(opened) == 1:
+                mid = opened[0]
+            elif not opened:
+                raise ValueError(
+                    "当前只有项目对话，尚无独立目标。请先用 "
+                    f'labtree explore "<目标>" --mode {target_mode} --background 创建目标。'
+                )
+            else:
+                raise ValueError("存在多个进行中的目标，请用 --goal 指定。")
+        row, _ = load_mission(db, mid)
+        service.apply(store, db, mid, Change(mode=target_mode, reason=reason))
+        if target_mode == "autonomous":
+            if row["state"] == "draft":
+                service.activate(store, db, mid)
+            elif row["state"] == "discussion":
+                _, updated_spec = load_mission(db, mid)
+                db.execute("UPDATE missions SET state='active' WHERE id=?", (mid,))
+                record(db, mid, "round", {"instruction": reason, "limits": updated_spec.limits.model_dump()})
+            elif row["state"] == "paused":
+                service.apply(store, db, mid, Control(action="resume"))
+        updated, spec = load_mission(db, mid)
+    worker = scheduler.ensure_worker(store) if target_mode == "autonomous" else scheduler.worker_status(store)
+    return {"goal": mid, "mode": spec.mode, "state": updated["state"], "worker": worker}
+
+
 @click.command()
 @click.option("--once", is_flag=True)
 @click.option("--background", is_flag=True)
@@ -966,6 +1007,7 @@ def install(main):
         inbox,
         action,
         explore,
+        set_mode,
         worker,
         missions,
         report,

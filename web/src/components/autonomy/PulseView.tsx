@@ -81,6 +81,9 @@ export function PulseView({
         <h1 className="break-words text-heading-18">{spec.goal}</h1>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-2">
           <StatusPill tone={status.tone}>{status.label}</StatusPill>
+          <StatusPill tone={spec.mode === 'autonomous' ? 'green' : 'neutral'}>
+            {spec.mode === 'autonomous' ? '自主探索' : spec.mode === 'manual' ? '手动记录' : '半自动'}
+          </StatusPill>
           {spec.providers[0] && <span>Lead · {providerName[spec.providers[0]]}</span>}
           {!!mission.round && <span>第 {mission.round} 轮</span>}
           <span>{status.desc}</span>

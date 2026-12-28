@@ -183,11 +183,13 @@ def overview(store, db, mid=None, *, version=None):
         "linked_versions": sorted(linked),
         "linked_goals": [g["id"] for g in goals if g["id"] in scope],
         "focus": focus["spec"]["goal"] if focus else "project",
+        "mode": focus["spec"]["mode"] if focus else "assisted",
         "goals": [
             {
                 "id": g["id"],
                 "goal": g["spec"]["goal"],
                 "state": g["state"],
+                "mode": g["spec"]["mode"],
                 "versions": g["version_ids"],
             }
             for g in goals
@@ -271,6 +273,7 @@ def context(store, db, mid, *, focus=None):
     return {
         "project": data["project"],
         "goal": data["focus"],
+        "mode": data["mode"],
         "viewed": focus,
         "goal_id": data["linked_goals"][0] if len(data["linked_goals"]) == 1 else None,
         "related_goals": [g for g in data["goals"] if g["id"] in data["linked_goals"]],
@@ -300,7 +303,7 @@ def handover(store, db, mid, thread, *, focus=None, selected=False):
             frame["project"] = store.load_config().name
         if len(goals) == 1:
             _, goal = mission(db, goals[0])
-            frame.update(goal_id=goals[0], limits=goal.limits.model_dump())
+            frame.update(goal_id=goals[0], mode=goal.mode, limits=goal.limits.model_dump())
             if mode != "fresh":
                 frame["goal"] = goal.goal
     return frame
@@ -339,6 +342,7 @@ def turn_facts(store, db, mid, text, question, *, first=False):
         frame["observation"] = observations.resolve(db, mid, selection, focus)
         chunks.append(observations.GUIDANCE)
     config = mission(db, frame.get("goal_id") or mid)[1]
+    frame["mode"] = config.mode
     frame["worker_rules"] = routing.policy(db, config, mid, question.get("routes"))
     if config.strategy and config.strategy != "auto":
         frame["sampling_preference"] = config.strategy
@@ -384,15 +388,22 @@ def turn_facts(store, db, mid, text, question, *, first=False):
 def turn(store, db, mid, text, question, task, *, first=False):
     from .agents import SKILLS, bounded_prompt
 
+    instructions, frame = turn_facts(store, db, mid, text, question, first=first)
+    autonomous = frame.get("mode") == "autonomous"
     chunks = []
     if first:
         chunks.append("Use your native tools for authorized project work. Keep experiments visible in LabTree.")
         chunks.append((SKILLS / "references" / "conversation.md").read_text().strip())
     if question.get("intent") == "discuss":
-        chunks.append(
-            "Only draw ideas (抽卡) on request. If count or scope is unclear, multiple models are involved "
+        draw_gate = (
+            "Use draw --spec JSON --key UNIQUE when exploring new directions."
+            if autonomous
+            else "Only draw ideas (抽卡) on request. If count or scope is unclear, multiple models are involved "
             "or cost is significant, propose the count, exposure split and authorized models in 2–3 lines "
-            "and wait for approval. Honor locks and worker_rules.explore_pool. Use the bound prefix with "
+            "and wait for approval. No unrequested experiments or follow-up draws without authorization."
+        )
+        chunks.append(
+            draw_gate + " Honor locks and worker_rules.explore_pool. Use the bound prefix with "
             "draw --spec JSON --key UNIQUE. Each entry in cards has its own prompt, strategy and exposure: "
             "blind (strip methods and history), scoped (view = current observation ID), or context (project history). "
             "Reuse the key on retry. Write in plain, concrete engineering language — no LaTeX formulas, "
@@ -400,20 +411,31 @@ def turn(store, db, mid, text, question, task, *, first=False):
             "sentences per route: what is broken, what to try, and the cheapest check), include card numbers "
             "and minority ideas, and expand details only when asked. For a separate read-only repo study, "
             "delegate with --role explore --context informed (uses explore_pool and keeps read-only repo "
-            "access) instead of --role review. No experiments or follow-up draws without authorization."
+            "access) instead of --role review."
         )
+    autonomy_rule = (
+        "This goal is in AUTONOMOUS mode (frame.mode == 'autonomous'). Keep iterating end-to-end without "
+        "stopping to ask permission between routine code edits, local labtree run experiments, diagnostics, "
+        "or follow-up steps. Only pause and ask the user when genuinely blocked (missing GPU/credentials, "
+        "budget exhausted, major strategic fork, or goal criteria met)."
+        if autonomous
+        else "Current mode is assisted (frame.mode == 'assisted'). Do not start unrequested edits, experiments, "
+        "or draws on your own; however, once the user explicitly tells you to keep going autonomously "
+        "(e.g. '一直往下做' / '保持 autonomy'), keep iterating continuously without asking permission after "
+        "every minor step, and stop only on real blockers or completion. To switch a goal to persistent "
+        "autonomous mode, use labtree mode autonomous (or labtree explore '<goal>' --mode autonomous --background)."
+    )
     chunks.append(
         "Answer directly in the user's language in plain, human words — lead with a 2–3 sentence verdict "
         "(what improved, what broke, what to decide next). Keep every reply and experiment summary short and "
         "scannable (target under ~400 words; no walls of text, no LaTeX formulas, no dense logP/statistical "
         "jargon tables in chat — save full tables to a file and link it). When reporting visual results or plots, "
         "embed the key comparison image(s) inline with ![caption](relative/path.png) so the user can view and "
-        "click-zoom them directly in chat. Do not start a job, delegate or edit without an explicit "
-        "request. Respect worker_rules and limits. Launch every authorized local experiment, probe, benchmark, "
-        "training or rendering script through the bound CLI so users see live logs and rendered images. "
+        "click-zoom them directly in chat. " + autonomy_rule + " Respect worker_rules and limits. "
+        "Launch every authorized local experiment, probe, benchmark, training or rendering script through the "
+        "bound CLI so users see live logs and rendered images. "
         'Use labtree run --version <node> --label "<short title>" --out <output_dir> --inplace --wait -- <command...> '
         "instead of running the script directly. Write outputs under $LABTREE_RUN_OUT. Omit --wait only for parallel scripts. "
         "Bound project CLI prefix: " + command(store, mid, task)
     )
-    instructions, frame = turn_facts(store, db, mid, text, question, first=first)
     return bounded_prompt([*chunks, *instructions], {**frame, "user_request": text})

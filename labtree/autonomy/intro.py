@@ -87,7 +87,7 @@ def context(store, *, thread=None, visible=False):
                     "json_extract(t.request,'$.role') AS role FROM tasks t "
                     "JOIN missions m ON t.mission=m.id WHERE m.state IN ('active','discussion') "
                     "AND t.state IN (?,?,?,?) ORDER BY t.created", service.LIVE,
-                ) if not dialogues.hidden(t["goal"])
+                ) if not dialogues.hidden(t["goal"]) or t["kind"] == "run"
             ],
             "explore_pool": routing.project(db).get("explore_pool", []),
         }
@@ -97,6 +97,7 @@ def context(store, *, thread=None, visible=False):
                 "SELECT coalesce(max(seq),0) FROM journal WHERE mission=?", (channel,)
             ).fetchone()[0]
             _, owner = mission(db, channel)
+            result["goal_mode"] = owner.mode
             if owner.providers:
                 provider = owner.providers[0]
                 result["agent"] = {
@@ -132,6 +133,7 @@ def context(store, *, thread=None, visible=False):
                     "id": mid,
                     "goal": spec.goal[:300],
                     "state": row["state"],
+                    "mode": spec.mode,
                     "remaining_turns": left,
                     "parallel": spec.limits.parallel,
                     "worker_rules": {

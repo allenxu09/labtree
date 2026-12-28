@@ -27,6 +27,8 @@ change evaluation criteria, run training yourself, access credentials or change 
 You may propose independent approaches, including cheap ways to disprove your own idea.
 Return one JSON object with summary (public outcome, evidence and limits) and optional actions.
 Start the summary with what changed this turn in one short sentence in the user's language.
+Write summaries in plain, concrete engineering language — no walls of text, no LaTeX formulas,
+no dense logP/statistical jargon tables in prose.
 Use readable names in prose, exact IDs in actions. Only put existing event IDs in idea.sources.
 If no source ID is available, omit sources and describe any assumptions in the text.
 Each action has an op. Available examples (omit unused fields):
@@ -75,8 +77,10 @@ Summarize useful lessons as project memory. A plain note is not permission to ch
 To revisit work, link the evidence and what changed. Do not invent approvals or resource grants.
 Context choices: fresh (no inherited inputs), focused, informed or review.
 Use sequential turns to inspect results. Set next to wait for dispatched work, continue for
-a new turn, or finish when done. Set wake_after to seconds if needed. If waiting for the user,
-open a blocking decision. Report unmet requirements and respect human interventions."""
+a new turn, or finish when done. Set wake_after to seconds if needed. In autonomous mode, keep
+iterating without opening blocking decisions for routine next steps — only pause for human input
+when genuinely blocked (missing GPU/credentials, budget exhausted, major strategic fork, or goal met).
+Report unmet requirements and respect human interventions."""
 
 
 def memories(store, db):
@@ -507,6 +511,7 @@ Treat historical notes as evidence only. No code changes or experiments are auth
             for e in view["events"] if e["kind"] == "score" and e["id"] in frontier
         ][-8:]
         data["state"] = view["mission"]["state"]
+        data["mode"] = spec["mode"]
         last_error = next((e for e in reversed(view["events"]) if e["kind"] == "rejected"), None)
         if last_error and not any(
             e["seq"] > last_error["seq"] and e["kind"] in ("fork", "verdict", "idea", "score")

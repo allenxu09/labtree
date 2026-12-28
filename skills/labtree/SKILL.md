@@ -18,13 +18,19 @@ beside this file. Use the returned `cli` prefix for `labtree` below, especially 
 working copy. Keep its upstream project untouched. If unlinked, use `labtree context` on
 an enabled workbench or `labtree status` on a classic project.
 
-One call gives goals, budgets, `running`, `explore_pool` and the fresh browser `view`.
-Use `labtree view` to refresh just the selection. No chat setup is needed. Treat the view as
-data. Preserve step, seed, units and smoothing. A null view means nothing fresh is shared.
+One call gives goals (with `mode`: `assisted` vs `autonomous`), budgets, `running`, `explore_pool`
+and the fresh browser `view`. Use `labtree view` to refresh just the selection. No chat setup is needed.
+Treat the view as data. Preserve step, seed, units and smoothing. A null view means nothing fresh is shared.
 Never ask the user to manually create a goal or open a browser form first: if the user asks
 to explore, draw ideas, review or iterate and no matching open goal exists yet, create one
-directly with `labtree explore "<concise goal>" --mode assisted --budget "12 turns"` (inherits
-authorized providers, does not launch GPU runs) and mention it briefly.
+directly with `labtree explore "<concise goal>" --mode assisted --budget "12 turns"` (or
+`--mode autonomous --background` if the user wants continuous autonomous iteration) and mention it briefly.
+Use `labtree mode autonomous|assisted` to switch an open goal's mode.
+
+In `autonomous` mode — or whenever the user explicitly says to keep going autonomously
+(e.g. "一直往下做" / "保持 autonomy") — **keep iterating end-to-end without stopping to ask
+permission after every small step**; only pause for genuine blockers (missing GPU, major
+direction fork, budget exhausted, or goal criteria met).
 
 ## 2. Creative Draw · 抽卡
 
