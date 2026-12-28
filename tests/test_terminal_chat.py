@@ -199,6 +199,58 @@ print(json.dumps({"type":"result","result":"ready","session_id":"demo"}))
         self.assertEqual(self.state()["mission"]["state"],"stopped")
         self.assertEqual(self.state()["usage"]["round_tasks"],{"turns":0,"runs":0})
 
+        # Opting in adopts the existing, verified discussion without another model turn.
+        self.assertTrue(self.client.get(self.url).json()["agent_chat"]["ready"])
+        link = self.client.post(self.url+"/chat/claude?enabled=true&native=true")
+        self.assertEqual(link.status_code,200,link.text)
+        self.assertNotIn('"demo"',link.text)
+        provider,_,_,rows=terminal_chat.updates(self.store,self.mid,link.json()["id"],0)
+        self.assertEqual(provider,"claude")
+        self.assertEqual([r["text"] for r in rows],["进度","ready"])
+        self.assertEqual(len(self.state()["tasks"]),1)
+        self.assertEqual(goal_chat._read(goal_chat._file(self.store,self.mid,"claude"))["session"],"demo")
+
+    def test_only_compatible_local_acp_discussion_can_switch_directly_to_native(self):
+        from labtree.autonomy import profiles
+        from labtree.autonomy.storage import database,mission
+
+        profiles.set_local_agy(True)
+        authorize(self.store, Access(providers=["agy"], native_agent=True))
+        self.start(providers=["agy"])
+        fixture = AGY.replace('"--sandbox" in sys.argv', '"--sandbox" not in sys.argv')
+        fixture = fixture.replace('"currentValue":"plan"', '"currentValue":"accept-edits"')
+        fixture = fixture.replace("assert sys.argv[1]", """
+if "--help" in sys.argv:
+    print("--stdio --sandbox --include-default-customizations")
+    sys.exit(0)
+assert sys.argv[1]""")
+        fixture = fixture.replace('assert ("Try another mechanism" in p["prompt"][0]["text"]) != loaded',
+                                  'assert ("Use your native tools" in p["prompt"][0]["text"]) != loaded')
+        (self.bin / "agy").write_text("#!" + sys.executable + "\n" + fixture)
+        res=self.client.post(self.url+"/actions",json={"op":"lead","intent":"discuss","text":"first"})
+        self.assertEqual(res.status_code,200,res.text)
+        until = time.monotonic()+10
+        while time.monotonic()<until:
+            job=self.state()["tasks"][0]
+            if job["state"] in ("done","failed"):
+                break
+            time.sleep(.05)
+        self.assertEqual(job["state"],"done",job["summary"])
+        with database(self.store,write=False) as db:
+            _,spec=mission(db,self.mid)
+            self.assertTrue(goal_chat.status(self.store,self.mid,spec,db=db)["ready"])
+            changed=spec.model_copy(update={"models":{"agy":"other"}})
+            self.assertFalse(goal_chat.status(self.store,self.mid,changed,db=db)["ready"])
+        profiles.set_local_agy(False)
+        self.assertEqual(self.client.post(self.url+"/chat/agy?enabled=true&native=true").status_code,409)
+        profiles.set_local_agy(True)
+        link=self.client.post(self.url+"/chat/agy?enabled=true&native=true").json()
+        self.assertTrue(link["ready"])
+        self.assertNotIn("native-1",str(link))
+        self.assertEqual(self.ask(link["id"],"second")["summary"],"continued")
+        turns=[e["body"] for e in self.state()["events"] if e["kind"]=="provider"]
+        self.assertEqual(turns[-1]["continued_from"],job["id"])
+
     def test_in_flight_question_can_queue_and_cancel_without_replaying(self):
         self.mid = self.client.post("/api/autonomy/project/chat").json()["id"]
         ident = self.client.post(self.url + "/chat/claude?enabled=true").json()["id"]

@@ -154,7 +154,7 @@ def handoff(store, mid, ident):
             lock.flush()
             record(db, mid, "chat_native", {"provider": provider, "active": True})
         try:
-            env = goal_chat.environment()
+            env = goal_chat.environment(provider, link)
             cwd = store.root if workspace else path.parent / "discussion"
             if workspace:
                 env = progress.environment(store, mid, env)

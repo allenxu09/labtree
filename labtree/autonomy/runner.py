@@ -352,7 +352,11 @@ def finish(
                 score(db, mid, *scores, source=ident, origin="program")
             if task["kind"] == "run":
                 evaluation.evaluate_new_run(store, db, mid, row)
-            if answer and m["state"] not in ("stopping", "stopped"):
+            # A stopped experiment can still have a user-initiated, discussion-only follow-up.
+            followup = lead_request(db, row) if m["state"] == "stopped" else None
+            if answer and (m["state"] not in ("stopping", "stopped") or (
+                followup and followup.get("after_completion") and followup["intent"] in ("discuss", "suggest")
+            )):
                 handle_turn(store, db, row, answer)
                 if answer.get("summary") and str(answer["summary"]) != summary:
                     summary = str(answer["summary"])
@@ -420,6 +424,10 @@ def linked_discussion(store, task, folder, req, question, spec, poll):
             "AND json_extract(j.body,'$.lane')=? AND t.state='done' ORDER BY j.seq DESC LIMIT 1",
             (mid, lane),
         ).fetchone()
+        if not prior and not question.get("codex_chat") and previous:
+            link = goal_chat._read(goal_chat._file(store, mid, provider))
+            if link.get("adopted"):
+                prior = (link["adopted"], link["root"])
         resumed = prior and (question.get("codex_chat") or previous)
     tokens = continuity.estimate(text)
     if tokens > continuity.PROMPT_TOKENS:

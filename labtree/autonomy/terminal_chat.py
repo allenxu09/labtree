@@ -79,6 +79,7 @@ def updates(store, mid, ident, cursor):
     with database(store, write=False) as db:
         row, spec = mission(db, mid)
         provider = goal_chat.check(store, mid, spec, ident)
+        root = goal_chat._read(goal_chat._file(store, mid, provider)).get("root")
         messages = db.execute(
             """SELECT j.seq, j.id, j.kind, json_extract(j.body,'$.text') AS text,
                       json_extract(j.body,'$.target') AS target,json_extract(j.body,'$.provider') AS provider
@@ -86,9 +87,15 @@ def updates(store, mid, ident, cursor):
                  ON j.kind='lead_reply' AND question.id=json_extract(j.body,'$.target')
                     AND question.mission=j.mission AND question.kind='lead'
                WHERE j.mission=? AND j.seq>? AND (j.kind='delivery' OR (j.kind IN ('lead','lead_reply')
-                 AND json_extract(coalesce(question.body,j.body),'$.chat_id')=?))
+                 AND (json_extract(coalesce(question.body,j.body),'$.chat_id')=? OR
+                   (? IS NOT NULL AND EXISTS (
+                     SELECT 1 FROM tasks t JOIN journal p ON p.mission=t.mission
+                       AND p.kind='provider' AND json_extract(p.body,'$.task')=t.id
+                     WHERE t.mission=j.mission AND t.origin=coalesce(question.id,j.id)
+                       AND json_extract(p.body,'$.lane')='discussion' AND json_extract(p.body,'$.root')=?
+                   )))))
                ORDER BY j.seq""",
-            (mid, cursor, ident),
+            (mid, cursor, ident, root, root),
         ).fetchall()
         return provider, row["state"], spec.goal, messages
 

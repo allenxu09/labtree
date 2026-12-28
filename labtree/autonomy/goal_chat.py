@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
-from . import codex_chat, evidence, progress
+from . import codex_chat, continuity, evidence, profiles, progress
 from .storage import access_for, atomic, database, encode, mission, operator, record
 
 NAMES = {"claude": "Claude Code", "agy": "Antigravity"}
@@ -45,7 +45,35 @@ def session_key(store, spec, provider):
     return hashlib.sha256(encode(config).encode()).hexdigest()
 
 
-def status(store, mid, spec):
+def _continuation(store, db, mid, spec, provider):
+    """Only adopt the same successful Lead that would resume on the next workbench question."""
+    from .schema import Dispatch
+
+    access = access_for(store)
+    if not access.native_agent or spec.ideas_only or (provider == "agy" and not profiles.local_agy()):
+        return None
+    last = db.execute(
+        "SELECT t.*,j.body AS meta FROM tasks t JOIN journal j ON t.mission=j.mission "
+        "AND t.id=json_extract(j.body,'$.task') WHERE j.mission=? AND j.kind='provider' "
+        "AND t.kind='lead' ORDER BY j.seq DESC LIMIT 1", (mid,)
+    ).fetchone()
+    if not last or last["provider"] != provider or last["workspace"] != str(store.root):
+        return None
+    meta = json.loads(last["meta"])
+    transport = "acp" if provider == "agy" else "cli"
+    if meta.get("lane") != "discussion" or not meta.get("workspace_access") or meta.get("transport") != transport:
+        return None
+    candidate = {"id": "", "mission": mid, "kind": "lead", "origin": None}
+    plan = continuity.select(
+        db, candidate, Dispatch.model_validate_json(last["request"]), {"intent": "discuss"},
+        spec, access, provider, spec.models.get(provider, ""), spec.efforts.get(provider, ""), None, transport,
+    )
+    if plan.previous == last["id"] and plan.native_id:
+        return plan
+    return None
+
+
+def status(store, mid, spec, *, db=None):
     if not spec.providers or spec.mode == "manual" or spec.draft:
         return None
     provider = spec.providers[0]
@@ -56,6 +84,7 @@ def status(store, mid, spec):
         return None
     path = _file(store, mid, provider)
     link = _read(path)
+    can_resume = bool(db is not None and not link.get("id") and _continuation(store, db, mid, spec, provider))
     # The native session stays private to the operator. The public ID only
     # identifies the binding and cannot select an arbitrary CLI conversation.
     return {
@@ -63,14 +92,14 @@ def status(store, mid, spec):
         "enabled": link["enabled"],
         "id": link.get("id"),
         "native": native_active(path),
-        "ready": bool(link.get("session")) and link.get("key", "") == session_key(store, spec, provider),
+        "ready": can_resume or (bool(link.get("session")) and link.get("key", "") == session_key(store, spec, provider)),
     }
 
 
 def configure(store, mid, provider, enabled, *, native=False):
     with database(store) as db:
         _, spec = mission(db, mid)
-        state = status(store, mid, spec)
+        state = status(store, mid, spec, db=db)
         if not state or state["provider"] != provider or provider not in NAMES:
             raise ValueError("目标的 Lead 已更换或未获授权。")
         if native and (not state["ready"] or not enabled):
@@ -84,6 +113,17 @@ def configure(store, mid, provider, enabled, *, native=False):
         path = _file(store, mid, provider)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         link = _read(path)
+        if enabled and not link.get("id") and state["ready"]:
+            if db.execute(
+                "SELECT 1 FROM tasks WHERE mission=? AND kind='lead' AND state NOT IN "
+                "('done','cancelled','interrupted','failed')", (mid,)
+            ).fetchone():
+                raise ValueError("等当前消息处理完后再接入原生会话。")
+            continuation = _continuation(store, db, mid, spec, provider)
+            if not continuation:
+                raise ValueError("上次会话已变更，请刷新。")
+            link.update(session=continuation.native_id, key=session_key(store, spec, provider),
+                        adopted=continuation.previous, root=continuation.root)
         link.setdefault("id", str(uuid4()))
         link["enabled"] = enabled
         atomic(path, encode(link))
@@ -109,7 +149,7 @@ def prepare(store, db, mid, spec, question, req, text, task):
     link = _read(path)
     key = session_key(store, spec, provider)
     previous = link.get("session") if link.get("key", "") == key and not link.get("full") else None
-    env = environment()
+    env = environment(provider, link)
     if key:
         cwd = store.root
         env = progress.environment(store, mid, env, task)
@@ -150,10 +190,11 @@ def prepare(store, db, mid, spec, question, req, text, task):
     return argv, cwd, env, text, transport, key, previous
 
 
-def environment():
+def environment(provider=None, link=None):
     # Opted-in interactive sessions use the user's local CLI login, independently
     # of the profiles for automated jobs. Never inherit another agent's turn ID.
-    env = os.environ.copy()
+    # Claude resolves --resume inside the profile used for the original turn.
+    env = profiles.environment("claude") if provider == "claude" and (link or {}).get("adopted") else os.environ.copy()
     for key in (
         "CODEX_THREAD_ID",
         "CODEX_SESSION_ID",

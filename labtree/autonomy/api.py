@@ -288,7 +288,7 @@ def router(current, *, local_project: str | None = None, file_changes=None):
         view["work"] = cooperation.groups(db, mid, goal=True)
         exploration.annotate(store, db, view)
         _, spec = mission(db, mid)
-        if chat := goal_chat.status(store, mid, spec):
+        if chat := goal_chat.status(store, mid, spec, db=db):
             view["agent_chat"] = chat
             if chat["provider"] == "codex":
                 view["codex_chat"] = {k: v for k, v in chat.items() if k != "provider"}

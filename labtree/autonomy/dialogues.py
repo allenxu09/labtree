@@ -433,7 +433,7 @@ def snapshot(store, db, ident):
     result = evidence.overview(db, mid)
     exploration.annotate(store, db, result)
     spec = mission(db, mid)[1]
-    if chat := goal_chat.status(store, mid, spec):
+    if chat := goal_chat.status(store, mid, spec, db=db):
         result["agent_chat"] = chat
     backlog = [e for past in item["past"] for e in transcript(db, past)]
     result["earlier"] = backlog
