@@ -29,7 +29,7 @@ export function AgentChatLink({chat, onChange, manage=false, onFallback, handoff
     setError('');
     setNote('');
     try {
-      if(copyFirst&&handoff){
+      if(native&&chat.provider==='agy'&&handoff){
         try {
           await navigator.clipboard.writeText('LabTree 观察（仅供参考）\n'+observationText(handoff.item));
         } catch {
@@ -39,7 +39,7 @@ export function AgentChatLink({chat, onChange, manage=false, onFallback, handoff
       }
       const observation=open&&launch&&handoff?await handoff.save():undefined;
       const link=await onChange(chat.provider,open,launch,native,observation);
-      if(copyFirst)setNote('已复制观察，在 agy 粘贴后提问。');
+      if(native&&chat.provider==='agy'&&handoff)setNote('已复制观察，在 agy 粘贴后提问。');
       else if(observation)setNote('已附上观察，尚未发送问题。');
       if (open && launch && !link.opened) {
         if (!link.id) throw new Error('没有找到这条对话。');
@@ -67,7 +67,7 @@ export function AgentChatLink({chat, onChange, manage=false, onFallback, handoff
       {busy?'连接中…':label}<ArrowUpRight size={13}/>
     </Button>
     {manage&&!desktop&&chat.ready&&
-      <Button size="sm" variant="outline" disabled={busy} onClick={()=>change(true,true,true)}>原生界面<ArrowUpRight size={13}/></Button>}
+      <Button size="sm" variant="outline" disabled={busy} onClick={()=>change(true,true,true)}>{handoff&&chat.provider==='agy'?'复制并打开 agy':'原生界面'}<ArrowUpRight size={13}/></Button>}
     {manage&&chat.enabled&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>change(false)}>暂停同步</Button>}
     {manage&&!desktop&&!chat.enabled&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>change(true,false)}>仅启用同步</Button>}
     {problem?<div role="alert" className="basis-full break-words text-copy-12 text-red">{problem}</div>:

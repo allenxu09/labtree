@@ -32,6 +32,7 @@ import {
 } from './api';
 import { previewControlBlastRadius, type ControlBlastRadius } from './autonomy/lineage';
 import type { ControlAction, ExplorationScope, TaskRow } from './autonomy/types';
+import { useVisibleObservation } from './autonomy/useVisibleObservation';
 import { useConversations } from './autonomy/useConversations';
 import { ThreadLibrary } from './components/autonomy/ThreadLibrary';
 import { useAutonomy } from './autonomy/useAutonomy';
@@ -203,6 +204,7 @@ export default function App() {
   const compact = prefs.compactNavigation;
   const [attachOpen,setAttachOpen] = useState(false);
   const [attachObservation,setAttachObservation]=useState<string>();
+  const [attachView,setAttachView]=useState<Observation>();
   const [leadInput,setLeadInput]=useState<{ids:string[];prompt:string;item?:Observation;channel?:string}|null>(null);
   const [restoreObservation,setRestoreObservation]=useState<Observation>();
   const [leadOpen, setLeadOpen] = useState(false);
@@ -998,6 +1000,8 @@ export default function App() {
     });
   },[scene]);
   const onSelection=chats.enabled&&!demo&&!autonomy.preview?watchSelection:undefined;
+  const screenItem=onSelection&&attention?.scene===scene?attention.current:undefined;
+  useVisibleObservation(chats,screenItem);
   const contextualize=useMemo(()=>{
     if(!onSelection)return;
     const picked=attention?.scene===scene?attention:undefined;
@@ -1253,7 +1257,7 @@ export default function App() {
     setStartError('');
   },[autonomy.activeMissionId,state?.repo_root]);
   useEffect(()=>{setLeadOpen(false);setLeadInput(null)},[state?.repo_root]);
-  useEffect(()=>{setAttachOpen(false);setAttachObservation(undefined)},[talk?.mission.id]);
+  useEffect(()=>{setAttachOpen(false);setAttachObservation(undefined);setAttachView(undefined)},[talk?.mission.id]);
   useEffect(()=>{document.title=(!landing&&projectTitle?projectTitle+' · ':'')+'LabTree'},[projectTitle,landing]);
   const monitor = state && !demo && state.config.gpu_probe ? {
     gpu, aliases:state.config.aliases, loading:gpuLoading, windowMin:prefs.sparklineWindowMin, timezone:prefs.timezone,
@@ -1280,7 +1284,7 @@ export default function App() {
           {!readOnly&&<button className="lt-menu-item" onClick={()=>setStatusModalOpen(true)}><SlidersHorizontal size={15}/>更新信号与状态</button>}
         </>}
         onExplore={()=>createExploration()}
-        onAttach={!autonomy.preview&&!welcome&&talk?()=>setAttachOpen(true):undefined}
+        onAttach={!autonomy.preview&&!welcome&&talk?()=>{setAttachView(screenItem);setAttachOpen(true)}:undefined}
         leadOpen={leadOpen} onLead={panel ? ()=>{setMessageTask(null);setLeadOpen(v=>!v)} : undefined}
         onNew={handleOpenNewProject} onOpen={()=>setOpenProject(true)} onConnect={()=>setConnectOpen(true)}
         onProject={handleSwitchProject} onHome={home} onTab={handleSelectTab}
@@ -1662,7 +1666,8 @@ export default function App() {
       </div>
 
       {attachOpen&&talk&&<AgentLink key={talk.mission.id} onChat={chats.link} snapshot={talk} demo={demo} observation={attachObservation}
-        path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>{setAttachOpen(false);setAttachObservation(undefined)}}/>}
+        view={attachView} client={autonomy.client} fullAccess={!!autonomy.index.native_agent&&!talk.mission.spec.ideas_only}
+        path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>{setAttachOpen(false);setAttachObservation(undefined);setAttachView(undefined)}}/>}
       {connectOpen&&<ConnectDialog onClose={()=>{setConnectOpen(false);setScope(undefined)}} path={state?.repo_root||''} onboarding={onboarding}
         onConnect={async token=>{
           await autonomy.connectWithToken(token);

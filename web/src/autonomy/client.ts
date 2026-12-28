@@ -215,6 +215,14 @@ export class AutonomyClient {
     return snapshot;
   }
 
+  async showView(mid:string,target:{tab:string;thread:string;link:string},item:Observation|null){
+    const res=await fetch(this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/visible',{
+      method:'PUT',headers:buildHeaders(this.token,{'Content-Type':'application/json'}),
+      body:JSON.stringify({...target,item}),keepalive:!item,
+    });
+    if(!res.ok)throw await parseError(res);
+  }
+
   async capture(mid:string,destination:string | {goal:string;source?:string},item:Observation,key:string):Promise<{id:string}>{
     if(this.preview) throw new Error('连接项目后才能保存观察。');
     const res=await fetch(this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/observations',{

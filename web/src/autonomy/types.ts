@@ -416,7 +416,7 @@ export interface MissionSnapshot {
   work?:WorkItem[];
   directions?:WorkerRules;
   route_requests?:JournalEvent[];
-  thread?: Pick<Conversation, 'id'|'channel'|'goals'|'tags'|'versions'|'title'>;
+  thread?: Pick<Conversation, 'id'|'channel'|'goals'|'tags'|'versions'|'title'> & { mode?:'fresh'|'review'|'continue'|'legacy' };
   earlier?: JournalEvent[];
   agent_chat?: AgentChat;
   codex_chat?: Omit<AgentChat, 'provider'>;
