@@ -66,12 +66,9 @@ def _smart_round(val: float) -> float:
     return round(val, 2)
 
 
-def _scale_val(val: float | None, scale: float) -> float | None:
-    if val is None:
-        return None
-    if scale == 100.0 and abs(val) > 1.0:
-        return _smart_round(val)
-    return _smart_round(val * scale)
+def _scale_val(val: float, scale: float) -> float:
+    # Some summaries already report percentages. Keep precision until after seed aggregation.
+    return val if scale == 100.0 and abs(val) > 1.0 else val * scale
 
 
 def _mean_sem(vals: list[float]) -> tuple[float | None, float | None]:
@@ -517,8 +514,7 @@ def load_curves_from_dir(
             for spec in specs:
                 val = _num(row.get(spec.key))
                 if val is not None:
-                    scaled = val if raw else _scale_val(val, spec.scale)
-                    assert scaled is not None
+                    scaled = val if raw else _smart_round(_scale_val(val, spec.scale))
                     bucket = arm_steps.setdefault((regime, arm), {})
                     bucket.setdefault(spec.key, {}).setdefault(step, []).append(scaled)
                     per_run_metrics.setdefault(spec.key, []).append({"step": step, "value": scaled, "n": 1})

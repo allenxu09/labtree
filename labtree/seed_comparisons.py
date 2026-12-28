@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 from itertools import combinations
 from typing import Any
 
@@ -70,10 +71,11 @@ def seed_comparisons(
     results = []
     paired = []
 
-    def add(kind: str, indices: list[int], fields: list[str]) -> None:
+    def add(kind: str, indices: list[int], fields: list[str], *stats: dict[str, float]) -> None:
         results.append({
             "kind": kind, "metric": metric.key, "runs": [records[i]["id"] for i in indices],
             "fields": fields,
+            **({"statistics": list(stats)} if stats else {}),
         })
 
     for (regime, method, _), indices in groups.items():
@@ -111,11 +113,16 @@ def seed_comparisons(
             add("conditions", indices, fields)
             continue
 
-        add("paired", indices, cadence)
+        values = [records[i]["summary"][metric.key] for i in indices]
+        stats = {
+            "n": len(values), "mean": statistics.mean(values),
+            "sample_variance": statistics.variance(values), "sample_stddev": statistics.stdev(values),
+        }
+        add("paired", indices, cadence, stats)
         protocol = {k: v for k, v in setups[first].items() if PROTOCOL.search(k)}
-        paired.append((indices, (regime, seeds, protocol, measurements[first])))
+        paired.append((indices, (regime, seeds, protocol, measurements[first]), stats))
 
-    for (left, a), (right, b) in combinations(paired, 2):
+    for (left, a, left_stats), (right, b, right_stats) in combinations(paired, 2):
         if a != b:
             continue
         differences = [
@@ -125,5 +132,5 @@ def seed_comparisons(
         if min(differences) < 0 < max(differences):
             fields = _different([runs[i].setup for i in left + right])
             if "eval_every" not in fields or measurements[left[0]]["step"] is not None:
-                add("reversal", left + right, fields)
+                add("reversal", left + right, fields, left_stats, right_stats)
     return results

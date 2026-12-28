@@ -118,6 +118,34 @@ class ExperimentDiscovery(unittest.TestCase):
         self.trial("b", "b", 42, 5, dataset="y")
         self.assertEqual([c["kind"] for c in self.curves()["comparisons"]], ["paired", "paired"])
 
+    def test_equal_seed_means_and_sample_variances_preserve_scaled_final_precision(self):
+        self.cfg.metrics[0].scale = 100
+        self.cfg.metrics[0].unit = "%"
+        self.trial("a42", "a", 42, 0.734375)
+        self.trial("a43", "a", 43, 0.7734375, eval_every=20)
+        self.trial("b42", "b", 42, 0.8125)
+        self.trial("b43", "b", 43, 69.53125)  # Already in percent.
+        a, b, reversal = self.curves()["comparisons"]
+        self.assertEqual(reversal["kind"], "reversal")
+        self.assertEqual(reversal["statistics"], a["statistics"] + b["statistics"])
+        for stats, variance in zip(reversal["statistics"], [7.62939453125, 68.66455078125]):
+            self.assertEqual((stats["n"], stats["mean"]), (2, 75.390625))
+            self.assertEqual(stats["sample_variance"], variance)
+            self.assertAlmostEqual(stats["sample_stddev"], variance ** 0.5)
+
+    def test_tiny_rank_reversal_uses_the_matched_summary_path_before_rounding(self):
+        self.cfg.metrics[0].summary_key = "greedy/score"
+        for i, score in enumerate([12.0001, 12.0003, 12.0002, 12.0002]):
+            seed = 42 + i % 2
+            name = str(i)
+            self.write(name, "config.json", {"method": "a" if i < 2 else "b", "seed": seed})
+            self.write(name, "summary.json", {"greedy": {"score": score}, "score": 5})
+        reversal = self.curves()["comparisons"][-1]
+        self.assertEqual(reversal["kind"], "reversal")
+        self.assertAlmostEqual(reversal["statistics"][0]["mean"], 12.0002)
+        self.assertGreater(reversal["statistics"][0]["sample_variance"], 0)
+        self.assertEqual(reversal["statistics"][1]["sample_variance"], 0)
+
     def test_project_summary_tracks_archived_versions_and_independent_metric_definitions(self):
         from fastapi.testclient import TestClient
 
@@ -159,6 +187,8 @@ class ExperimentDiscovery(unittest.TestCase):
         ]:
             with self.subTest(summary=summary):
                 self.write("b", "summary.json", summary)
-                self.assertEqual([c["kind"] for c in self.curves()["comparisons"]], [kind])
+                comparisons = self.curves()["comparisons"]
+                self.assertEqual([c["kind"] for c in comparisons], [kind])
+                self.assertNotIn("statistics", comparisons[0])
         self.trial("retry", "method", 42, 10)
         self.assertEqual([c["kind"] for c in self.curves()["comparisons"]], ["duplicate"])
