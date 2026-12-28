@@ -1307,7 +1307,7 @@ export default function App() {
             </div>
           )}
           {nav === 'logs' && !welcome && (
-            <LogView snapshot={autonomy.snapshot} isDemo={demo} filterHost={filterHost} timezone={prefs.timezone}
+            <LogView onReference={referenceObservation?reference:undefined} snapshot={autonomy.snapshot} isDemo={demo} filterHost={filterHost} timezone={prefs.timezone}
               connected={autonomy.sseStatus==='connected'&&!autonomy.connectionError}
               onJumpToNode={handleJumpToAutonomyNode} onBack={()=>handleSelectTab('pulse')}/>
           )}
@@ -1417,7 +1417,7 @@ export default function App() {
           )}
 
           {nav === 'compare' && !welcome && (!autonomy.activeMissionId||autonomy.snapshot) && (
-            <CompareStudio
+            <CompareStudio onReference={referenceObservation?reference:undefined}
               key={autonomy.activeMissionId}
               onPair={setCompareInit}
               onChooseNode={pickNode}
