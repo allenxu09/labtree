@@ -81,7 +81,10 @@ def recall(entries, text, node, limit=12, *, relevant=False):
         if item["node"] and item["node"] != node:
             continue
         overlap = len(terms(item["text"] + " " + item["applies"]) & words)
-        if relevant and not overlap and not (node and item["node"] == node):
+        # An explicit general preference applies across questions. Scoped or inferred
+        # preferences still need a matching branch or topic.
+        general = item.get("kind") == "preference" and item.get("source") == "human" and not item.get("applies")
+        if relevant and not general and not overlap and not (node and item["node"] == node):
             continue
         ranked.append(((overlap, bool(item["node"]), pos), item))
     if not ranked:
