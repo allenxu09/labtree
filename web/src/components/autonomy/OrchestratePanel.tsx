@@ -8,7 +8,7 @@ import type {
 import { ModelControls } from './ModelControls';
 import { Button } from '../ui/button';
 import { ActionForm, Disclosure, Field, columns, control, providerName } from './ActionForm';
-import type { Approach } from '../../autonomy/sampling';
+import type { Approach, DrawMaterial } from '../../autonomy/sampling';
 import { DrawPlanner } from './DrawPlanner';
 import { canHandoff } from './ExecutionBar';
 
@@ -22,7 +22,7 @@ type Mode = keyof typeof modes;
 export type OrchestratePreset = {
   evidence?: string; role?: 'rebut'; kind?: Mode; node?: string; idea?: string; task?: string;
   approach?: Approach; context?: ContextMode; instruction?: string; method?: string;
-  ideas?: string[]; inputs?: string[]; count?: number; mission?: string;
+  ideas?: string[]; inputs?: string[]; count?: number; mission?: string; material?: DrawMaterial;
 };
 
 export interface OrchestratePanelProps {

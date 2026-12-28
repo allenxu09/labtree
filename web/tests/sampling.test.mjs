@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { materialLabel, sampleCommand, sampleIssue } from '../src/autonomy/sampling.ts';
+import { materialLabel, observationMaterial, sampleCommand, sampleIssue } from '../src/autonomy/sampling.ts';
 
 const data = {
   instruction: 'Measure stability', method: '', count: 3, constraints: '  CPU only\n\nno edits',
@@ -36,4 +36,19 @@ test('private messages and internal assignments never appear in the material pic
   assert.equal(materialLabel({kind:'message',body:{targets:['agent'],text:'private'}}),'');
   assert.equal(materialLabel({kind:'decision',body:{assignment:{},text:'delegate'}}),'');
   assert.match(materialLabel({kind:'idea',body:{text:'wider base'}}),/wider base/);
+});
+
+test('a frozen observation keeps its original identity and reuses only a matching target record',()=>{
+  const item={kind:'chart',node:'bird',title:'angle',metric:'tilt',facts:['30°'],steps:[20],observedAt:'2026-12-28T06:00Z'};
+  const source={kind:'observation',id:'obs-1',mission:'old',body:item};
+  const origin={mission:{id:'current'},events:[],earlier:[source]};
+  const target={events:[{...source,id:'other',body:{...item,steps:[30]}}]};
+  const draft=observationMaterial(item,undefined,origin,target);
+  assert.equal(draft.source,'obs-1');
+  assert.equal(draft.localId,undefined);
+  assert.match(draft.sourceName,/历史对话/);
+  assert.equal(observationMaterial(item,'obs-1',origin,{events:[source]}).localId,'obs-1');
+  const copy={...source,id:'local',body:{...item,refs:['obs-1']}};
+  assert.equal(observationMaterial(item,'obs-1',origin,{events:[copy]}).localId,'local');
+  assert.equal(observationMaterial({...item,steps:[99]},undefined,origin,{events:[copy]}).localId,undefined);
 });

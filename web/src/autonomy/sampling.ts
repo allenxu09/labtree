@@ -1,4 +1,31 @@
-import type { AutonomyCommand, ContextMode, DrawRoute, JournalEvent, Provider } from './types';
+import type { Observation } from '../lib/observation';
+import type { AutonomyCommand, ContextMode, DrawRoute, JournalEvent, MissionSnapshot, Provider } from './types';
+
+export interface DrawMaterial {
+  item: Observation;
+  source?: string;
+  sourceName: string;
+  localId?: string;
+}
+
+function sameFacts(a: Observation, b: Observation) {
+  const fields = (value: Observation) => JSON.stringify(value, Object.keys(value).sort());
+  return fields(a) === fields(b);
+}
+
+export function observationMaterial(item: Observation, sourceId: string | undefined,
+  origin: MissionSnapshot | null, target: MissionSnapshot): DrawMaterial {
+  const history = [...(origin?.earlier ?? []), ...(origin?.events ?? [])].reverse();
+  const original = history.find(e=>e.kind==='observation' && (sourceId ? e.id===sourceId : sameFacts(e.body,item)));
+  const source = sourceId || original?.id;
+  const local = target.events.find(e=>e.kind==='observation' && (
+    source ? e.id===source || (e.body.refs?.includes(source) &&
+      sameFacts(e.body,{...item,refs:[...new Set([...(item.refs||[]),source])]})) : sameFacts(e.body,item)
+  ));
+  const sourceName = !original ? '工作台 · '+item.node : original.mission===origin?.mission.id ?
+    origin.thread?.title || origin.mission.spec.goal : '历史对话 · '+original.mission;
+  return {item,source,sourceName,localId:local?.id};
+}
 
 export const approaches = {
   independent: { name: '独立抽卡', context: 'fresh', instruction: '' },

@@ -3,6 +3,7 @@ import type { AutonomyClient } from '../../autonomy/client';
 import type { MissionSnapshot, StrategyInsight } from '../../autonomy/types';
 import { Button } from '../ui/button';
 import { providerName } from './ActionForm';
+import { ObservationCard } from './ObservationCard';
 import type { OrchestratePreset } from './OrchestratePanel';
 
 type Props = {
@@ -56,6 +57,7 @@ export function DrawHistory({snapshot,client,onSample}:Props) {
     bySource.get(idea.source)!.push(idea);
   }
   const records = new Map(snapshot.events.filter(e=>e.kind==='sample').map(e=>[e.id,e.body]));
+  const observations = new Map(snapshot.events.filter(e=>e.kind==='observation').map(e=>[e.id,e.body]));
   return <details className="min-w-0 py-3 text-copy-13 [overflow-wrap:anywhere]">
     <summary className="cursor-pointer font-medium">采样与验证 · {pool.batches.length} 批 · 已开始 {attempts} 次尝试 · 新增 {novel} 种机制</summary>
     <p className="py-2 text-ink-2">尝试中至少有一个想法获证据支持或被证伪，才计为有结论。同一次实验在每组只算一次观察。</p>
@@ -83,6 +85,10 @@ export function DrawHistory({snapshot,client,onSample}:Props) {
           </summary>
           <div className="mt-2 grid min-w-0 gap-1.5">
             <p className="whitespace-pre-wrap text-ink-2">{batch.instruction}</p>
+            {record?.inputs?.map((ref:string)=>observations.has(ref) && <div key={ref} className="min-w-0">
+              <p className="mb-1 text-xs text-ink-2">目标内的观察 · {ref}</p>
+              <ObservationCard item={observations.get(ref)}/>
+            </div>)}
             <p>{batch.attempts ?? batch.completed} 次尝试 · {batch.ideas.length} 个想法 · {batch.unclassified} 未分类 · {batch.failures} 项执行失败</p>
             <p>{batch.conclusive_attempts ?? 0} 次尝试有结论 · {batch.observations ?? 0} 次观察</p>
             <p>支持 {batch.outcomes.verified ?? 0} · 证伪 {batch.outcomes.refuted ?? 0} · 待复核 {batch.outcomes.recheck ?? 0}</p>

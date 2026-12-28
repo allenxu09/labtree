@@ -1,5 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
+import { createIdempotencyKey } from '../../autonomy/client';
+import { ObservationCard } from './ObservationCard';
 import { approaches, materialLabel, sampleCommand, sampleIssue, type Approach } from '../../autonomy/sampling';
 import type { ContextMode, DrawPreview, DrawRoute, Provider } from '../../autonomy/types';
 import { Button } from '../ui/button';
@@ -24,6 +26,10 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
     initialRefs.length || (preset?.context && preset.context !== 'fresh') ? 'gap' : 'independent');
   const [approach, choose] = useState<Approach>(initial);
   const [context, setContext] = useState<ContextMode>(preset?.context && preset.context !== 'fresh' ? preset.context : approaches[initial].context);
+  const material = preset?.material;
+  const [stored, setStored] = useState(material?.localId);
+  const [include, setInclude] = useState(!!material);
+  const [receipt] = useState(()=>material ? createIdempotencyKey('draw-observation') : '');
   const [inputs, setInputs] = useState(initialRefs);
   const [node, setNode] = useState(preset?.node || '');
   const [questions, edit] = useState<Partial<Record<Approach,string>>>({[initial]: preset?.instruction});
@@ -42,12 +48,15 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fresh = approach === 'independent';
-  const materials = snapshot.events.filter(e=>materialLabel(e)).reverse();
+  const materials = snapshot.events.filter(e=>e.id!==stored && materialLabel(e)).reverse();
   const selected = materials.filter(e => inputs.includes(e.id));
-  const issue = sampleIssue(approach, count, routes.map(r => r.provider), selected) ||
+  const needsCapture = !fresh && include && !stored;
+  const issue = (needsCapture ? '请先保存选中的观察，或取消引用。' : '') ||
+    sampleIssue(approach, count, routes.map(r => r.provider), selected) ||
     (!fresh && selected.length !== inputs.length ? '引用材料已变化，请重新选择。' : '');
   const command = sampleCommand(approach, {
-    instruction, count, method, constraints, context, inputs, node,
+    instruction, count, method, constraints, context, node,
+    inputs: include && stored ? [...new Set([...inputs,stored])] : inputs,
     routes: routes.filter((r): r is DrawRoute => !!r.provider),
   });
   const key = JSON.stringify(command);
@@ -58,6 +67,20 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
   const updateRoute = (i: number, patch: Partial<Route>) => {
     setRoutes(prev => prev.map((r,j) => i === j ? {...r,...patch} : r));
   };
+
+  async function capture() {
+    if (!material || !client || client.preview || isDemo || busy || !needsCapture || preset?.mission!==id) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await client.capture(id,{goal:id,source:material.source},material.item,receipt);
+      setStored(result.id);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -108,6 +131,28 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
         placeholder="只写本次要解决的问题。独立抽卡不会自动带入目标或历史。"/>
     </Field>
     {!fresh && <>
+      {material && <section className="grid min-w-0 gap-2 text-copy-13 [overflow-wrap:anywhere]" aria-label="观察引用">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-medium">观察引用</h3>
+          <Button variant="ghost" size="sm" type="button" onClick={()=>{
+            setInclude(!include);
+            if (include && node===material.item.node) setNode('');
+            if (!include && !node) setNode(material.item.node);
+            setPreview(undefined);
+            setError(null);
+          }}>{include ? '取消引用' : '重新引用'}</Button>
+        </div>
+        {include && <>
+          <p className="text-ink-2">来源 · {material.sourceName}{material.source && ' · '+material.source}</p>
+          <p>接收目标 · {spec.goal} · {id}</p>
+          <ObservationCard item={material.item}/>
+          {stored ? <p role="status" className="text-ink-2">已引用目标内的观察 · {stored}</p> : <>
+            <p className="text-ink-2">只在此目标保存所选观察，保留来源。保存不会发送给模型或启动实验。</p>
+            <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={capture}
+              disabled={busy || isDemo || !client || client.preview}>保存到此目标并引用</Button>
+          </>}
+        </>}
+      </section>}
       <div className={columns}>
         <Field label="上下文">
           <SelectField variant="field" label="上下文" value={context} onChange={setContext}
@@ -119,7 +164,7 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
         </Field>
       </div>
       <details className="min-w-0 text-copy-13" open={!!inputs.length || ['challenge','mutate','fuse'].includes(approach)}>
-        <summary className="cursor-pointer font-medium">引用材料 · 已选 {inputs.length} 项</summary>
+        <summary className="cursor-pointer font-medium">{material ? '其他引用材料' : '引用材料'} · 已选 {inputs.length} 项</summary>
         <div className="mt-2 max-h-44 overflow-auto overscroll-contain">
           {!materials.length && <p className="text-ink-2">这个目标下还没有公开材料。</p>}
           {selected.length !== inputs.length && <Button type="button" variant="outline" size="sm"
