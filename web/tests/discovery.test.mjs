@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { attachHypotheses, experimentHypotheses } from '../src/lib/experimentHypotheses.ts';
 import { experimentChanges, runHistory } from '../src/lib/experimentChanges.ts';
 import { experimentRows, methodMatcher } from '../src/lib/experimentData.ts';
 
@@ -58,4 +59,38 @@ test('rank reversal references include each measurement and cadence, never comma
   assert.equal(notice.facts.length, 4);
   assert.deepEqual(notice.refs, runs.map(r=>r.id));
   assert.doesNotMatch(JSON.stringify(notice), /888|not-for-chat/);
+});
+
+test('only explicit version, prediction and claim links accompany the measurement', () => {
+  const snapshot = {
+    tasks: [{node:'version',request:{idea:'idea'},id:'task'}],
+    events: [
+      {id:'fork',kind:'fork',body:{node:'version',idea:'idea'}},
+      {id:'claim',kind:'argument',body:{kind:'claim',node:'version',text:'recorded',evidence:['artifact']}},
+      {id:'verify',kind:'verification',body:{node:'version',predictions:{idea:'test'},evidence:['score']}},
+      {id:'other',kind:'fork',body:{node:'other',parent:'version',idea:'ignore'}},
+    ],
+    ideas: [{id:'idea',body:{prediction:'expectation'}},{id:'ignore',body:{text:'unrelated'}}],
+  };
+  const links = experimentHypotheses({...node,bet:'hypothesis'}, {snapshot,claims:[
+    {id:'paper',title:'paper statement',node_ids:['version']},
+    {id:'wrong',title:'unrelated',node_ids:['other']},
+  ]});
+  const notice = attachHypotheses({facts:['measured'],refs:['run']},links);
+  assert.deepEqual(notice.refs,['run','version','claim','artifact','idea','task','fork','verify','score','paper']);
+  assert.match(notice.facts.join(' '), /hypothesis.*recorded.*expectation.*paper statement/);
+  assert.doesNotMatch(JSON.stringify(notice), /unrelated/);
+  assert.match(attachHypotheses({facts:[]},[]).facts[0], /暂无明确关联/);
+});
+
+test('a new completion survives switching from project to version, and missing final values stay visible', () => {
+  const final = {...run,completed:true,status:'completed',summary:{score:0}};
+  const data = {runs:[final], available_metrics:metrics};
+  const fresh = experimentChanges(node,data,null,runHistory([final]),undefined,new Set([final.id]));
+  assert.equal(fresh.unread,1);
+  assert.match(fresh.headline,/新完成 1 项/);
+  final.summary = {};
+  const missing = experimentChanges(node,data,null,runHistory([final]));
+  assert.match(missing.headline,/主指标缺测/);
+  assert.equal(missing.unread,0);
 });

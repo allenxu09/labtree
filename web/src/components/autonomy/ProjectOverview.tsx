@@ -2,13 +2,15 @@ import { useState } from 'react';
 import { ArrowRight, ChevronRight, GitBranch, GitCompare, Plus, Target } from 'lucide-react';
 import { MISSION_STATE_META, recordedVersionStatus, runProgress, versionCaption } from '../../autonomy/lineage';
 import type { AutonomyIndexResponse, AutonomyNode, MissionRow } from '../../autonomy/types';
+import { experimentHypotheses, type HypothesisSources } from '../../lib/experimentHypotheses';
+import { ExperimentHypotheses, useCompletedRuns } from '../ExperimentHypotheses';
 import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
 import { StatusPill } from '../ui/primitives';
 import { providerName } from './ActionForm';
 import { VersionForm, type CreateVersion } from './VersionForm';
 
-interface Props {
+interface Props extends HypothesisSources {
   index: AutonomyIndexResponse;
   versions: AutonomyNode[];
   onGoal: (id: string) => void;
@@ -29,7 +31,21 @@ function linkedLabel(versions: AutonomyNode[]) {
   return versions.length<=3 && tags.every(Boolean) ? '关联 '+tags.join('、') : '关联 '+versions.length+' 个版本';
 }
 
-export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompare, onRecords, onCreateVersion}: Props) {
+function ChangeBadge({node}: {node: AutonomyNode}) {
+  const summary = node.curve_summary!;
+  const {recent} = useCompletedRuns(node, summary.completed_ids ?? []);
+  const gaps = summary.runs - summary.completed + (summary.missing ?? 0);
+  const alerts = [
+    recent.size && `新完成 ${recent.size}`, summary.reversals && `排名翻转 ${summary.reversals}`,
+    gaps && `待补记录 ${gaps}`,
+  ].filter(Boolean);
+  if (!alerts.length) return null;
+  return <span className="shrink-0 text-xs tabular-nums text-accent-ink" title={alerts.join(' · ')}>
+    {alerts[0]}{alerts.length>1 && <span className="hidden xl:inline"> · {alerts.slice(1).join(' · ')}</span>}
+  </span>;
+}
+
+export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompare, onRecords, onCreateVersion, snapshot, claims}: Props) {
   const [filter, setFilter] = useState('all');
   const [creating, setCreating] = useState(false);
   const goals = [...index.missions].sort((a,b)=>a.created-b.created);
@@ -99,6 +115,7 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
               {tag ? <span className="w-7 shrink-0 font-mono text-copy-13 text-ink-2">{tag}</span> :
                 <GitBranch size={15} className="shrink-0 text-ink-3"/>}
               <span className="line-clamp-2 min-w-0 flex-1 break-words sm:line-clamp-1" title={n.title}>{name}</span>
+              {!!n.curve_summary?.runs && <ChangeBadge key={n.metrics_source} node={n}/>}
               {runProgress(n)&&<span className="hidden shrink-0 text-copy-13 tabular-nums text-ink-2 lg:block" title={n.curve_summary?.updated||''}>{runProgress(n)}</span>}
               <span className="hidden w-24 text-right text-copy-13 text-ink-2 md:block" title={linked.map(g=>g.spec.goal).join('\n')}>
                 {linked.length>0 && '关联 '+linked.length+' 个目标'}
@@ -106,7 +123,10 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
               <StatusPill className="ml-1 w-[5.25rem] shrink-0 sm:ml-6" tone={status.tone}>{status.label}</StatusPill>
             </summary>
             <div className="grid min-w-0 gap-3 px-4 pb-4 pt-1 text-copy-13 text-ink-2 sm:pl-[4.5rem]">
-              {!!(n.verdict || n.bet) && <p className="line-clamp-3 max-w-[85ch] break-words leading-relaxed">
+              {!!n.curve_summary?.runs && <ExperimentHypotheses links={experimentHypotheses(n, {
+                snapshot, claims, ideas: index.project?.ideas,
+              })}/>}
+              {!!(n.verdict || (!n.curve_summary?.runs && n.bet)) && <p className="line-clamp-3 max-w-[85ch] break-words leading-relaxed">
                 <span className="mr-2 font-medium text-ink">{n.verdict?'历史结论':'待验证的想法'}</span>{n.verdict || n.bet}
               </p>}
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">

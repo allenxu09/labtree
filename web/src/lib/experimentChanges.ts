@@ -76,7 +76,7 @@ function comparisonNotice(
 
 export function experimentChanges(
   node: ResearchNode, curves: CurveResponse, gpu: GpuProbeResponse | null,
-  previous: RunHistory, aliases?: AliasGlossary,
+  previous: RunHistory, aliases?: AliasGlossary, recent = new Set<string>(),
 ) {
   const { runs, comparisons = [] } = curves;
   const index = new Map(runs.map(r => [r.id, r]));
@@ -85,13 +85,16 @@ export function experimentChanges(
   const current = runHistory(runs);
   const activity = chartActivity(node.id, gpu, runs.map(r => ({ ...r, is_ours: false, metrics: {} })), runs, aliases);
   const notices: ExperimentNotice[] = [];
-  let added = 0, changed = 0, unfinished = 0;
+  let added = 0, changed = 0, unfinished = 0, missing = 0;
   for (const run of runs) {
     const fresh = !Object.hasOwn(previous, run.id);
     const updated = !fresh && current[run.id] !== previous[run.id];
-    if (!fresh && !updated && run.completed) continue;
-    if (fresh) added++;
-    if (updated) changed++;
+    const gap = run.completed && primary && run.summary && run.summary[primary.key] == null;
+    const finished = recent.has(run.id);
+    if (!fresh && !updated && !finished && !gap && run.completed) continue;
+    if (gap) missing++;
+    if (fresh && !finished) added++;
+    if (updated && !finished) changed++;
     if (!run.completed) unfinished++;
     const worker = activity?.find(a => a.seriesId === run.id)?.worker;
     const status = run.completed ? '已完成' : run.status === 'failed' ? '运行失败'
@@ -102,7 +105,7 @@ export function experimentChanges(
       run.completed && primary && `${metricLabel(primary.label)} ${reading(run, primary)}`, run.updated_at,
     ].filter(Boolean).join(' · ');
     notices.push({
-      kind: 'experiment', title: (fresh ? '新增 · ' : updated ? '更新 · ' : '') + label(run, aliases),
+      kind: 'experiment', title: (finished ? '新完成 · ' : fresh ? '新增 · ' : updated ? '更新 · ' : '') + label(run, aliases),
       summary, facts: [finalFact(run, primary)], refs: [run.id], metric: primary?.key,
     });
   }
@@ -119,8 +122,10 @@ export function experimentChanges(
   const pairs = comparisons.filter(c => c.kind === 'paired').length;
   const skipped = comparisons.length - pairs - reversals;
   const headline = [
-    added && `新增 ${added} 项`, changed && `${changed} 项更新`, unfinished && `${unfinished} 项未完成`,
-    reversals && `${reversals} 处排名翻转`, pairs && `${pairs} 组跨 Seed 对照`, skipped && `${skipped} 组未合并`,
+    recent.size && `新完成 ${recent.size} 项`, reversals && `${reversals} 处排名翻转`,
+    missing && `${missing} 项主指标缺测`, unfinished && `${unfinished} 项未完成`,
+    added && `新增 ${added} 项`, changed && `${changed} 项更新`,
+    pairs && `${pairs} 组跨 Seed 对照`, skipped && `${skipped} 组未合并`,
   ].filter(Boolean).join(' · ');
-  return { notices, headline, current, unread: added + changed };
+  return { notices, headline, current, unread: added + changed + recent.size };
 }
