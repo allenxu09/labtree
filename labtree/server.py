@@ -27,7 +27,7 @@ from labtree.autonomy.progress import curve_summary
 from labtree.autonomy.storage import home as autonomy_home
 from labtree.autonomy.storage import atomic, operator
 from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
-from labtree.experiment_runs import run_files
+from labtree.experiment_runs import RUN_FILES, run_files
 from labtree.legacy import (
     Mode,
     check_agents_file,
@@ -258,7 +258,7 @@ def create_app(
             p = (store.root / p).resolve()
         if not p.exists():
             return (0, 0)
-        if p.is_file():
+        if p.is_file() and p.name not in RUN_FILES:
             try:
                 st = p.stat()
                 return (1, st.st_mtime_ns)

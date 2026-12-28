@@ -17,8 +17,16 @@ LAUNCH_KEYS = {
 }
 
 
-def run_files(base: Path):
-    for path in base.rglob("*"):
+def run_files(source: Path):
+    # A report is not permission to scan its parent tree. An individual trace
+    # can still use the other files belonging to that one run.
+    if source.is_file():
+        if source.name not in RUN_FILES:
+            return
+        paths = source.parent.iterdir()
+    else:
+        paths = source.rglob("*")
+    for path in paths:
         if path.name in RUN_FILES and path.is_file() and not path.is_symlink():
             try:
                 yield path, path.stat()
@@ -61,9 +69,10 @@ class ExperimentRun:
         return "partial" if self.has_trace or self.summary else "pending"
 
 
-def discover_runs(base: Path) -> list[ExperimentRun]:
+def discover_runs(source: Path) -> list[ExperimentRun]:
+    base = source.parent if source.is_file() else source
     directories: dict[Path, dict[str, float]] = {}
-    for path, info in run_files(base):
+    for path, info in run_files(source):
         directories.setdefault(path.parent, {})[path.name] = info.st_mtime
     runs = []
     for directory, files in sorted(directories.items()):

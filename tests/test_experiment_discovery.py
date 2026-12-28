@@ -11,7 +11,7 @@ class ExperimentDiscovery(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.cfg = ProjectConfig(name="Demo", metrics=[
             MetricSpec(key="eval/score", summary_key="final_score", label="Score", primary=True),
         ])
@@ -53,6 +53,20 @@ class ExperimentDiscovery(unittest.TestCase):
         self.assertEqual([s["arm"] for s in final["series"]], ["new"])
         rows = load_metrics_from_source(self.root, "runs", self.cfg)
         self.assertEqual({r.arm for r in rows}, {"old", "new"})
+
+    def test_a_single_run_or_report_does_not_discover_unrelated_directories(self):
+        self.write("selected", "summary.json", {"final_score": 7})
+        self.write("selected", "metrics.jsonl", {"step": 1, "eval": {"score": 6}})
+        self.write("selected/unrelated", "config.json", {"seed": 42})
+        self.write("selected/unrelated", "metrics.jsonl", {"step": 1, "eval": {"score": 3}})
+        self.write("selected", "report.json", {"regimes": {}})
+        for filename in ("summary.json", "metrics.jsonl"):
+            data = load_curves_from_dir(self.root, f"runs/selected/{filename}", self.cfg)
+            self.assertEqual([r["id"] for r in data["runs"]], ["runs/selected"])
+        report = load_curves_from_dir(self.root, "runs/selected/report.json", self.cfg)
+        self.assertEqual(report["runs"], [])
+        rows = load_metrics_from_source(self.root, "runs/selected/summary.json", self.cfg)
+        self.assertEqual([r.values["eval/score"] for r in rows], [7])
 
     def test_shared_directory_without_seed_evidence_is_not_a_replication(self):
         for folder, value in [("method/retry", 1), ("method/other", 3), ("method/42", 5)]:

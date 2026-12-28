@@ -299,7 +299,7 @@ def load_metrics_from_source(
                     )
             return rows
 
-    if path.is_dir():
+    if path.is_dir() or path.name == "summary.json":
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         all_summaries: list[dict[str, Any]] = []
         for run in discover_runs(path):
@@ -459,12 +459,13 @@ def load_curves_from_dir(
             "run_series": [],
             "runs": [],
         }
+    run_source = base
     if base.is_file():
         base = base.parent
 
     parsed_runs: list[tuple[ExperimentRun, list[dict[str, Any]]]] = []
     sample_rows: list[dict[str, Any]] = []
-    for run in discover_runs(base):
+    for run in discover_runs(run_source):
         rows_json: list[dict[str, Any]] = []
         if run.has_trace:
             try:
@@ -597,7 +598,7 @@ def load_curves_from_dir(
     active_specs = _with_resolved_smooth(active_specs, cfg.metric_smooth_overrides)
 
     return {
-        "source": str(base.relative_to(repo_root)) if repo_root in base.parents or base == repo_root else str(base),
+        "source": str(run_source.relative_to(repo_root)) if run_source.is_relative_to(repo_root) else str(run_source),
         "available_metrics": [s.model_dump() for s in active_specs],
         "series": series,
         "run_series": run_series,
