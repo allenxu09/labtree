@@ -429,6 +429,7 @@ def handoff(store, db, mid, cmd, *, automatic=False):
     ):
         raise ValueError("A lead is already assigned")
     req.resume = None
+    req.expected_prompt = ""
     req.provider = cmd.provider
     req.model = cmd.model
     req.effort = cmd.effort
@@ -615,7 +616,7 @@ def ask_lead(store, db, mid, cmd):
             if prior.edit or prior.context == "fresh":
                 raise ValueError("独立采样或编辑任务不能通过 @ 恢复。请新建对话后接手。")
             req = prior.model_copy(
-                update={"instruction": invite[2], "resume": tool, "inputs": [], "after": []}
+                update={"instruction": invite[2], "resume": tool, "inputs": [], "after": [], "expected_prompt": ""}
             )
         else:
             req.provider = tool
@@ -683,7 +684,7 @@ def apply_evaluation(store, db, mid, source, request, answer):
 def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None):
     raw = cmd.model_dump()
     if isinstance(cmd, (s.Dispatch, s.Sample)):
-        for field in ("role", "constraints", "method"):
+        for field in ("role", "constraints", "method", "expected_prompt"):
             if field not in cmd.model_fields_set:
                 raw.pop(field, None)
     if channel:

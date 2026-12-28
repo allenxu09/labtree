@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -223,8 +224,23 @@ def independent_prompt(instruction, constraints):
     )
 
 
+def prompt_signature(req, text):
+    envelope = [req["provider"], req["model"], req["effort"], text]
+    return hashlib.sha256(encode(envelope).encode()).hexdigest()
+
+
 def prompt(store, db, task, session=None):
     req = json.loads(task["request"])
+    text = _render_prompt(store, db, task, session, req)
+    if req.get("expected_prompt") and (
+        task["provider"] and task["provider"] != req["provider"]
+        or prompt_signature(req, text) != req["expected_prompt"]
+    ):
+        raise ValueError("采样题面或模型已变化，请重新预览。未调用模型。")
+    return text
+
+
+def _render_prompt(store, db, task, session, req):
     if req["context"] == "fresh" and task["kind"] == "agent":
         return independent_prompt(req["instruction"], req.get("constraints", []))
     view = overview(db, task["mission"])

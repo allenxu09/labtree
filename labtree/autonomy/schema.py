@@ -224,6 +224,7 @@ class Memory(Model):
 
 class Dispatch(Model):
     role: Role = "any"
+    expected_prompt: str = Field(default="", pattern=r"^[0-9a-f]{64}$|^$")
     constraints: list[Text] = []
     op: Literal["dispatch"] = "dispatch"
     kind: Literal["agent", "run"]
