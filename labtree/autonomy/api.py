@@ -196,23 +196,10 @@ def router(current, *, local_project: str | None = None, file_changes=None):
         return agents.model_options(provider)
 
     @api.post("/sample/preview")
-    def sample_preview(spec: Sample, store=auth):
-        if (
-            spec.context != "fresh"
-            or spec.inputs
-            or not set(spec.providers) <= set(access_for(store).providers)
-        ):
-            raise HTTPException(409, "只支持已授权工具的独立采样预览。")
+    def sample_preview(spec: Sample, mission_id: str | None = None, store=auth, db=read):
         try:
-            return [
-                {
-                    "provider": req.provider,
-                    "perspective": lens,
-                    "prompt": agents.independent_prompt(req.instruction, req.constraints),
-                }
-                for lens, req in service.draws(spec)
-            ]
-        except ValueError as exc:
+            return service.preview_sample(store, db, mission_id, spec)
+        except (ValueError, KeyError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @api.post("/missions/{mid}/observations")
