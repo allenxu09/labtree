@@ -392,8 +392,9 @@ export interface AgentChat {
 
 export type Outcome='testing'|'deferred'|'insufficient'|'implementation_failed'|'verified'|'refuted';
 export type ReviewKind='claim'|'challenge'|'response'|'recheck'|'dissent'|'conclusion';
-export type DrawRoute = Pick<WorkerRoute, 'provider' | 'model' | 'effort'> & { perspective?: string };
+export type DrawRoute = Pick<WorkerRoute, 'provider' | 'model' | 'effort'> & { perspective?: string; inputs?: string[] };
 export interface DrawPreview extends Required<DrawRoute> {
+  context: ContextMode;
   prompt: string;
   signature: string;
 }

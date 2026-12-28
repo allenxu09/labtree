@@ -266,3 +266,57 @@ class SamplingTest(unittest.TestCase):
         self.assertEqual(exploration.summarize(self.state())["mechanisms"]["surface"], 2)
         self.send("regroup", undo=change, reason="Different assumptions")
         self.assertEqual(len(exploration.summarize(self.state())["mechanisms"]), 3)
+
+    def test_discussion_draws_scope_each_models_materials_and_confirm_exact_prompts(self):
+        from labtree.autonomy.schema import Start
+
+        with database(self.store) as db:
+            self.mid = service.start(
+                self.store, db, Start(goal="Compare", providers=self.providers), discussion=True,
+            )
+        a = self.send("message", text="alpha-only-material")
+        b = self.send("message", text="beta-only-material")
+        data = {
+            "context": "informed", "inputs": [a, b], "count": 4, "instruction": "Find explanations",
+            "routes": [
+                {"provider": "codex", "model": "one", "inputs": [a]},
+                {"provider": "claude", "model": "two", "inputs": [b]},
+                {"provider": "claude", "model": "three", "inputs": []},
+                {"provider": "codex", "model": "four"},
+            ],
+        }
+        result = self.project_client().post("/api/autonomy/sample/preview?mission_id=" + self.mid, json=data)
+        self.assertEqual(result.status_code, 200, result.text)
+        preview = result.json()
+        self.assertEqual([p["inputs"] for p in preview], [[a], [b], [], [a, b]])
+        self.assertEqual([p["context"] for p in preview], ["review", "review", "review", "informed"])
+        for item in preview:
+            for ref, marker in [(a, "alpha-only-material"), (b, "beta-only-material")]:
+                self.assertEqual(marker in item["prompt"], ref in item["inputs"])
+        data["confirmations"] = [p["signature"] for p in preview]
+        swapped = [*data["routes"]]
+        swapped[1] = swapped[1] | {"inputs": [a]}
+        with self.assertRaisesRegex(ValueError, "重新预览"):
+            self.send("sample", **(data | {"routes": swapped}))
+        self.assertFalse(self.state()["tasks"])
+        self.send("sample", **data)
+        with database(self.store, write=False) as db:
+            for task, item in zip(self.state()["tasks"], preview, strict=True):
+                job = find(db, "tasks", task["id"])
+                self.assertEqual(task["request"]["inputs"], item["inputs"])
+                self.assertEqual(agents.prompt(self.store, db, job), item["prompt"])
+
+    def test_per_route_references_cannot_expand_the_pool_or_split_blind_or_group_reviews(self):
+        a = self.send("idea", text="First")
+        b = self.send("idea", text="Second")
+        private = self.send("message", targets=["only-one"], text="Hidden")
+        route = {"provider": "codex", "inputs": [b]}
+        with self.assertRaisesRegex(ValueError, "本批"):
+            self.send("sample", context="informed", instruction="Test", inputs=[a], routes=[route])
+        with self.assertRaisesRegex(ValueError, "独立抽卡"):
+            self.send("sample", instruction="Test", routes=[route | {"inputs": []}])
+        with self.assertRaisesRegex(ValueError, "语义归类"):
+            self.send("sample", instruction="Test", grouping_review=True, inputs=[a, b], routes=[route])
+        with self.assertRaisesRegex(ValueError, "公开证据"):
+            self.send("sample", context="review", instruction="Test", inputs=[b, private], routes=[route])
+        self.assertFalse(self.state()["tasks"])

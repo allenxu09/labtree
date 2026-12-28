@@ -315,6 +315,8 @@ def draws(cmd, rules=None):
                 "evidence 填写至少两个所选想法 ID，text 解释相同点、关键差异和归类理由。"
                 "建议合并时加 suggested_mechanism 名称。证据不足或机制不同时省略该字段，保留分歧。"
             )]
+        # An explicit subset must not reintroduce omitted material through recalled history.
+        scoped_inputs = route.inputs if route else None
         req = s.Dispatch(
             kind="agent",
             instruction=prompt,
@@ -322,11 +324,11 @@ def draws(cmd, rules=None):
             grouping_review=cmd.grouping_review,
             constraints=constraints,
             node=cmd.node,
-            context=cmd.context,
+            context="review" if scoped_inputs is not None else cmd.context,
             provider=route.provider if route else cmd.providers[i % len(cmd.providers)],
             model=route.model if route else cmd.model,
             effort=route.effort if route else cmd.effort,
-            inputs=cmd.inputs,
+            inputs=cmd.inputs if scoped_inputs is None else scoped_inputs,
             expected_prompt=cmd.confirmations[i] if cmd.confirmations else "",
         )
         if route and rules:
@@ -372,6 +374,7 @@ def preview_sample(store, db, mid, cmd):
         text = agents.prompt(store, db, job)
         result.append({
             "provider": req.provider, "model": req.model, "effort": req.effort,
+            "context": req.context, "inputs": req.inputs,
             "perspective": lens, "prompt": text, "signature": agents.prompt_signature(req.model_dump(), text),
         })
     return result
@@ -384,6 +387,8 @@ def sample(store, db, mid, cmd, source, group, rules):
         raise ValueError("Select permitted sampling providers")
     if spec.limits.turns is not None and allocated_count(db, mid, False) + cmd.count > spec.limits.turns:
         raise ValueError("Not enough remaining agent turns for this batch")
+    if any(route.inputs is not None for route in cmd.routes):
+        check_inputs(db, mid, cmd)
     # A lead may submit multiple actions. Never leave half a batch on validation failure.
     members = []
     db.execute("SAVEPOINT samples")
@@ -769,6 +774,9 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
         for field in ("role", "constraints", "method", "expected_prompt", "routes", "confirmations", "grouping_review"):
             if field not in cmd.model_fields_set:
                 raw.pop(field, None)
+        for route in raw.get("routes", []):
+            if route["inputs"] is None:
+                route.pop("inputs")
     if channel:
         raw["return_to"] = channel
     if isinstance(cmd, s.Idea):

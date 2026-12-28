@@ -277,6 +277,9 @@ class DrawRoute(Model):
     model: str = Field(default="", max_length=200)
     effort: Effort = ""
     perspective: str = Field(default="", max_length=32000)
+    inputs: list[ID] | None = Field(
+        default=None, description="Omit to inherit the batch. An explicit subset, including [], uses review context."
+    )
 
 
 class Sample(Model):
@@ -309,6 +312,14 @@ class Sample(Model):
         if self.confirmations and len(self.confirmations) != self.count:
             raise ValueError("请重新预览每份题面。")
         if self.routes:
+            allowed = set(self.inputs)
+            for route in self.routes:
+                if route.inputs is None:
+                    continue
+                if self.context == "fresh" or self.grouping_review:
+                    raise ValueError("独立抽卡和语义归类不接受分组引用。")
+                if not set(route.inputs) <= allowed:
+                    raise ValueError("每组只能引用本批已选材料。")
             providers = list(dict.fromkeys(route.provider for route in self.routes))
             if self.providers and self.providers != providers:
                 raise ValueError("采样工具与逐项分配不一致。")
