@@ -48,6 +48,42 @@ LABTREE_HOME="$HOME_FROM_DEMO" .venv/bin/labtree --repo "$REPO_FROM_DEMO" ui --p
 - 运行及评测输出写到 `LABTREE_OUTPUT`。逐样本文件命名为 `samples.jsonl` 或 `samples.json`，使用每行一个对象或 JSON 数组。对象必须有唯一的字符串 `id`、字符串 `input` 和 `output`、布尔 `correct`。可选字符串 `expected` 和数值 `score`、`elapsed_ms`。二分类可另存正类名称 `positive_label` 和连续预测分数 `positive_score`，数值越大越倾向正类。若另存 `samples.scored.jsonl`，优先使用它复评和查看样本。相同 ID 下输入或参考答案不一致的行列入「未对齐」，不计作胜负。样本查看器最多读取 8 MiB。
 - 计划最多展开 256 项。矩阵将通过门槛且种子齐全的结果纳入排名，单个 seed 只显示分数。当前基准视图使用最新实验组的种子、机器和 GPU 数，展示已登记的输入版本与当前可执行基准。带网格或自定义参数的分组在「实验组」中单独查看和复用。
 
+## 查看已有运行
+
+在可写项目中用 `labtree update NODE --metrics-source DIR` 将版本指向本机运行目录。工作台会发现目录下的新运行，也会显示已有配置但尚无首条读数的运行。只有日志时显示过程值，完成后的 `summary.json` 单独提供最终评测。指定单个 `summary.json` 或 `metrics.jsonl` 时仅读取这一组，独立报告不会触发对父目录的扫描。
+
+项目版本行会提示本标签页内新完成的运行、待补记录或排名翻转。展开「实验动态」核对 Seed、条件差异和关联假设。跨 Seed 配对以完整配置和最终评测为依据。步数、样本数、指标来源冲突，或存在重复 Seed、缺测时，不据此比较排名。评测间隔不同但最终步数和其他条件一致时，会标出间隔差异。排名翻转只说明不同 Seed 的相对次序变化，是否支持版本假设仍需核对证据。GPU 队列可能只覆盖已导入运行的一部分。
+
+图中的「原始」指按显示单位换算、尚未平滑的值。开启 EMA 后可同时核对平滑值。以下命令只读，替换版本、曲线和运行 ID 后执行。
+
+```sh
+labtree curves NODE --run GROUP_A --run GROUP_B --metric train/loss --steps 24:32
+labtree curves NODE --run ARM --seed 43 --metric train/loss --steps 28 --raw
+labtree compare RUN_A RUN_B --version NODE --diff-only
+```
+
+- `--run` 可重复。传分组 ID 或唯一方法名默认读均值，指定单次运行 ID 或 `--seed` 读单 Seed。两种模式分开查询。`--steps` 含两个端点，未指定时每项指标默认返回最后 10 个点。
+- `curves` 不做平滑。`--raw` 使用 JSONL 中未换算、未舍入的数值，并给出 `units` 和 `display_scale`。分组模式仍对该步的记录求均值。例如比例 0.75 在倍率 100 的百分比图上显示为 75%。`compare` 对照两次运行的条件和最终值，多个版本同名时指定 `--version`。
+
+### 在已有同步中接入本地新目录
+
+`labtree sync` 运行项目配置的 `gpu_probe.rsync_command`。源目录就在本机且允许直接读取时，设置 `metrics_source` 即可。需要维护独立副本时，可在已有同步脚本中调用 [sync_local_runs.py](../examples/sync_local_runs.py)。它每次运行扫描一次，不启动常驻服务。
+
+将 `SOURCE` 和 `TARGET` 设为互不嵌套的两个现有目录，`STATE` 设为两者之外的新状态文件路径，`REMOTE_RUN` 填要留给远端同步的子目录名。目标版本的 `metrics_source` 指向 `TARGET`。以下命令在源码根目录执行。
+
+```sh
+.venv/bin/python -I examples/sync_local_runs.py --source "$SOURCE" --target "$TARGET" --state "$STATE" --init --dry-run
+.venv/bin/python -I examples/sync_local_runs.py --source "$SOURCE" --target "$TARGET" --state "$STATE" --init
+```
+
+初始化只登记两边已有目录，保留历史。后续在原同步锁内调用，去掉 `--init`，为其他来源负责的目录逐个加 `--exclude NAME`。排除项会保留在状态文件中。可先用 `--dry-run` 预览。
+
+```sh
+.venv/bin/python -I examples/sync_local_runs.py --source "$SOURCE" --target "$TARGET" --state "$STATE" --exclude "$REMOTE_RUN"
+```
+
+工具只接收后续新增的直接子目录，只复制 `config.json`、`metrics.jsonl`、`summary.json`。它只向自己创建的未完成记录追加完整日志行。检查 `skipped` 中的冲突，特别是链接文件、源历史被改写、目标被手动编辑和汇总早于最后一步。不会替换既有运行或清理源数据。
+
 ## 复现范围
 
 系统跟踪源代码版本、命令和直接引用的脚本、输入摘要、协议、参数、目标机器与设备数量。Git 项目使用 HEAD 和受跟踪的改动，未提交过的仓库使用文件快照。缓存检查不能识别所有外部依赖、容器变化或原地替换的数据集。更换数据或运行环境时应登记新版本和条件。未知状态先核实原作业，强制重跑也不会重复启动它。
