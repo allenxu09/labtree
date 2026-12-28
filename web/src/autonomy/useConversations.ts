@@ -96,10 +96,10 @@ export function useConversations(a:ReturnType<typeof useAutonomy>, key:string) {
     show(null);
   }
 
-  async function link(provider:Provider, enabledLink:boolean, launch=true,native=false){
+  async function link(provider:Provider, enabledLink:boolean, launch=true,native=false,observation?:string){
     if(!enabled)return a.configureChat(provider,enabledLink,launch,native);
     if(!client||!channel)throw new Error('先选择对话。');
-    const state=await client.configureChat(channel,provider,enabledLink,launch,native);
+    const state=await client.configureChat(channel,provider,enabledLink,launch,native,observation);
     reload(n=>n+1);
     return state;
   }

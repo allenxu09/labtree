@@ -218,10 +218,11 @@ export class AutonomyClient {
     return res.json();
   }
 
-  async configureChat(mid:string, provider:Provider, enabled:boolean, launch:boolean, native=false): Promise<AgentChat> {
+  async configureChat(mid:string, provider:Provider, enabled:boolean, launch:boolean, native=false, observation?:string): Promise<AgentChat> {
     if(this.preview) throw new Error('连接项目后才能同步。');
     const suffix=provider==='codex'?'codex':'chat/'+encodeURIComponent(provider);
-    const url=this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/'+suffix+'?enabled='+enabled+(enabled&&launch?'&open_app=true':'')+(native?'&native=true':'');
+    const url=this.baseUrl+'/missions/'+encodeURIComponent(mid)+'/'+suffix+'?enabled='+enabled+(enabled&&launch?'&open_app=true':'')+(native?'&native=true':'')+
+      (enabled&&observation?'&observation='+encodeURIComponent(observation):'');
     const res=await fetch(url, {method:'POST', headers:buildHeaders(this.token)});
     if (!res.ok) throw await parseError(res);
     return {provider,...await res.json()};

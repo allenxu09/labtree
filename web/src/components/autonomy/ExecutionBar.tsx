@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, AtSign, Bot, ChartNoAxesCombined, Check, ChevronDown, ChevronRight,
   CircleStop, Ellipsis, GitBranch, History, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Pin, PinOff, Plus, X } from 'lucide-react';
+import type { NativeHandoff } from './AgentChatLink';
 import { ObservationCard } from './ObservationCard';
 import { createIdempotencyKey } from '../../autonomy/client';
 import type { Observation } from '../../lib/observation';
@@ -55,7 +56,7 @@ interface ExecutionBarProps {
   onSettings: ()=>void;
   onStart: (id:string)=>Promise<unknown>;
   onNewGoal: ()=>void;
-  chatLink?:ReactNode;
+  chatLink?: (handoff?:NativeHandoff, disabled?:boolean)=>ReactNode;
 }
 
 export function canHandoff(task: TaskRow) {
@@ -580,7 +581,7 @@ export function ExecutionBar({
             <span title={spec.ideas_only?'本目标仅收集想法':'仅在可信项目中运行 labtree autonomy enable --native-agent 可启用本机工具。'}>受限对话</span>)}
         </div>
         {text.length>32000?<span role="alert" className="text-red">消息过长</span>:blocked?<span>{blocked}</span>:
-          isDemo?<span>示例</span>:chatLink}
+          isDemo?<span>示例</span>:!message&&chatLink?.(observation?{item:observation,save:()=>saveObservation(observation)}:undefined,busy||!!pending)}
       </div>
     </div>
   </div>;

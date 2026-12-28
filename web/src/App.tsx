@@ -41,7 +41,7 @@ import { CompareStudio } from './components/autonomy/CompareStudio';
 import { ConnectDialog } from './components/autonomy/ConnectionBar';
 import { ControlConfirmModal } from './components/autonomy/ControlConfirmModal';
 import { ExecutionBar, LeadStatusBar } from './components/autonomy/ExecutionBar';
-import { AgentChatLink } from './components/autonomy/AgentChatLink';
+import { AgentChatLink, type NativeHandoff } from './components/autonomy/AgentChatLink';
 import { MissionForm } from './components/autonomy/MissionForm';
 import { PulseView } from './components/autonomy/PulseView';
 import { BriefModal } from './components/BriefModal';
@@ -201,6 +201,7 @@ export default function App() {
   const previousPage = useRef<NavView>('pulse');
   const compact = prefs.compactNavigation;
   const [attachOpen,setAttachOpen] = useState(false);
+  const [attachObservation,setAttachObservation]=useState<string>();
   const [leadInput,setLeadInput]=useState<{ids:string[];prompt:string;item?:Observation;channel?:string}|null>(null);
   const [restoreObservation,setRestoreObservation]=useState<Observation>();
   const [leadOpen, setLeadOpen] = useState(false);
@@ -1170,8 +1171,9 @@ export default function App() {
     if (nav !== 'briefing') handleSelectTab('briefing');
   }
   const talk = messageTask ? autonomy.snapshot : chats.snapshot;
-  const chatLink = talk?.agent_chat && !autonomy.preview && !demo ?
-    <AgentChatLink key={talk.mission.id} chat={talk.agent_chat} onChange={chats.link} onFallback={()=>setAttachOpen(true)}/> : null;
+  const chatLink = (handoff?:NativeHandoff,disabled=false)=>talk?.agent_chat && !autonomy.preview && !demo ?
+    <AgentChatLink key={talk.mission.id} chat={talk.agent_chat} onChange={chats.link}
+      handoff={handoff} disabled={disabled} onFallback={id=>{setAttachObservation(id);setAttachOpen(true)}}/> : null;
   const hasDock = !autonomy.preview && !welcome && !formPage && (chats.enabled || (!!talk && talk.mission.state!=='draft'));
   const chatOnly=hasDock && (nav==='goal'||nav==='pulse');
   const panel = hasDock && !chatOnly;
@@ -1222,6 +1224,7 @@ export default function App() {
     setStartError('');
   },[autonomy.activeMissionId,state?.repo_root]);
   useEffect(()=>{setLeadOpen(false);setLeadInput(null)},[state?.repo_root]);
+  useEffect(()=>{setAttachOpen(false);setAttachObservation(undefined)},[talk?.mission.id]);
   useEffect(()=>{document.title=(!landing&&projectTitle?projectTitle+' · ':'')+'LabTree'},[projectTitle,landing]);
   const monitor = state && !demo && state.config.gpu_probe ? {
     gpu, aliases:state.config.aliases, loading:gpuLoading, windowMin:prefs.sparklineWindowMin, timezone:prefs.timezone,
@@ -1309,7 +1312,7 @@ export default function App() {
               onJumpToNode={handleJumpToAutonomyNode} onBack={()=>handleSelectTab('pulse')}/>
           )}
           {nav === 'conversation' && !welcome && (autonomy.snapshot ?
-            <ConversationView key={autonomy.snapshot.mission.id} chatLink={talk===autonomy.snapshot?chatLink:null} snapshot={autonomy.snapshot} initialTask={initialTask}
+            <ConversationView key={autonomy.snapshot.mission.id} chatLink={talk===autonomy.snapshot?chatLink():null} snapshot={autonomy.snapshot} initialTask={initialTask}
               timezone={prefs.timezone} onNode={handleJumpToAutonomyNode}
               onTask={id=>{setInitialTask(id);handleSelectTab('tasks')}}/>
             : <div className="grid h-full place-content-center"><Button variant="outline" onClick={()=>handleSelectTab('pulse')}>返回总览选择目标</Button></div>)}
@@ -1627,8 +1630,8 @@ export default function App() {
         )}
       </div>
 
-      {attachOpen&&talk&&<AgentLink key={talk.mission.id} onChat={chats.link} snapshot={talk} demo={demo}
-        path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>setAttachOpen(false)}/>}
+      {attachOpen&&talk&&<AgentLink key={talk.mission.id} onChat={chats.link} snapshot={talk} demo={demo} observation={attachObservation}
+        path={autonomy.index.project?.path || state?.repo_root || '.'} onboarding={onboarding} onClose={()=>{setAttachOpen(false);setAttachObservation(undefined)}}/>}
       {connectOpen&&<ConnectDialog onClose={()=>{setConnectOpen(false);setScope(undefined)}} path={state?.repo_root||''} onboarding={onboarding}
         onConnect={async token=>{
           await autonomy.connectWithToken(token);
