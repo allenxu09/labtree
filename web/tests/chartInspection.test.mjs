@@ -113,6 +113,9 @@ test('a deliberate selection handles deictic questions, but never overrides an e
   const item = inspectChart(view,{start:28,end:28,focus:a.id}).observation;
   assert.equal(contextualChart('',view,item),item);
   assert.equal(contextualChart('这个怎么回事',view,item),item);
+  a.metrics[metric.key][1].value=900;
+  assert.equal(contextualChart('KL Step 28',view,item),item);
+  assert.equal(contextualChart('train/another_metric 怎么了',view,item),undefined);
   assert.equal(contextualChart('s42 这一步',view,item),undefined);
   assert.equal(contextualChart('v6 这个怎么回事',view,item),undefined);
   assert.equal(contextualChart('这个怎么回事',{...view,visible:[]},item),undefined);

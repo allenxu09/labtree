@@ -855,17 +855,17 @@ export const SwanCharts = memo(function SwanCharts({
 
   const logScale = scaleMode === 'log';
   const scope = JSON.stringify([node.id, source, seriesControls.seriesMode, [...visibleIds].sort(), chartSearch, collapsedGroups]);
-  const previous = useRef<{key:string; point:ChartPin; metric:string; smoothing:number; logScale:boolean}>();
-  const listener = useRef(onSelection);
-  listener.current = onSelection;
+  const previous = useRef<{
+    key: string; point: ChartPin; metric: string; smoothing: number; logScale: boolean; notify: ObservationSelection;
+  }>();
   const clear = useCallback(() => {
-    if (previous.current) listener.current?.();
+    previous.current?.notify();
     previous.current = undefined;
   }, []);
   useEffect(() => clear, [scope, clear]);
   const inspect = useCallback<InspectChart>((metric, point) => {
     if (!point) return clear();
-    if (!listener.current) return;
+    if (!onSelection) return;
     const mode = seriesControls.seriesMode === 'seeds' && visibleSeries.some(s => s.seed !== undefined) ? 'seeds' : 'grouped';
     const result = inspectChart({ node, metric, mode, runs, runSeries, source, visible:visibleSeries,
       smoothing:isMetricSmoothed(metric) ? smoothing : 0, logScale, label:seriesLabel }, point);
@@ -873,9 +873,9 @@ export const SwanCharts = memo(function SwanCharts({
     if (!item) return clear();
     const key = JSON.stringify({ ...item, observedAt:undefined });
     if (key === previous.current?.key) return;
-    previous.current = {key, point, metric:metric.key, smoothing:item.smoothing ?? 0, logScale};
-    listener.current(item);
-  }, [node,source,seriesControls.seriesMode,visibleSeries,runs,runSeries,smoothing,logScale,seriesLabel,clear]);
+    previous.current = {key, point, metric:metric.key, smoothing:item.smoothing ?? 0, logScale, notify:onSelection};
+    onSelection(item);
+  }, [node,source,seriesControls.seriesMode,visibleSeries,runs,runSeries,smoothing,logScale,seriesLabel,clear,onSelection]);
   useEffect(() => {
     const last = previous.current;
     if (!last) return;

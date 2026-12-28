@@ -19,8 +19,10 @@ export function ChartBrush({ rows, ids, metric, onInspect, pin, onPick, offset, 
 }) {
   const [drag, setDrag] = useState<ChartPin>();
   const timer = useRef<number>();
+  const tap = useRef<{x:number; y:number}>();
   const cancel = () => window.clearTimeout(timer.current);
-  useEffect(() => cancel, []);
+  const traces = JSON.stringify(ids);
+  useEffect(() => cancel, [traces,metric.key]);
   const x = xAxisMap?.[0]?.scale;
   const y = yAxisMap?.[0]?.scale;
   if (!offset || !x || !y || !rows.length) return null;
@@ -54,7 +56,8 @@ export function ChartBrush({ rows, ids, metric, onInspect, pin, onPick, offset, 
       className={onPick ? 'touch-pan-y cursor-crosshair' : undefined}
       onPointerDown={e => {
         cancel();
-        if (!onPick || !e.isPrimary || e.button !== 0) return;
+        if (!e.isPrimary || e.button !== 0) return;
+        if (!onPick) { tap.current = {x:e.clientX, y:e.clientY}; return; }
         const target = hit(location(e));
         e.currentTarget.setPointerCapture(e.pointerId);
         setDrag(e.shiftKey && pin ? { ...pin, end:target.end } : target);
@@ -67,6 +70,7 @@ export function ChartBrush({ rows, ids, metric, onInspect, pin, onPick, offset, 
           if (end !== drag.end) setDrag({ ...drag, end });
           return;
         }
+        if (tap.current && Math.hypot(tap.current.x - e.clientX, tap.current.y - e.clientY) >= 5) tap.current = undefined;
         if (pin || e.buttons || e.pointerType === 'touch') return;
         const point = location(e);
         const target = e.currentTarget;
@@ -80,7 +84,11 @@ export function ChartBrush({ rows, ids, metric, onInspect, pin, onPick, offset, 
       onPointerUp={e => {
         if (!e.isPrimary) return;
         if (!onPick) {
-          if (e.pointerType === 'touch') onInspect(metric,hit(location(e)));
+          if (tap.current) {
+            tap.current = undefined;
+            const point = hit(location(e));
+            if (point.focus || e.pointerType === 'touch') onInspect(metric,point);
+          }
           return;
         }
         if (!drag) return;
@@ -89,9 +97,9 @@ export function ChartBrush({ rows, ids, metric, onInspect, pin, onPick, offset, 
         onPick(pin && pin.start === point.start && pin.end === point.end && pin.focus === point.focus ? undefined : point);
         setDrag(undefined);
       }}
-      onPointerLeave={cancel}
+      onPointerLeave={() => { cancel(); tap.current = undefined; }}
       onWheel={cancel}
-      onPointerCancel={() => { cancel(); setDrag(undefined); }}
+      onPointerCancel={() => { cancel(); tap.current = undefined; setDrag(undefined); }}
     />
   </g>;
 }

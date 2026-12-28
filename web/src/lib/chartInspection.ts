@@ -206,6 +206,8 @@ export function contextualChart(question: string, view: ChartContext, picked?: O
   const current = picked?.kind === 'chart' && picked.node === view.node.id &&
     picked.series?.every(id => view.visible.some(s => s.id === id)) ? picked : undefined;
   if (!q) return current;
+  const keys = q.match(/\b(?:train|eval|validation|test)\/[\w.-]+(?:\/[\w.-]+)*/g);
+  if (keys?.some(key => !metrics.some(m => m.key.toLowerCase() === key.replace(/\.$/, '')))) return;
   const exact = metrics.filter(m => mentions(q, m.key));
   const matches = exact.length ? exact : metrics.filter(m => m.label.split('·').some(name => mentions(q, name)));
   const metric = matches.length === 1 ? matches[0] : !matches.length && metrics.find(m => m.key === (current?.metric ?? expandedChartKey));
@@ -231,14 +233,15 @@ export function contextualChart(question: string, view: ChartContext, picked?: O
     ? s.id === r.id : s.arm === r.arm && s.regime === r.regime))
     : visible.filter(s => mentions(q, s.id) || mentions(q, armLabel(s.arm, aliases).split('·').at(-1)!));
   if (explicit.length && !named.length) return;
-  const prior = current?.metric === metric.key ? current : undefined;
+  const prior = current?.metric === metric.key && current.mode === mode ? current : undefined;
   const previousFocus = prior?.series?.[0];
-  if (prior && !step && !requested.size && (!named.length || (named.length === 1 && named[0].id === previousFocus))) return prior;
   const points = visible.flatMap(s => s.metrics[metric.key] ?? []);
-  if (!points.length) return;
   const a = step ? Number(step[1]) : prior?.steps?.[0] ?? points.reduce((lo,p) => Math.min(lo,p.step), Infinity);
   const b = step ? Number(step[2] ?? a) : prior?.steps?.at(-1) ?? points.reduce((hi,p) => Math.max(hi,p.step), -Infinity);
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return;
+  if (prior && visible.length === view.visible.length && (!named.length || (named.length === 1 && named[0].id === previousFocus))
+      && prior.steps?.[0] === Math.min(a,b) && prior.steps?.at(-1) === Math.max(a,b)) return prior;
+  if (!points.length) return;
   const focus = named.length === 1 ? named[0].id :
     !named.length && visible.some(s => s.id === previousFocus) ? previousFocus : undefined;
   return inspectChart({
