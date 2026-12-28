@@ -1966,6 +1966,23 @@
             "maxLength": 32000,
             "title": "Perspective",
             "type": "string"
+          },
+          "inputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Omit to inherit the batch. An explicit subset, including [], uses review context.",
+            "title": "Inputs"
           }
         },
         "required": [

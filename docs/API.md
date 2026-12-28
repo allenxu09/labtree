@@ -326,7 +326,7 @@ labtree --repo /path/to/project autonomy chat MID
 - Claude Code 在同步模式中使用固定会话 ID 和 `--resume`。原生模式仅为本次进程设置 [UserPromptSubmit 和 Stop 钩子](https://code.claude.com/docs/en/hooks)，将当前目标的用户提问和最终回复写回。不会修改全局设置或收集子 Agent 输出。若本机策略禁用钩子，原生消息可能无法同步。
 - agy 在同步模式中走 [ACP](https://antigravity.google/docs/ide/extensions/acp/)，要求支持 `session/load`。原生模式用 `agy --conversation` 续接，退出后通过 ACP 回放，只补入新增问答。如果原有历史被改写，平台会停止回填并提示。Antigravity App 与 CLI 的历史分开，[Web Hub 不支持指定会话启动](https://antigravity.google/docs/cli/hub/)。
 - 按项目、对话段和工具分别保存本机绑定。网页读不到 Claude Code 和 agy 的原生会话 ID。执行、评测和子任务继续使用独立运行环境。受信模式会在工作台每次发消息时刷新项目状态。
-- `GET /api/autonomy/missions/{mid}` 的 `agent_chat` 包含 `provider`、`enabled` 和绑定标识 `id`，终端工具还返回 `ready` 和 `native`。调用 `POST /api/autonomy/missions/{mid}/chat/{provider}?enabled=true`，其中 provider 为 `claude` 或 `agy`。传 `false` 暂停。同源本机网页可加 `open_app=true` 打开终端，已有可恢复会话时可再加 `native=true`。带入观察时附 `observation=ID`。Claude Code 原生模式通过首个提问的钩子接收观察，agy 原生模式由用户粘贴或按该 ID 查询。返回的 `opened` 仅表示系统接收了打开请求。
+- `GET /api/autonomy/missions/{mid}` 的 `agent_chat` 包含 `provider`、`enabled` 和绑定标识 `id`，终端工具还返回 `ready` 和 `native`，agy 的 `auto_view` 表示工作区能否创建临时画面钩子。调用 `POST /api/autonomy/missions/{mid}/chat/{provider}?enabled=true`，其中 provider 为 `claude` 或 `agy`。传 `false` 暂停。同源本机网页可加 `open_app=true` 打开终端，已有可恢复会话时可再加 `native=true`。带入观察时附 `observation=ID`。Claude Code 原生模式通过首个提问的钩子接收观察，agy 原生模式在已授权的工作区中使用 [PreInvocation / Stop 钩子](https://antigravity.google/docs/hooks/?tab=cli)。仅在打开原生会话期间尝试创建 `.agents/hooks.json`，已有配置或符号链接不会被改写。提问时检查运行标识、主会话和项目目录，同一轮不重复附加。正常退出会清除未被用户修改的临时文件。已有钩子、客户端不加载钩子或目录不可写时，可粘贴选中内容或用 `labtree inspect ID`。返回的 `opened` 仅表示系统接收了打开请求。
 - `lead` 动作的 `discuss` 和 `suggest` 意图可附加 `chat_id`，服务验证它是否仍是当前目标已启用的绑定。终端同步不要求启动后台调度器。讨论目标和已结束目标仍需传 `after_completion=true`。
 
 ### 用 CLI 手动分享讨论结论
@@ -391,9 +391,9 @@ printf '%s\n' '建议先验证基线，再决定是否增加采样。' | labtree
 
 ### 独立采样与复核
 
-`POST /sample/preview?mission_id=MID` 接受 `sample`，按顺序返回每份的 `provider`、`model`、`effort`、`perspective`、`prompt` 和 `signature`。不指定目标时只支持已授权工具的独立题面，无版本或继承材料。预览不调用模型，不占任务额度。
+`POST /sample/preview?mission_id=MID` 接受 `sample`，按顺序返回每份的 `provider`、`model`、`effort`、`perspective`、`context`、`inputs`、`prompt` 和 `signature`。不指定目标时只支持已授权工具的独立题面，无版本或继承材料。预览不调用模型，不占任务额度。
 
-用户在工作台确认后，客户端把各份 `signature` 按顺序放入 `confirmations`，再向动作端点提交原请求。这个字段在 API 中可选，提供时长度须与 `count` 一致。入队和执行前都会复核题面与工具配置，发生变化需重新预览。可用 `routes` 逐项指定工具、模型、强度和视角。定向采样可在 `inputs` 传同一目标的公开证据 ID，独立采样不接收历史材料。
+用户在工作台确认后，客户端把各份 `signature` 按顺序放入 `confirmations`，再向动作端点提交原请求。这个字段在 API 中可选，提供时长度须与 `count` 一致。入队和执行前都会复核题面与工具配置，发生变化需重新预览。可用 `routes` 逐项指定工具、模型、强度和视角。定向采样可在 `inputs` 传同一目标的公开证据 ID，独立采样不接收历史材料。每个 `routes[i].inputs` 可单独指定本批证据的子集。省略时沿用批次上下文和材料，显式数组强制该组使用 `review`，空数组也仍有目标、问题、本组视角与必要约束。独立采样和语义归类不接受分组覆盖。
 
 `exploration.batches` 记录尝试、失败、提案与验证结果。新增机制按同一目标下规范化标签的首次出现计数。`exploration.candidates` 是本地提示。需要模型判断时由操作者显式提交 `grouping_review:true` 的采样，`inputs` 选择 2 至 128 个不同想法。评审只能用 `argument.kind=claim` 提交理由并引用至少两个所选 ID，可附 `suggested_mechanism`。确认建议时 `regroup.proposal` 指向该论点，想法集合和名称要与建议一致。手动归类无需 proposal。撤销时只传原归类 ID 和理由。
 
