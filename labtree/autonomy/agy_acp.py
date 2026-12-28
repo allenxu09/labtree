@@ -18,6 +18,33 @@ COMMAND = [
 ]
 
 
+def _tool_summary(event):
+    """Extract a short, secret-free human label for live progress display."""
+    raw = event.get("rawInput")
+    if isinstance(raw, dict):
+        for key in ("toolSummary", "summary", "description"):
+            val = raw.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:96]
+    title = str(event.get("title") or event.get("toolName") or event.get("kind") or "").strip()
+    detail = ""
+    if isinstance(raw, dict):
+        for key in ("Path", "path", "file_path", "target_file", "TargetFile"):
+            val = raw.get(key)
+            if isinstance(val, str) and val.strip():
+                detail = os.path.basename(val.strip().rstrip("/")) or val.strip()
+                break
+        if not detail:
+            cmd = raw.get("CommandLine") or raw.get("command") or ""
+            if isinstance(cmd, str) and cmd.strip():
+                first_line = cmd.strip().splitlines()[0]
+                tokens = [t for t in first_line.split() if "=" not in t and not t.startswith("-")]
+                if tokens:
+                    detail = " ".join(os.path.basename(t) if "/" in t else t for t in tokens[:3])
+    label = f"{title}: {detail}" if title and detail and detail.lower() not in title.lower() else (title or detail)
+    return " ".join(label.split())[:96]
+
+
 def emit(kind, **fields):
     print(json.dumps({"type": kind, **fields}), flush=True)
 
@@ -98,8 +125,12 @@ class ACP:
                 self.publish("text", self.chunks[-1])
         elif kind == "tool_call":
             if self.publish:
-                self.publish("tool")
+                self.publish("tool", _tool_summary(event))
             self.chunks.clear()  # Discard pre-tool commentary before the final answer.
+        elif kind == "tool_call_update":
+            label = _tool_summary(event)
+            if self.publish and label:
+                self.publish("status", label)
         elif kind == "usage_update":
             # Session context is not per-turn input or billed usage.
             self.usage.update(context_tokens=event["used"], model_context_window=event["size"])

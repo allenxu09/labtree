@@ -199,4 +199,29 @@ class NativeGlueTest(unittest.TestCase):
             copied = json.loads(dst.read_text())
             self.assertEqual(copied, {"env": {"ANTHROPIC_BASE_URL": "https://example.test"}})
 
+    def test_live_activity_streams_safe_tool_labels(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from labtree.autonomy import agy_acp, live
+
+        label = agy_acp._tool_summary({
+            "title": "Run command",
+            "rawInput": {"CommandLine": "SECRET=abc python3 /abs/path/build_diag.py --flag"},
+        })
+        self.assertIn("build_diag.py", label)
+        self.assertNotIn("SECRET", label)
+        self.assertNotIn("abc", label)
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            turn = live.Turn(folder, 100.0)
+            turn.accept("tool", label, at=105.0)
+            turn.accept("status", "写入 decoupled_decoder.py", at=112.0)
+            turn.flush()
+            saved = json.loads((folder / "public.json").read_text())
+            self.assertEqual(saved["tools"], 1)
+            self.assertEqual(saved["activity"], "写入 decoupled_decoder.py")
+            self.assertEqual([s["label"] for s in saved["steps"]], [label, "写入 decoupled_decoder.py"])
+
+
 

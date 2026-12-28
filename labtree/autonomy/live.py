@@ -14,6 +14,8 @@ class Turn:
         self.started = started or time.time()
         self.text = ""
         self.tools = 0
+        self.activity = ""
+        self.steps = []
         self.times = {}
         self.offset = 0
         self.last_write = 0
@@ -37,6 +39,20 @@ class Turn:
         elif event == "tool":
             self.tools += 1
             self.text = ""
+            label = " ".join(str(text or "").split())[:120]
+            if label:
+                self.activity = label
+                if not self.steps or self.steps[-1]["label"] != label:
+                    self.steps.append({"label": label, "elapsed": round(elapsed, 1)})
+                    self.steps = self.steps[-12:]
+        elif event == "status":
+            label = " ".join(str(text or "").split())[:120]
+            if not label:
+                return
+            self.activity = label
+            if not self.steps or self.steps[-1]["label"] != label:
+                self.steps.append({"label": label, "elapsed": round(elapsed, 1)})
+                self.steps = self.steps[-12:]
         elif event == "reset":
             self.text = ""
         else:
@@ -46,7 +62,12 @@ class Turn:
     def flush(self):
         if self.dirty:
             try:
-                atomic(self.folder / "public.json", encode({"text": self.text, "tools": self.tools, **self.times}))
+                payload = {"text": self.text, "tools": self.tools, **self.times}
+                if self.activity:
+                    payload["activity"] = self.activity
+                if self.steps:
+                    payload["steps"] = self.steps
+                atomic(self.folder / "public.json", encode(payload))
             except (OSError, UnicodeError):
                 # Preview failure must not cancel a submitted provider turn.
                 pass
@@ -97,7 +118,7 @@ class Turn:
                 if delta.get("type") == "text_delta":
                     self.accept("text", delta.get("text"))
             elif event.get("type") == "content_block_start" and event.get("content_block", {}).get("type") == "tool_use":
-                self.accept("tool")
+                self.accept("tool", event.get("content_block", {}).get("name", ""))
 
 
 def read(store, job):
@@ -112,4 +133,4 @@ def read(store, job):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("text"), str):
         return None
-    return {k: data[k] for k in ("text", "tools", "submitted_seconds", "first_text_seconds") if k in data}
+    return {k: data[k] for k in ("text", "tools", "activity", "steps", "submitted_seconds", "first_text_seconds") if k in data}

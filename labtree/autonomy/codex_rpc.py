@@ -105,9 +105,23 @@ def run(server, thread, prompt, effort, *, client_id=None, publish=None):
                 if item["type"] == "agentMessage":
                     message = item["id"]
                     publish("reset")
-                elif item["type"] in ("commandExecution", "mcpToolCall", "dynamicToolCall", "webSearch"):
+                elif item["type"] in ("commandExecution", "mcpToolCall", "dynamicToolCall", "webSearch", "fileChange"):
                     message = None
-                    publish("tool")
+                    label = ""
+                    if item["type"] == "commandExecution":
+                        cmd = str(item.get("command") or "").strip().splitlines()[0] if item.get("command") else ""
+                        tokens = [t for t in cmd.split() if "=" not in t and not t.startswith("-")]
+                        if tokens:
+                            label = "运行 " + " ".join(os.path.basename(t) if "/" in t else t for t in tokens[:3])
+                    elif item["type"] == "fileChange":
+                        changes = item.get("changes") or []
+                        first = changes[0].get("path") if changes and isinstance(changes[0], dict) else ""
+                        label = "修改 " + os.path.basename(first) if first else "修改文件"
+                    elif item["type"] == "webSearch":
+                        label = "搜索 " + str(item.get("query") or "")[:60]
+                    else:
+                        label = str(item.get("tool") or item.get("name") or item["type"])
+                    publish("tool", " ".join(label.split())[:96])
             elif method == "item/agentMessage/delta" and message and params.get("itemId") == message:
                 publish("text", params["delta"])
         if method == "thread/tokenUsage/updated":

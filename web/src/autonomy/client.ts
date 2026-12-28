@@ -21,6 +21,8 @@ import type {
 export interface LiveText {
   text:string;
   tools:number;
+  activity?:string;
+  steps?:{label:string;elapsed:number}[];
   submitted_seconds?:number;
   first_text_seconds?:number;
 }
