@@ -22,7 +22,7 @@ type Mode = keyof typeof modes;
 export type OrchestratePreset = {
   evidence?: string; role?: 'rebut'; kind?: Mode; node?: string; idea?: string; task?: string;
   approach?: Approach; context?: ContextMode; instruction?: string; method?: string;
-  ideas?: string[]; inputs?: string[]; count?: number;
+  ideas?: string[]; inputs?: string[]; count?: number; mission?: string;
 };
 
 export interface OrchestratePanelProps {
@@ -101,6 +101,7 @@ export function OrchestratePanel(props: OrchestratePanelProps) {
   const evidence = snapshot.events.filter((e) => ['argument','verification','artifact', 'score', 'memory', 'idea', 'verdict', 'message', 'feedback'].includes(e.kind))
     .map((e) => ({ id: e.id, title: String(e.body.text || e.body.reason || e.body.label || e.body.name || JSON.stringify(e.body.values) || e.id) }));
   const issue =
+    preset?.mission && preset.mission !== snapshot.mission.id ? '引用材料所属的目标已切换，请从原对话重新打开。' :
     dispatch && state !== 'active' && !(state==='discussion'&&agent&&!edit) ? '当前探索无法派发，请先启动或恢复。' :
     dispatch && spec.mode === 'manual' ? '手动记录模式不能派发任务。' :
     kind === 'handoff' && !['active','paused'].includes(state) ? '请在探索活动中或已暂停时交接。' :

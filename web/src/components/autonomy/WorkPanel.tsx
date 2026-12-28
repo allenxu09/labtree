@@ -9,6 +9,8 @@ import { StatusPill } from '../ui/primitives';
 import { control, providerName } from './ActionForm';
 import { Harness, ModelControls } from './ModelControls';
 import { EvidenceReview } from './EvidenceReview';
+import { DrawPlanner } from './DrawPlanner';
+import type { OrchestratePreset } from './OrchestratePanel';
 import { MarkdownView } from './MarkdownView';
 
 const roles={any:'默认',explore:'探索',review:'审查',rebut:'反驳',verify:'验证',implement:'实现',recover:'故障接手',run:'执行'};
@@ -162,9 +164,18 @@ export function routeRequests(m:Conversations){
   return m.snapshot?.route_requests || m.snapshot?.events.filter(e=>e.kind==='decision'&&e.body.assignment&&m.snapshot?.pending.includes(e.id))||[];
 }
 
-export function WorkPanel({manager:m}:{manager:Conversations}){
-  const [error,warn]=useState('');
-  const [waiting,wait]=useState(false);
+export function WorkPanel({manager:m,workspaceGoal,onOrchestrate}:{
+  manager: Conversations; workspaceGoal?:string; onOrchestrate:(preset:OrchestratePreset)=>void;
+}){
+  const [draw,prepare] = useState<OrchestratePreset>();
+  const snapshot = m.snapshot;
+  if (draw && snapshot && draw.mission === snapshot.mission.id && m.current?.channel === draw.mission) {
+    return <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <DrawPlanner snapshot={snapshot} client={m.client} index={m.index} isDemo={false}
+        tabs={<p className="font-medium">在原对话采样 · {m.current.title}</p>}
+        receiver={m.current.title} preset={draw} onClose={()=>prepare(undefined)} onExecuteAction={m.send}/>
+    </div>;
+  }
   const reports=m.snapshot?.events.filter(e=>e.kind==='native_result')||[];
   const policy=m.mode==='rules', work=m.snapshot?.work||[], requests=routeRequests(m);
   return <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface">
@@ -176,13 +187,10 @@ export function WorkPanel({manager:m}:{manager:Conversations}){
       </header>
       {policy?<Rules m={m}/>:<>
         {requests.map(e=><RouteRequest m={m} event={e} key={e.id}/>)}
-        {error&&<p role="alert" className="text-copy-13 text-red">{error}</p>}
-        {m.snapshot&&<EvidenceReview snapshot={m.snapshot} save={m.send} onReview={async preset=>{
-          if(waiting||!preset.evidence)return;
-          wait(true);warn('');
-          try{await m.send({op:'dispatch',kind:'agent',role:'rebut',context:'review',inputs:[preset.evidence],
-            instruction:'独立核查论点 '+preset.evidence+'。找出最有力的反例和成本最低的验证，使用 argument 记录质疑和证据。'})}
-          catch(e){warn((e as Error).message)}finally{wait(false)}
+        {snapshot && <EvidenceReview snapshot={snapshot} save={m.send} onReview={preset=>{
+          const scoped = {...preset,mission:snapshot.mission.id};
+          if (workspaceGoal === scoped.mission) onOrchestrate(scoped);
+          else prepare(scoped);
         }}/>}
         {work.map(g=><Group key={g.id} m={m} item={g}/>)}
         {reports.length>0&&<section className="mt-3 border-t border-line pt-3">

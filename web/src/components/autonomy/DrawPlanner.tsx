@@ -11,7 +11,7 @@ import type { OrchestratePanelProps } from './OrchestratePanel';
 type Route = Omit<DrawRoute, 'provider'> & { provider: Provider | '' };
 
 export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, onClose, onExecuteAction, tabs}:
-  OrchestratePanelProps & {tabs: ReactNode}) {
+  Omit<OrchestratePanelProps, 'onSettings'> & {tabs: ReactNode}) {
   const {spec, id} = snapshot.mission;
   const providers = spec.providers.filter(p => index.providers.includes(p));
   const initialRefs = [...new Set([...(preset?.inputs || []), ...(preset?.ideas || []),
