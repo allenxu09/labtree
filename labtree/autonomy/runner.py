@@ -154,6 +154,10 @@ def handle_turn(store, db, job, answer):
             if cmd.op == "dispatch" and cmd.node in failed_forks:
                 raise ValueError("Target fork failed earlier in this turn. Fix the fork before dispatch.")
             apply(store, db, mid, cmd, ident, f"{ident}-{i}")
+            if cmd.op == "idea" and job["kind"] == "agent" and (cooperation.assignment(db, ident) or {}).get("card"):
+                # A late result may reach the conversation after the Lead has replied.
+                answer["summary"] = cmd.text + (f"\n最小验证 · {cmd.probe}" if cmd.probe else "")
+                return
             if cmd.op == "fork":
                 failed_forks.discard(cmd.node)
             if cmd.op in (

@@ -183,6 +183,7 @@ class ConversationDrawTest(unittest.TestCase):
             )
         result = self.invoke(*args)
         self.assertFalse(result["pending"])
+        self.assertIn("按步比较", result["cards"][0]["summary"])
         self.assertEqual([i["idea"]["text"] for i in result["cards"]], ["数据", "优化"])
         with database(self.store, write=False) as db:
             self.assertEqual(len(tasks(db, self.mid)), 2)
