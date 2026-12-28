@@ -1,6 +1,5 @@
 """Evidence should cross a role boundary only when selected."""
 
-import json
 from pathlib import Path
 import unittest
 
@@ -69,3 +68,37 @@ class EvidenceScopes(unittest.TestCase):
         self.assertNotIn("0.063844",blind)
         self.assertNotIn("Try another mechanism",blind)
         self.assertNotIn("old consensus",review)
+
+    def test_focused_worker_never_gets_another_branch_via_initial_or_incremental_context(self):
+        req=Dispatch(kind="agent",context="focused",node="v7",instruction="Compare seeds",provider="claude")
+        with database(self.store) as db:
+            ident=service.apply(self.store,db,self.mid,req)
+            job=find(db,"tasks",ident)
+            record(db,self.mid,"verdict",{"node":"v8","reason":"sibling conclusion"})
+            record(db,self.mid,"message",{"text":"branch-specific note","targets":["v7"]})
+            initial=agents.prompt(self.store,db,job)
+            previous=continuity.Session("", "test", 500, "agent-fake", "agent-fake","stand-in",0)
+            delta=agents.prompt(self.store,db,job,previous)
+            self.assertIn("Version Seven",initial)
+            for text in (initial,delta):
+                self.assertNotIn("other verdict",text)
+                self.assertNotIn("sibling conclusion",text)
+                self.assertNotIn("note only for another agent",text)
+                self.assertIn("do not run another experiment",text)
+
+    def test_new_review_does_not_seed_past_conclusions_in_desktop_or_lead(self):
+        from labtree.autonomy.storage import mission
+
+        with database(self.store) as db:
+            record(db,self.mid,"lead",{"text":"suggested winner","intent":"discuss"})
+            t=dialogues.update(self.store,db,self.mid,dialogues.Edit(action="switch",transfer="review",provider="agy"))
+            channel=t["channel"]
+            _,spec=mission(db,channel)
+            first=progress.turn(self.store,db,channel,"review",{"id":"question","focus":"v7","targets":["v7"]},"task",first=True)
+            seed=progress.discussion_seed(self.store,db,channel,spec,t)
+            for text in (first,seed):
+                self.assertNotIn("suggested winner",text)
+                self.assertNotIn("provisional ranking",text)
+                self.assertNotIn("unconfirmed ranking",text)
+                self.assertNotIn("other verdict",text)
+            self.assertIn("Version Seven",first)

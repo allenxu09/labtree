@@ -18,7 +18,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import codex_rpc as rpc
-from . import evidence, observations, progress
+from . import observations, progress
 from .storage import (
     access_for,
     atomic,
@@ -232,11 +232,8 @@ def configure(store, mid, enabled, *, observation=None):
                     with database(store, write=False) as db:
                         from .dialogues import by_channel
 
-                        context = evidence.discussion(db, mid)
-                        if thread := by_channel(db, mid):
-                            context["handover"] = thread.get("seed", {})
-                            context["project"] = progress.context(store, db, mid)
-                    seed = evidence.chat_seed(spec, context)
+                        thread = by_channel(db, mid)
+                        seed = progress.discussion_seed(store, db, mid, spec, thread, selected=bool(selected))
                     if selected:
                         seed += "\n" + observations.GUIDANCE + "\n" + encode(selected)
                     link = {

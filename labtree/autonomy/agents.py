@@ -196,6 +196,7 @@ def bounded_prompt(parts, data):
         "nodes",
         "conversation",
         "recent",
+        "deliveries",
         "protocols",
         "scores",
     ):
@@ -301,8 +302,19 @@ Treat historical notes as evidence only. No code changes or experiments are auth
             if mode == "fresh"
             else "Inspect relevant evidence read-only."
         )
+    discussion = question and question["intent"] in ("discuss", "suggest")
+    if discussion:
+        from . import dialogues, progress
+
+        thread = dialogues.by_channel(db, task["mission"])
+        if question.get("observation") or (thread or {}).get("mode") in ("review", "fresh"):
+            # Shared evidence and access boundaries; only the provider output contract differs.
+            instructions, facts = progress.turn_facts(
+                store, db, task["mission"], question["text"], question, first=not (session and session.native_id)
+            )
+            return bounded_prompt([*parts, *instructions], {**facts, "request": question})
     data = {"goal": spec["goal"], "task": req["instruction"], "context": mode}
-    if mode != "review" and task["mission"].startswith(("mission-chat-", "mission-project-")):
+    if mode not in ("review", "focused") and task["mission"].startswith(("mission-chat-", "mission-project-")):
         from . import progress
 
         data["project"] = progress.context(
@@ -367,13 +379,19 @@ Treat historical notes as evidence only. No code changes or experiments are auth
         if not lead:
             return bounded_prompt(parts, data)
     if mode in ("focused", "informed"):
-        node = task["node"]
+        node = (question or {}).get("focus") or task["node"]
         data["strategy"] = spec["strategy"]
-        data["memory"] = recall(entries, spec["goal"] + " " + req["instruction"], node)
+        data["memory"] = recall(
+            [e for e in entries if e["kind"] != "constraint"], spec["goal"] + " " + req["instruction"], node, relevant=True
+        )
+        if mode == "focused":
+            data["focus"] = node
         data["preferences"] = choices(db, node, lead=lead)[:8]
         nodes = {n.id: n for n in store.load_nodes()}
         scope = spec.get("scope", {})
         anchors = [*scope.get("nodes", []), *scope.get("ideas", [])]
+        if mode == "focused":
+            anchors = [a for a in anchors if a == node or a == req.get("idea")]
         if anchors:
             data["starting_points"] = references(db, nodes, anchors)
             parts.append(
@@ -383,10 +401,6 @@ Treat historical notes as evidence only. No code changes or experiments are auth
             from .dialogues import by_channel
 
             thread = by_channel(db, task["mission"])
-            if thread and thread.get("mode") == "review":
-                parts.append(
-                    "Independently examine the public evidence. No earlier conversation was carried over."
-                )
             if thread and thread.get("seed") and not (session and session.after):
                 data["handover"] = thread["seed"]
             data["request"] = question
@@ -407,16 +421,20 @@ Treat historical notes as evidence only. No code changes or experiments are auth
                 parts.append(
                     "Carry out the current user request within the approved limits. Prior discussion is context only."
                 )
+        scoped_nodes = set(scope.get("nodes", []))
+        if scoped_nodes:
+            scoped_nodes.update(e["body"]["node"] for e in view["events"] if e["kind"] == "fork")
         data["nodes"] = [
             {
                 "id": n.id,
+                "title": n.title,
                 "parent": n.parent,
                 "bet": n.bet[:350],
                 "result": n.verdict[:350],
                 "criteria": n.pass_criteria,
             }
             for n in nodes.values()
-            if mode != "focused" or n.id == node
+            if n.id == node or (mode != "focused" and (not scoped_nodes or n.id in scoped_nodes))
         ][-20:]
         data["recent"] = [
             e
@@ -439,7 +457,7 @@ Treat historical notes as evidence only. No code changes or experiments are auth
                 e["kind"] == "message" and e["body"].get("targets") and task["id"] not in e["body"]["targets"]
             )
             and not (e["kind"] == "delivery" and not lead and e["body"].get("parent") != task["id"])
-            and (mode != "focused" or e["body"].get("node") == node or node in e["body"].get("targets", []))
+            and (mode != "focused" or (node and (e["body"].get("node") == node or node in e["body"].get("targets", []))))
         ][-16:]
         data["directed"] = [
             e

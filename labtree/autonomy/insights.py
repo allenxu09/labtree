@@ -73,7 +73,7 @@ def similar_mechanisms(ideas, states, limit=12):
     ]
 
 
-def recall(entries, text, node, limit=12):
+def recall(entries, text, node, limit=12, *, relevant=False):
     """Prefer relevant evidence and the assigned branch. Retain a few recent updates."""
     words = terms(text)
     ranked = []
@@ -81,6 +81,8 @@ def recall(entries, text, node, limit=12):
         if item["node"] and item["node"] != node:
             continue
         overlap = len(terms(item["text"] + " " + item["applies"]) & words)
+        if relevant and not overlap and not (node and item["node"] == node):
+            continue
         ranked.append(((overlap, bool(item["node"]), pos), item))
     if not ranked:
         return []

@@ -198,6 +198,11 @@ def incremental(data, view, session):
         ):
             continue
         body = event["body"]
+        if data.get("context") == "focused":
+            target = data.get("focus")
+            directed = any(e["id"] == event["id"] for e in data.get("directed", []))
+            if not directed and (not target or (body.get("node") != target and target not in body.get("targets", []))):
+                continue
         if (
             event["kind"] == "message"
             and body.get("targets")
@@ -231,6 +236,7 @@ def incremental(data, view, session):
         for k in (
             "task",
             "context",
+            "focus",
             "round",
             "request",
             "observation",
