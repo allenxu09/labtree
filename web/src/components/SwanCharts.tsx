@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, ListFilter, Maximize2, RotateCcw, Search, Spline, X } from 'lucide-react';
-import { AnimatePresence, motion, useDragControls, useReducedMotionConfig } from 'motion/react';
+import { Dialog } from '@base-ui/react/dialog';
+import { motion, useDragControls, useReducedMotionConfig } from 'motion/react';
 import {
   CartesianGrid,
+  Customized,
   Line,
   LineChart,
   ReferenceLine,
@@ -13,14 +15,22 @@ import {
 } from 'recharts';
 import { ChartSeriesPanel, type SeriesListProps } from './Sidebar';
 import { Button } from './ui/button';
-import { emaSmooth } from '../lib/chartInspection';
+import { emaSmooth, inspectChart, type ChartPin } from '../lib/chartInspection';
+import type { Observation } from '../lib/observation';
+import { ChartBrush, StepControls, PinnedReadings } from './ChartSelection';
 import { metricLabel } from '../lib/experimentData';
 import { armLabel, regimeLabel } from '../lib/aliases';
 import { publishHoverReadout } from '../lib/hoverStore';
 import { cn } from '../lib/utils';
-import type { ChartView, CurvePoint, CurveSeries, MetricSpec } from '../types';
+import type { ChartView, CurvePoint, CurveResponse, CurveSeries, MetricSpec, ResearchNode } from '../types';
 
 interface SwanChartsProps extends SeriesListProps {
+  node: ResearchNode;
+  runs: CurveResponse['runs'];
+  runSeries?: CurveSeries[];
+  source?: string | null;
+  onReference?: (item: Observation) => void;
+  restoreObservation?: Observation | null;
   view: ChartView;
   onViewChange: (patch: ChartView) => void;
   metrics: MetricSpec[];
@@ -753,6 +763,7 @@ const ChartPlot = memo(function ChartPlot({
 });
 
 export const SwanCharts = memo(function SwanCharts({
+  node, runs, runSeries, source, onReference, restoreObservation,
   view,
   onViewChange,
   metrics,
@@ -839,17 +850,6 @@ export const SwanCharts = memo(function SwanCharts({
     },
     [onToggleMetricSmooth],
   );
-
-  useEffect(() => {
-    if (!expandedChartKey) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setExpandedChartKey(null);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [expandedChartKey, setExpandedChartKey]);
 
   const visibleSeries = useMemo(
     () => series.filter((s) => !hiddenIds.has(s.id)),
@@ -1073,312 +1073,330 @@ export const SwanCharts = memo(function SwanCharts({
         </motion.div>
       </div>
 
-      {/* Click-to-Expand Full-Size Chart Lightbox Modal (MiMo editorial style) */}
-      <AnimatePresence>
-      {expandedChart && (() => {
-        const ch = expandedChart;
-        const isEval = ch.group.toLowerCase().includes('eval');
-        const chartSmooth = isMetricSmoothed(ch);
-        const chartRaw = !chartSmooth;
-        const effSmooth = chartSmooth ? smoothing : 0;
-        const { baselines, curveIds } = splitBaselineRefs(
-          series,
-          visibleIds,
-          ch.key,
-          colorMap,
-          seriesLabel,
-        );
-        const plottedSeries = visibleSeries.filter((s) => curveIds.has(s.id));
-        const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
-        const stats = computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel, effSmooth);
-        const baselineIdSet = new Set(baselines.map((b) => b.id));
-        const baselineVals = baselines
-          .map((b) => b.value)
-          .filter((v) => !logScale || v > 0);
-        const lastStepBySeries = new Map<string, number>();
-        for (const row of data) {
-          for (const s of plottedSeries) {
-            if (row[s.id] !== undefined) lastStepBySeries.set(s.id, row.step);
-          }
-        }
-
-        return (
-          <motion.div
-            key="chart-lightbox-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={() => setExpandedChartKey(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-5 backdrop-blur-[1.5px]"
-          >
-            <motion.div
-              key="chart-lightbox-card"
-              initial={{ opacity: 0, scale: 0.96, y: 6 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 4 }}
-              transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-              onClick={(e) => e.stopPropagation()}
-              className="max-h-[94dvh] w-[94vw] max-w-[1120px] overflow-auto rounded-xl bg-surface p-4 shadow-overlay sm:p-6"
-            >
-              {/* Clean Editorial Modal Header (zero redundant subtitle noise) */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 text-sm leading-snug truncate">
-                  {renderSplitTitle(ch)}
-                </div>
-
-                <div className="flex items-center gap-2.5 shrink-0">
-                  {smoothing > 0.01 && (
-                    <div className="inline-flex rounded-md border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
-                      {(
-                        [
-                          [false, '平滑'],
-                          [true, '原始'],
-                        ] as const
-                      ).map(([isRawOpt, label]) => (
-                        <button
-                          key={label}
-                          type="button"
-                          onClick={() => {
-                            if (chartRaw !== isRawOpt) toggleChartSmooth(ch);
-                          }}
-                          className={cn(
-                            'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
-                            chartRaw === isRawOpt ? 'bg-[#111827] text-white' : 'text-[#6B7280] hover:text-[#111827]',
-                          )}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <div className="inline-flex rounded-md border border-[#E5E8EB] bg-white p-0.5 text-[12px]">
-                    {(['linear', 'log'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => onViewChange({ scaleMode: m })}
-                        className={cn(
-                          'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
-                          scaleMode === m ? 'bg-[#111827] text-white' : 'text-[#6B7280] hover:text-[#111827]',
-                        )}
-                      >
-                        {m==='linear'?'线性':'对数'}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedChartKey(null)} aria-label="关闭图表"
-                    className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#111827] cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              {stats.length > 0 && (
-                <div className="my-4 max-h-[32dvh] overflow-auto">
-                  <table aria-label="曲线统计" className="w-full whitespace-nowrap text-right text-[13px] tabular-nums text-ink-2">
-                    <thead className="sticky top-0 z-10 bg-surface text-xs text-ink-3">
-                      <tr>
-                        {['实验','最新值','变化','最小值','最大值','均值','点数'].map(label=>
-                          <th scope="col" key={label} className="border-b border-line py-1.5 pl-5 font-medium first:pl-0 first:text-left">{label}</th>)}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {stats.map(st=>{
-                        const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
-                        const baseline = baselineIdSet.has(st.id);
-                        return <tr key={st.id} className="hover:bg-hover">
-                          <th scope="row" title={st.label} className="py-1.5 text-left font-normal">
-                            <div className="flex min-w-36 max-w-[min(42vw,480px)] items-center gap-2">
-                              {baseline ? <span className="w-3 shrink-0 border-t-2 border-dashed" style={{borderColor:st.color}}/> :
-                                <span className="size-2 shrink-0 rounded-full" style={{backgroundColor:st.color}}/>}
-                              <span className="truncate">{st.label}</span>
-                              {baseline && <span className="text-xs text-ink-3">基线</span>}
-                            </div>
-                          </th>
-                          <td className="pl-5 font-medium text-ink">{fmtNum(st.last,ch.unit)}</td>
-                          <td className="pl-5" title={st.smoothed ? '平滑后较上一步变化' : '较上一步变化'}>
-                            {d && d.dir!=='flat' ? (d.dir==='up'?'↑ ':'↓ ')+d.text : '—'}
-                          </td>
-                          <td className="pl-5">{fmtNum(st.min,ch.unit)}</td>
-                          <td className="pl-5">{fmtNum(st.max,ch.unit)}</td>
-                          <td className="pl-5">{fmtNum(st.mean,ch.unit)}</td>
-                          <td className="pl-5">{st.count}</td>
-                        </tr>;
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Large Interactive Chart with Solid Gray Crosshair + Crisp Floating Tooltip */}
-              <div className="relative h-[min(45dvh,440px)] w-full pt-1">
-                {data.length === 0 ? (
-                  <div className="flex h-full items-center justify-center text-[13.5px] text-[#9CA3AF]">
-                    {logScale ? '无正值数据 (log)' : '暂无数据'}
-                  </div>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart
-                      data={data}
-                      margin={{ top: 12, right: 20, left: 4, bottom: 4 }}
-                    >
-                      <CartesianGrid vertical={false} stroke="#F2F4F7" />
-                      <XAxis
-                        dataKey="step"
-                        type="number"
-                        domain={['dataMin', 'dataMax']}
-                        minTickGap={38}
-                        tick={{ fontSize: 12, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <YAxis
-                        scale={logScale ? 'log' : 'auto'}
-                        domain={computeYDomain(
-                          data,
-                          plottedSeries.map((s) => s.id),
-                          logScale,
-                          ch.unit,
-                          baselineVals,
-                        )}
-                        width={60}
-                        tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
-                        tick={{ fontSize: 12, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
-                        tickLine={false}
-                        axisLine={false}
-                      />
-                      <Tooltip
-                        cursor={{ stroke: '#9CA3AF', strokeWidth: 1 }}
-                        content={({ active, payload, label }) => {
-                          if (!active || !payload || payload.length === 0) return null;
-                          const items = payload.filter(
-                            (item) =>
-                              item.dataKey != null &&
-                              !String(item.dataKey).startsWith('raw__') &&
-                              typeof item.value === 'number',
-                          );
-                          if (items.length === 0) return null;
-                          return (
-                            <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-3 py-2 shadow-sm font-mono text-[12px] tabular-nums">
-                              <div className="mb-1 text-[#6B7280]">step {label}</div>
-                              <div className="space-y-1">
-                                {items.map((item) => (
-                                  <div
-                                    key={String(item.dataKey)}
-                                    className="flex items-center justify-between gap-5 leading-4"
-                                  >
-                                    <span className="flex items-center gap-1.5 text-[#4B5563]">
-                                      <span
-                                        className="h-2 w-2 rounded-full shrink-0"
-                                        style={{ backgroundColor: item.color || '#528d59' }}
-                                      />
-                                      <span className="max-w-[220px] truncate">{item.name}</span>
-                                    </span>
-                                    <span className="font-semibold text-[#111827]">
-                                      {fmtNum(Number(item.value), ch.unit)}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          );
-                        }}
-                      />
-                      {baselines
-                        .filter((b) => !logScale || b.value > 0)
-                        .map((b) => (
-                          <ReferenceLine
-                            key={`mref-${b.id}`}
-                            y={b.value}
-                            stroke={b.color}
-                            strokeDasharray="5 4"
-                            strokeWidth={1.5}
-                            strokeOpacity={0.85}
-                            label={{
-                              value: `${b.label}  ${fmtNum(b.value, ch.unit)}`,
-                              position: 'insideTopRight',
-                              fill: b.color,
-                              fontSize: 11.5,
-                              fontFamily: 'ui-monospace, monospace',
-                            }}
-                          />
-                        ))}
-                      {effSmooth > 0.01 &&
-                        plottedSeries.map((s) => (
-                            <Line
-                              key={`mraw__${s.id}`}
-                              type="linear"
-                              dataKey={`raw__${s.id}`}
-                              stroke={colorMap.get(s.id)}
-                              strokeWidth={1}
-                              strokeOpacity={0.18}
-                              dot={false}
-                              activeDot={false}
-                              connectNulls
-                              isAnimationActive={false}
-                            />
-                          ))}
-                        {plottedSeries.map((s) => {
-                          const col = colorMap.get(s.id) || '#528d59';
-                          const endStep = lastStepBySeries.get(s.id);
-                          return (
-                            <Line
-                              key={`m-${s.id}`}
-                              type="linear"
-                              dataKey={s.id}
-                              name={seriesLabel(s)}
-                              stroke={col}
-                              strokeWidth={1.6}
-                              dot={(dotProps: { cx?: number; cy?: number; payload?: { step?: number } }) => {
-                                if (dotProps.cx == null || dotProps.cy == null) return <g key="empty" />;
-                                const isLast = dotProps.payload?.step === endStep;
-                                if (isLast) {
-                                  return (
-                                    <circle
-                                      key={`mend-${s.id}`}
-                                      cx={dotProps.cx}
-                                      cy={dotProps.cy}
-                                      r={3.2}
-                                      fill={col}
-                                      stroke="#ffffff"
-                                      strokeWidth={1.2}
-                                    />
-                                  );
-                                }
-                                if (isEval) {
-                                  return (
-                                    <circle
-                                      key={`mev-${s.id}-${dotProps.payload?.step}`}
-                                      cx={dotProps.cx}
-                                      cy={dotProps.cy}
-                                      r={2.4}
-                                      fill={col}
-                                    />
-                                  );
-                                }
-                                return <g key={`mnone-${dotProps.payload?.step}`} />;
-                              }}
-                              activeDot={{ r: 4, stroke: '#ffffff', strokeWidth: 1.2 }}
-                              connectNulls
-                              isAnimationActive={true}
-                              animationDuration={220}
-                              animationEasing="ease-out"
-                            />
-                          );
-                        })}
-                    </LineChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
-            </motion.div>
-          </motion.div>
-        );
-      })()}
-      </AnimatePresence>
+      <Dialog.Root open={!!expandedChart} onOpenChange={open => { if (!open) setExpandedChartKey(null); }}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="lt-backdrop backdrop-blur-[1.5px]"/>
+          <Dialog.Popup className="lt-layer lt-modal" style={{ width: 'min(94vw,1120px)', maxHeight: '94dvh' }}>
+            {expandedChart && <ExpandedChart
+              key={JSON.stringify([node.id, expandedChart.key, seriesControls.seriesMode, restoreObservation?.observedAt, !visibleSeries.length])}
+              ch={expandedChart} node={node} runs={runs} runSeries={runSeries} source={source}
+              visibleSeries={visibleSeries} seriesMode={seriesControls.seriesMode} seriesLabel={seriesLabel}
+              colorMap={colorMap} smoothing={smoothing} logScale={logScale}
+              onViewChange={onViewChange} toggleChartSmooth={toggleChartSmooth}
+              restoreObservation={restoreObservation}
+              onReference={onReference && (item => { setExpandedChartKey(null); onReference(item); })}
+            />}
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 });
+
+function ExpandedChart({
+  ch, node, runs, runSeries, source, visibleSeries, seriesMode, colorMap, seriesLabel, smoothing, logScale,
+  onViewChange, toggleChartSmooth, restoreObservation, onReference,
+}: Pick<SwanChartsProps, 'node' | 'runs' | 'runSeries' | 'source' | 'seriesMode' | 'onViewChange' | 'onReference' | 'restoreObservation'>
+  & Pick<PlotProps, 'ch' | 'visibleSeries' | 'colorMap' | 'seriesLabel' | 'smoothing' | 'logScale'>
+  & { toggleChartSmooth: PlotProps['onToggleSmooth'] }) {
+  const isEval = ch.group.toLowerCase().includes('eval');
+  const chartRaw = !isMetricSmoothed(ch);
+  const effSmooth = chartRaw ? 0 : smoothing;
+  const scaleMode = logScale ? 'log' : 'linear';
+  const mode = seriesMode === 'seeds' && visibleSeries.some(s => s.seed !== undefined) ? 'seeds' : 'grouped';
+  const live = { visible: visibleSeries, node, runs, runSeries, source, mode, metric: ch, label: seriesLabel } as const;
+  // Keep both the chart and its readings on the same poll until the pin is released.
+  const [locked, setLocked] = useState<{ pin: ChartPin; snapshot: typeof live } | null>(() => {
+    const ref = restoreObservation;
+    if (ref?.node !== node.id || ref.metric !== ch.key || !ref.steps?.length) return null;
+    const [start, end = start] = ref.steps;
+    return { pin: {start, end, focus: ref.series?.[0]}, snapshot: live };
+  });
+  const base = locked?.snapshot ?? live;
+  const series = base.visible;
+  const readout = useMemo(() => locked
+    ? inspectChart({ ...locked.snapshot, smoothing: effSmooth, logScale }, locked.pin) : undefined,
+    [locked, effSmooth, logScale]);
+  const pin = locked && readout ? { ...locked.pin, focus: readout.observation.series?.[0] } : undefined;
+  const select = (next?: ChartPin) => setLocked(next ? {pin: next, snapshot: base} : null);
+  const visibleIds = new Set(series.map(s => s.id));
+  const originalIds = restoreObservation?.series;
+  const changedSelection = pin && originalIds && (originalIds.length !== visibleIds.size ||
+    originalIds.some(id => !visibleIds.has(id)));
+  const { baselines, curveIds } = splitBaselineRefs(series, visibleIds, ch.key, colorMap, seriesLabel);
+  const plottedSeries = series.filter(s => curveIds.has(s.id));
+  const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
+  const stats = pin ? [] : computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel, effSmooth);
+  const baselineIdSet = new Set(baselines.map(b => b.id));
+  const baselineVals = baselines.map(b => b.value).filter(v => !logScale || v > 0);
+  const lastStepBySeries = new Map<string, number>();
+  for (const row of data) {
+    for (const s of plottedSeries) {
+      if (row[s.id] !== undefined) lastStepBySeries.set(s.id, row.step);
+    }
+  }
+
+  return (
+    <div className="p-3 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Dialog.Title className="flex min-w-0 items-baseline gap-2 text-sm leading-snug">
+          <span className="truncate">{renderSplitTitle(ch)}</span>
+          {ch.label !== ch.key && <code className="truncate text-xs text-ink-3">{ch.key}</code>}
+        </Dialog.Title>
+
+        <div className="flex items-center gap-2.5 shrink-0 max-sm:w-full">
+          {smoothing > 0.01 && (
+            <div className="inline-flex rounded-md border border-line bg-surface p-0.5 text-[12px]">
+              {(
+                [
+                  [false, '平滑'],
+                  [true, '原始'],
+                ] as const
+              ).map(([isRawOpt, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={chartRaw === isRawOpt}
+                  onClick={() => {
+                    if (chartRaw !== isRawOpt) toggleChartSmooth(ch);
+                  }}
+                  className={cn(
+                    'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
+                    chartRaw === isRawOpt ? 'bg-ink text-surface' : 'text-ink-2 hover:text-ink',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="inline-flex rounded-md border border-line bg-surface p-0.5 text-[12px]">
+            {(['linear', 'log'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={scaleMode === m}
+                onClick={() => onViewChange({ scaleMode: m })}
+                className={cn(
+                  'rounded px-2.5 py-0.5 font-mono cursor-pointer transition-colors',
+                  scaleMode === m ? 'bg-ink text-surface' : 'text-ink-2 hover:text-ink',
+                )}
+              >
+                {m==='linear'?'线性':'对数'}
+              </button>
+            ))}
+          </div>
+          <Dialog.Close
+            aria-label="关闭图表"
+            className="ml-auto rounded-md p-1.5 text-ink-2 hover:bg-hover hover:text-ink cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </Dialog.Close>
+        </div>
+      </div>
+
+      {changedSelection && <p className="mt-2 text-xs text-orange">已定位到引用步数，当前显示的曲线与原快照不同。</p>}
+      {data.length > 0 ? <StepControls rows={data} pin={pin} select={select} readout={readout} onReference={onReference}/>
+        : pin && <Button size="sm" variant="ghost" onClick={() => select()}>取消固定</Button>}
+      {pin && readout && <PinnedReadings pin={pin} readout={readout} colorMap={colorMap} select={select}/>}
+      {stats.length > 0 && (
+        <div className="my-4 max-h-[32dvh] overflow-auto">
+          <table aria-label="曲线统计" className="w-full whitespace-nowrap text-right text-[13px] tabular-nums text-ink-2">
+            <thead className="sticky top-0 z-10 bg-surface text-xs text-ink-3">
+              <tr>
+                {['实验','最新值','变化','最小值','最大值','均值','点数'].map(label=>
+                  <th scope="col" key={label} className="border-b border-line py-1.5 pl-5 font-medium first:pl-0 first:text-left">{label}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {stats.map(st=>{
+                const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
+                const baseline = baselineIdSet.has(st.id);
+                return <tr key={st.id} className="hover:bg-hover">
+                  <th scope="row" title={st.label} className="py-1.5 text-left font-normal">
+                    <div className="flex min-w-36 max-w-[min(42vw,480px)] items-center gap-2">
+                      {baseline ? <span className="w-3 shrink-0 border-t-2 border-dashed" style={{borderColor:st.color}}/> :
+                        <span className="size-2 shrink-0 rounded-full" style={{backgroundColor:st.color}}/>}
+                      <span className="truncate">{st.label}</span>
+                      {baseline && <span className="text-xs text-ink-3">基线</span>}
+                    </div>
+                  </th>
+                  <td className="pl-5 font-medium text-ink">{fmtNum(st.last,ch.unit)}</td>
+                  <td className="pl-5" title={st.smoothed ? '平滑后较上一步变化' : '较上一步变化'}>
+                    {d && d.dir!=='flat' ? (d.dir==='up'?'↑ ':'↓ ')+d.text : '—'}
+                  </td>
+                  <td className="pl-5">{fmtNum(st.min,ch.unit)}</td>
+                  <td className="pl-5">{fmtNum(st.max,ch.unit)}</td>
+                  <td className="pl-5">{fmtNum(st.mean,ch.unit)}</td>
+                  <td className="pl-5">{st.count}</td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="relative h-[min(38dvh,440px)] w-full touch-pan-y select-none pt-1 sm:h-[min(45dvh,440px)]">
+        {data.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-[13.5px] text-[#9CA3AF]">
+            {logScale ? '无正值数据 (log)' : '暂无数据'}
+          </div>
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart
+              data={data}
+              margin={{ top: 12, right: 20, left: 4, bottom: 4 }}
+            >
+              <CartesianGrid vertical={false} stroke="#F2F4F7" />
+              <XAxis
+                dataKey="step"
+                type="number"
+                domain={['dataMin', 'dataMax']}
+                minTickGap={38}
+                tick={{ fontSize: 12, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
+                tickLine={false}
+                axisLine={false}
+              />
+              <YAxis
+                scale={logScale ? 'log' : 'auto'}
+                domain={computeYDomain(
+                  data,
+                  plottedSeries.map((s) => s.id),
+                  logScale,
+                  ch.unit,
+                  baselineVals,
+                )}
+                width={60}
+                tickFormatter={(v) => formatYAxisTick(Number(v), ch.unit)}
+                tick={{ fontSize: 12, fill: '#8C939D', fontFamily: 'ui-monospace, monospace' }}
+                tickLine={false}
+                axisLine={false}
+              />
+              <Tooltip
+                cursor={pin ? false : { stroke: '#9CA3AF', strokeWidth: 1 }}
+                content={({ active, payload, label }) => {
+                  if (pin || !active || !payload || payload.length === 0) return null;
+                  const items = payload.filter(
+                    (item) =>
+                      item.dataKey != null &&
+                      !String(item.dataKey).startsWith('raw__') &&
+                      typeof item.value === 'number',
+                  );
+                  if (items.length === 0) return null;
+                  return (
+                    <div className="rounded-md border border-[#E5E8EB] bg-white/95 px-3 py-2 shadow-sm font-mono text-[12px] tabular-nums">
+                      <div className="mb-1 text-[#6B7280]">step {label}</div>
+                      <div className="space-y-1">
+                        {items.map((item) => (
+                          <div
+                            key={String(item.dataKey)}
+                            className="flex items-center justify-between gap-5 leading-4"
+                          >
+                            <span className="flex items-center gap-1.5 text-[#4B5563]">
+                              <span
+                                className="h-2 w-2 rounded-full shrink-0"
+                                style={{ backgroundColor: item.color || '#528d59' }}
+                              />
+                              <span className="max-w-[220px] truncate">{item.name}</span>
+                            </span>
+                            <span className="font-semibold text-[#111827]">
+                              {fmtNum(Number(item.value), ch.unit)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              {baselines
+                .filter((b) => !logScale || b.value > 0)
+                .map((b) => (
+                  <ReferenceLine
+                    key={`mref-${b.id}`}
+                    y={b.value}
+                    stroke={b.color}
+                    strokeDasharray="5 4"
+                    strokeWidth={1.5}
+                    strokeOpacity={0.85}
+                    label={{
+                      value: `${b.label}  ${fmtNum(b.value, ch.unit)}`,
+                      position: 'insideTopRight',
+                      fill: b.color,
+                      fontSize: 11.5,
+                      fontFamily: 'ui-monospace, monospace',
+                    }}
+                  />
+                ))}
+              {effSmooth > 0.01 &&
+                plottedSeries.map((s) => (
+                    <Line
+                      key={`mraw__${s.id}`}
+                      type="linear"
+                      dataKey={`raw__${s.id}`}
+                      stroke={colorMap.get(s.id)}
+                      strokeWidth={1}
+                      strokeOpacity={0.18}
+                      dot={false}
+                      activeDot={false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  ))}
+                {plottedSeries.map((s) => {
+                  const col = colorMap.get(s.id) || '#528d59';
+                  const endStep = lastStepBySeries.get(s.id);
+                  return (
+                    <Line
+                      key={`m-${s.id}`}
+                      type="linear"
+                      dataKey={s.id}
+                      name={seriesLabel(s)}
+                      stroke={col}
+                      strokeWidth={1.6}
+                      dot={(dotProps: { cx?: number; cy?: number; payload?: { step?: number } }) => {
+                        if (dotProps.cx == null || dotProps.cy == null) return <g key="empty" />;
+                        const isLast = dotProps.payload?.step === endStep;
+                        if (isLast) {
+                          return (
+                            <circle
+                              key={`mend-${s.id}`}
+                              cx={dotProps.cx}
+                              cy={dotProps.cy}
+                              r={3.2}
+                              fill={col}
+                              stroke="#ffffff"
+                              strokeWidth={1.2}
+                            />
+                          );
+                        }
+                        if (isEval) {
+                          return (
+                            <circle
+                              key={`mev-${s.id}-${dotProps.payload?.step}`}
+                              cx={dotProps.cx}
+                              cy={dotProps.cy}
+                              r={2.4}
+                              fill={col}
+                            />
+                          );
+                        }
+                        return <g key={`mnone-${dotProps.payload?.step}`} />;
+                      }}
+                      activeDot={pin ? false : { r: 4, stroke: '#ffffff', strokeWidth: 1.2 }}
+                      connectNulls
+                      isAnimationActive={!pin}
+                      animationDuration={220}
+                      animationEasing="ease-out"
+                    />
+                  );
+                })}
+              <Customized component={<ChartBrush rows={data} ids={plottedSeries.map(s => s.id)}
+                pin={pin} select={select}/>}/>
+            </LineChart>
+          </ResponsiveContainer>
+        )}
+      </div>
+    </div>
+  );
+}
