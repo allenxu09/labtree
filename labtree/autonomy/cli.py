@@ -179,22 +179,31 @@ def inspect_selection(store, observation, thread):
 
 @click.command("curves")
 @click.argument("node")
+@click.option("--run", "runs", multiple=True, help="An exact series ID or unambiguous arm. Repeat to compare.")
 @click.option("--metric", help="Only include this metric key.")
-@click.option("--last", default=10, type=click.IntRange(1,1000), show_default=True)
+@click.option("--steps", help="Inclusive step range A:B or one step.")
+@click.option("--seed", help="Only individual runs with this seed.")
+@click.option("--raw", is_flag=True, help="Use unrounded JSONL values before display scaling.")
+@click.option("--last", type=click.IntRange(1, 1000), help="Last N points per metric (default 10 unless --steps).")
 @command
-def inspect_curves(store, node, metric, last):
-    """Get measured series by version, without commands or model configuration."""
-    from labtree.metrics import effective_node_config, load_curves_from_dir
+def inspect_curves(store, node, runs, metric, steps, seed, raw, last):
+    """Read unsmoothed measurements by version, series and step."""
+    from .curve_inspection import inspect_curves
 
-    item=store.get_node(node)
-    if not item:
-        raise ValueError("Unknown project version")
-    cfg=effective_node_config(store.load_config(),item)
-    data=load_curves_from_dir(store.root,item.metrics_source,cfg)
-    return {"node":node,"metrics":[s["key"] for s in data["available_metrics"]],
-            "series":[{"arm":s["arm"],"regime":s["regime"],
-                       "metrics":{k:v[-last:] for k,v in s["metrics"].items() if not metric or k==metric}}
-                      for s in data["series"]]}
+    return inspect_curves(store, node, runs, metric, steps, seed, raw, last)
+
+
+@click.command("compare")
+@click.argument("run_a")
+@click.argument("run_b")
+@click.option("--version", help="Required when more than one version contains both runs.")
+@click.option("--diff-only", is_flag=True, help="Hide matching conditions and results.")
+@command
+def compare_runs(store, run_a, run_b, version, diff_only):
+    """Compare two recorded runs without launching a job or exposing commands."""
+    from .curve_inspection import compare
+
+    return compare(store, run_a, run_b, version, diff_only)
 
 
 @group.command("reconnect")
@@ -671,6 +680,7 @@ def install(main):
         report,
         project_progress,
         inspect_curves,
+        compare_runs,
         inspect_selection,
         run_local,
     ):

@@ -446,6 +446,8 @@ def load_curves_from_dir(
     repo_root: Path,
     source: str | None,
     cfg: ProjectConfig,
+    *,
+    raw: bool = False,
 ) -> dict[str, Any]:
     """Parse metrics.jsonl files under a source dir into grouped & per-seed curves."""
     base = _resolve_path(repo_root, source)
@@ -513,7 +515,7 @@ def load_curves_from_dir(
             for spec in specs:
                 val = _num(row.get(spec.key))
                 if val is not None:
-                    scaled = _scale_val(val, spec.scale)
+                    scaled = val if raw else _scale_val(val, spec.scale)
                     assert scaled is not None
                     bucket = arm_steps.setdefault((regime, arm), {})
                     bucket.setdefault(spec.key, {}).setdefault(step, []).append(scaled)
@@ -576,7 +578,8 @@ def load_curves_from_dir(
             pts = []
             for st in sorted(step_dict.keys()):
                 vals = step_dict[st]
-                pts.append({"step": st, "value": _smart_round(statistics.mean(vals)), "n": len(vals)})
+                mean = statistics.mean(vals)
+                pts.append({"step": st, "value": mean if raw else _smart_round(mean), "n": len(vals)})
             formatted_metrics[mkey] = pts
         series.append(
             {
