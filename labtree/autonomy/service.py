@@ -877,8 +877,13 @@ def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None)
                     raise ValueError("不能向其他目标的任务留言。")
     if isinstance(cmd, s.Idea) and cmd.sources:
         for ref in cmd.sources:
-            original = find(db, "journal", ref)
-            if original["kind"] not in (
+            source_row = find(db, "journal", ref)
+            if source_row["kind"] in ("observation", "message"):
+                public = scoped(db, mid, ref)
+                if source_row["kind"] == "message" and public.get("targets"):
+                    raise ValueError("想法来源只能引用公开证据。")
+                continue
+            if source_row["kind"] not in (
                 "idea",
                 "argument",
                 "verification",

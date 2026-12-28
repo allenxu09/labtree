@@ -111,3 +111,21 @@ class SamplingTest(unittest.TestCase):
             service.preview_sample(
                 self.store, db, self.mid, Sample(**spec, context="informed")
             )
+
+    def test_ideas_can_cite_an_observation_and_retry_without_losing_their_sources(self):
+        from labtree.autonomy.schema import Idea
+        from labtree.autonomy.storage import record
+
+        base = self.send("idea", text="Widen base")
+        private = self.send("message", text="private", targets=["one-worker"])
+        with database(self.store) as db:
+            ref = record(db, self.mid, "observation", {"node": "bird", "summary": "tilt changed"})
+            cmd = Idea(text="Lower centre", sources=[base, ref])
+            first = service.apply(self.store, db, self.mid, cmd, request_id="fusion")
+            self.assertEqual(first, service.apply(self.store, db, self.mid, cmd, request_id="fusion"))
+        self.assertEqual(len(self.state()["ideas"]), 2)
+        with self.assertRaisesRegex(ValueError, "公开证据"):
+            self.send("idea", text="Test", sources=[private])
+        self.start(providers=self.providers)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.send("idea", text="Test", sources=[ref])
