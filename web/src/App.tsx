@@ -55,6 +55,7 @@ import { StatusModal } from './components/StatusModal';
 import { StorylinePaperView } from './components/StorylinePaperView';
 import { observationText, type Observation } from './lib/observation';
 import { SwanCharts } from './components/SwanCharts';
+import { ExperimentChanges } from './components/ExperimentChanges';
 import { SwanOverview } from './components/SwanOverview';
 import { CollaborationPanel } from './components/CollaborationPanel';
 import { Button } from './components/ui/button';
@@ -1435,6 +1436,8 @@ export default function App() {
 
           {nav==='overview' && !welcome && state && node && (
             <div key={JSON.stringify([state.repo_root, node.id])} className="h-full overflow-y-auto bg-white">
+              <ExperimentChanges node={node} curves={lastCurvesNodeRef.current === node.id ? curves : null}
+                gpu={gpu} aliases={state.config.aliases} onReference={referenceObservation}/>
               <SwanOverview
                 node={node}
                 tableMetrics={tableMetrics}
