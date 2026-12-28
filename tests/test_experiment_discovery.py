@@ -74,3 +74,42 @@ class ExperimentDiscovery(unittest.TestCase):
         self.write("old", "summary.json", {"score": 7, "sampled": {"score": 8}})
         self.assertEqual(load_metrics_from_source(self.root, "runs", self.cfg), [])
         self.assertEqual(self.curves()["runs"][0]["summary"], {})
+
+    def trial(self, folder, method, seed, score, *, n=10, **extra):
+        self.write(folder, "config.json", {
+            "method": method, "seed": seed, "model": "a", "dataset": "x", "output_dir": folder,
+            "eval_every": 5, **extra,
+        })
+        self.write(folder, "summary.json", {"steps": 20, "n": n, "final_score": score})
+
+    def test_match_renamed_runs_by_config_and_compare_only_final_values(self):
+        self.trial("old", "a", 42, 0)
+        self.trial("totally-different", "a", 43, 7, eval_every=20)
+        self.trial("b", "b", 42, 5)
+        self.trial("b_s43", "b", 43, 4)
+        self.write("b_s43", "metrics.jsonl", {"step": 20, "eval": {"score": 9}})
+        data = self.curves()
+        self.assertEqual([c["kind"] for c in data["comparisons"]], ["paired", "paired", "reversal"])
+        self.assertIn("eval_every", data["comparisons"][-1]["fields"])
+        self.assertEqual({r["samples"] for r in data["runs"]}, {10})
+        self.trial("b_s43", "b", 43, 4, dataset="y")
+        self.assertEqual({c["kind"] for c in self.curves()["comparisons"]}, {"paired", "conditions"})
+        self.trial("b", "b", 42, 5, dataset="y")
+        self.assertEqual([c["kind"] for c in self.curves()["comparisons"]], ["paired", "paired"])
+
+    def test_missing_or_conflicting_evidence_never_produces_a_ranking(self):
+        self.trial("a", "method", 42, 7)
+        self.trial("b", "method", 43, 0)
+        for summary, kind in [
+            ({"completed": False}, "incomplete"),
+            ({"other_score": 15}, "incomplete"),
+            ({"steps": 20, "final_score": 9}, "conditions"),
+            ({"steps": 20, "n": 8, "final_score": 9}, "conditions"),
+            ({"steps": 8, "n": 10, "final_score": 9}, "conditions"),
+            ({"seed": 3, "steps": 20, "n": 10, "final_score": 9}, "conditions"),
+        ]:
+            with self.subTest(summary=summary):
+                self.write("b", "summary.json", summary)
+                self.assertEqual([c["kind"] for c in self.curves()["comparisons"]], [kind])
+        self.trial("retry", "method", 42, 10)
+        self.assertEqual([c["kind"] for c in self.curves()["comparisons"]], ["duplicate"])

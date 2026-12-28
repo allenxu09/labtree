@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from labtree.experiment_runs import ExperimentRun, discover_runs
 from labtree.models import MetricRow, MetricSpec, ProjectConfig, ResearchNode
+from labtree.seed_comparisons import seed_comparisons
 
 TZ_BJ = ZoneInfo("Asia/Shanghai")
 
@@ -192,8 +193,7 @@ def active_metric_specs(cfg: ProjectConfig, sample_rows: list[dict[str, Any]] | 
     return []
 
 
-def _extract_summary_metric(d: dict[str, Any], spec: MetricSpec) -> float | None:
-    flat = _flatten_dict(d)
+def _summary_key(flat: dict[str, Any], spec: MetricSpec) -> str | None:
     base = spec.key
     short = base.split("/")[-1]
     # An explicitly selected evaluation must not silently fall back to a different split.
@@ -201,12 +201,13 @@ def _extract_summary_metric(d: dict[str, Any], spec: MetricSpec) -> float | None
         base, short, f"final_{base}", f"final_{short}",
         f"{base}/auc", f"final_{base}/auc", f"final_{short}/auc",
     ]
-    for candidate in candidates:
-        if candidate in flat:
-            v = _num(flat.get(candidate))
-            if v is not None:
-                return _scale_val(v, spec.scale)
-    return None
+    return next((key for key in candidates if _num(flat.get(key)) is not None), None)
+
+
+def _extract_summary_metric(d: dict[str, Any], spec: MetricSpec) -> float | None:
+    flat = _flatten_dict(d)
+    key = _summary_key(flat, spec)
+    return _scale_val(flat[key], spec.scale) if key else None
 
 
 def _normalize_row_values(row: MetricRow, specs: list[MetricSpec]) -> MetricRow:
@@ -488,7 +489,8 @@ def load_curves_from_dir(
     discovered = discover_metric_specs(sample_rows, max_specs=12) if sample_rows else []
     extra_specs = [s for s in discovered if s.key not in existing_keys and not s.in_table][:6]
     specs = [*base_specs, *extra_specs]
-    primary_key = next((s.key for s in specs if s.primary), specs[0].key if specs else None)
+    primary = _primary_metric(cfg) or next((s for s in specs if s.in_table), None)
+    primary_key = primary.key if primary else (specs[0].key if specs else None)
 
     arm_steps: dict[tuple[str, str], dict[str, dict[int, list[float]]]] = {}
     run_series: list[dict[str, Any]] = []
@@ -535,7 +537,10 @@ def load_curves_from_dir(
                 "last_step": last_step,
                 "values": last_vals,
                 "summary": final,
+                "summary_source": _summary_key(_flatten_dict(run.summary), primary) if completed and primary else None,
                 "status": run.status,
+                "eval_every": run.config.get("eval_every") if _num(run.config.get("eval_every")) else None,
+                "final_step": final_step if completed and type(final_step) is int else None,
                 "primary_val": last_vals.get(primary_key) if primary_key else None,
                 "completed": completed,
                 "updated_at": mtime,
@@ -594,4 +599,5 @@ def load_curves_from_dir(
         "series": series,
         "run_series": run_series,
         "runs": runs_meta,
+        "comparisons": seed_comparisons([r for r, _ in parsed_runs], runs_meta, primary) if primary else [],
     }

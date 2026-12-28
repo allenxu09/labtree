@@ -303,7 +303,15 @@ export interface CurveSeries {
   metrics: Record<string, CurvePoint[]>;
 }
 
+export interface SeedComparison {
+  kind: 'paired' | 'reversal' | 'conditions' | 'duplicate' | 'incomplete';
+  metric: string;
+  runs: string[];
+  fields: string[];
+}
+
 export interface CurveResponse {
+  comparisons?: SeedComparison[];
   source: string | null;
   available_metrics: MetricSpec[];
   series: CurveSeries[];
@@ -317,6 +325,10 @@ export interface CurveResponse {
     values: Record<string, number | null>;
     primary_val?: number | null;
     summary?: Record<string, number>;
+    summary_source?: string | null;
+    eval_every?: number | null;
+    final_step?: number | null;
+    samples?: number;
     status?: 'completed' | 'failed' | 'partial' | 'pending';
     completed: boolean;
     updated_at: string;
