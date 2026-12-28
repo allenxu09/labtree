@@ -38,7 +38,7 @@ const fields: { key: keyof Budget; label: string; min: number; step?: number }[]
   { key: 'cost_usd', label: '费用（美元）', min: 0, step: 0.01 },
 ];
 
-const defaults: Budget = { seconds: 3600, parallel: null, runs: 20, turns: 30, task_seconds: 900, gpus: 0, gpu_hours: null, cost_usd: null };
+const defaults: Budget = { seconds: 14400, parallel: null, runs: 20, turns: 30, task_seconds: 3600, gpus: 0, gpu_hours: null, cost_usd: null };
 
 export function MissionForm({
   client, availableProviders, isDemo, scope, index, onboarding, ideas, mission, onCreate, onUpdate, onClose, onNew,
