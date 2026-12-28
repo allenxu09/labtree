@@ -50,6 +50,11 @@ interface SeriesStats {
   color: string;
   last: number;
   delta: number | null;
+  smoothed: boolean;
+  min: number;
+  max: number;
+  mean: number;
+  count: number;
 }
 
 function fmtNum(val: number, unit: string): string {
@@ -222,12 +227,20 @@ function computeSeriesStats(
     const dispVals = useSmooth ? emaSmooth(pts, effSmooth).map((p) => p.value) : rawVals;
     const last = dispVals[dispVals.length - 1];
     const prev = dispVals.length >= 2 ? dispVals[dispVals.length - 2] : null;
+    const min = Math.min(...rawVals);
+    const max = Math.max(...rawVals);
+    const mean = rawVals.reduce((a, b) => a + b, 0) / rawVals.length;
     out.push({
       id: s.id,
       label: labelFn(s),
       color: colorMap.get(s.id) || '#528d59',
       last,
       delta: prev != null ? last - prev : null,
+      smoothed: useSmooth,
+      min,
+      max,
+      mean,
+      count: rawVals.length,
     });
   }
   return out;
@@ -1137,6 +1150,8 @@ function ExpandedChart({
   const { baselines, curveIds } = splitBaselineRefs(series, visibleIds, ch.key, colorMap, seriesLabel);
   const plottedSeries = series.filter(s => curveIds.has(s.id));
   const data = buildRows(series, curveIds, ch.key, effSmooth, false, logScale);
+  const stats = computeSeriesStats(series, visibleIds, ch.key, colorMap, seriesLabel, effSmooth);
+  const baselineIdSet = new Set(baselines.map(b => b.id));
   const baselineVals = baselines.map(b => b.value).filter(v => !logScale || v > 0);
   const lastStepBySeries = new Map<string, number>();
   for (const row of data) {
@@ -1203,7 +1218,44 @@ function ExpandedChart({
         </div>
       </div>
 
-      <div className="relative mt-3 h-[min(52dvh,520px)] w-full touch-pan-y select-none"
+      {stats.length > 0 && (
+        <div className="my-4 max-h-[32dvh] overflow-auto">
+          <table aria-label="曲线统计" className="w-full whitespace-nowrap text-right text-[13px] tabular-nums text-ink-2">
+            <thead className="sticky top-0 z-10 bg-surface text-xs text-ink-3">
+              <tr>
+                {['实验','最新值','变化','最小值','最大值','均值','点数'].map(label=>
+                  <th scope="col" key={label} className="border-b border-line py-1.5 pl-5 font-medium first:pl-0 first:text-left">{label}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {stats.map(st=>{
+                const d = st.delta != null ? fmtDelta(st.delta, ch.unit) : null;
+                const baseline = baselineIdSet.has(st.id);
+                return <tr key={st.id} className="hover:bg-hover">
+                  <th scope="row" title={st.label} className="py-1.5 text-left font-normal">
+                    <div className="flex min-w-36 max-w-[min(42vw,480px)] items-center gap-2">
+                      {baseline ? <span className="w-3 shrink-0 border-t-2 border-dashed" style={{borderColor:st.color}}/> :
+                        <span className="size-2 shrink-0 rounded-full" style={{backgroundColor:st.color}}/>}
+                      <span className="truncate">{st.label}</span>
+                      {baseline && <span className="text-xs text-ink-3">基线</span>}
+                    </div>
+                  </th>
+                  <td className="pl-5 font-medium text-ink">{fmtNum(st.last,ch.unit)}</td>
+                  <td className="pl-5" title={st.smoothed ? '平滑后较上一步变化' : '较上一步变化'}>
+                    {d && d.dir!=='flat' ? (d.dir==='up'?'↑ ':'↓ ')+d.text : '—'}
+                  </td>
+                  <td className="pl-5">{fmtNum(st.min,ch.unit)}</td>
+                  <td className="pl-5">{fmtNum(st.max,ch.unit)}</td>
+                  <td className="pl-5">{fmtNum(st.mean,ch.unit)}</td>
+                  <td className="pl-5">{st.count}</td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="relative h-[min(45dvh,440px)] w-full touch-pan-y select-none pt-1"
         tabIndex={0} role="group" aria-label={ch.label + ' 曲线，左右键移动，按住 Shift 选择区间，删除键取消'}
         onKeyDown={e => {
           if (!data.length || e.metaKey || e.ctrlKey || e.altKey) return;
