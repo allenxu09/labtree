@@ -97,14 +97,15 @@ function localValues(series: CurveSeries, { start, end }: ChartPin, view: Select
     min: at(min), max: at(max), baseline: baseline ? reading(raw[0].value, unit) : '', label: label(series), facts };
 }
 
-export function inspectChart(view: Selection, pin: ChartPin) {
+export function inspectChart(view: Selection, pin: ChartPin, includeLatest = false) {
   const { node, metric, mode, smoothing, visible, source } = view;
   const { start, end } = pin;
   const range = start !== end;
   const where = 'Step ' + start + (range ? '–' + end : '');
   const readings = visible.map(s => localValues(s, pin, view));
   const focus = readings.find(r => r.series.id === pin.focus) ?? readings.find(r => r.slice.length) ?? readings[0];
-  if (!focus) return;
+  if (!focus || (pin.focus && focus.series.id !== pin.focus)) return;
+  const neutral = !pin.focus && readings.length > 1;
   const selected = new Map(focus.slice.map(p => [p.step, p.value]));
   const rows = readings.map(row => {
     let delta = '';
@@ -120,25 +121,64 @@ export function inspectChart(view: Selection, pin: ChartPin) {
     }
     return { ...row, focused: row === focus, delta };
   });
-  const ordered = [...rows].sort((a, b) => Number(b.focused) - Number(a.focused));
+  // Keep the chosen trace and directly comparable controls first when the visible set is large.
+  const rank = (row: typeof rows[number]) => row.focused ? 0 :
+    !row.slice.length || row.delta === '条件不同' ? 3 : row.delta.includes('跨 Seed') ? 2 : 1;
+  const ordered = [...rows].sort((a, b) => rank(a) - rank(b));
+  const facts = [
+    [node.title, node.model, node.benchmark, node.code_sha, view.logScale ? '对数轴' : '线性轴'].filter(Boolean).join(' · '),
+    ['原始值取自未平滑曲线', metric.scale != null && metric.scale !== 1 && '已按 ×' + metric.scale + ' 换算',
+      smoothing > 0.01 && 'EMA 系数 ' + smoothing, mode === 'grouped' && 'n 为该步记录数'].filter(Boolean).join(' · '),
+  ];
+  if (neutral) facts.push('未指定主曲线，差值以第一条有记录的曲线为基准。');
+  const refs = [source || node.metrics_source || ''].filter(Boolean);
+  const series: string[] = [];
   const observation: Observation = {
     kind: 'chart', node: node.id, metric: metric.key, mode, smoothing,
     title: (metric.label + ' · ' + where).slice(0,300),
-    summary: [focus.label, where, range ? '区间均值' : '原始值', focus.value, focus.anomaly].filter(Boolean).join(' '),
-    steps: range ? [start, end] : [start], series: ordered.map(r => r.series.id),
-    refs: [...new Set([source || node.metrics_source || '', ...ordered.flatMap(r => r.related.map(run => run.id))].filter(Boolean))],
-    facts: [
-      [node.title, node.model, node.benchmark, node.code_sha, view.logScale ? '对数轴' : '线性轴'].filter(Boolean).join(' · '),
-      ['原始值取自未平滑曲线', metric.scale != null && metric.scale !== 1 && '已按 ×' + metric.scale + ' 换算',
-        smoothing > 0.01 && 'EMA 系数 ' + smoothing, mode === 'grouped' && 'n 为该步记录数'].filter(Boolean).join(' · '),
-      ...ordered.flatMap(r => [
-        (r.focused ? '选中 ' : '对照 ') + r.facts,
-        r.delta && (range ? '共同步原始均差' : '原始差') + '（选中 − 对照）' + r.delta,
-        ...r.related.map(run => [run.id, measurementSource(run), configText(run.config)].filter(Boolean).join(' · ')),
-      ]).filter(Boolean),
-    ],
+    summary: neutral ? where + ' · 当前可见 ' + visible.length + ' 条曲线' :
+      [focus.label, where, range ? '区间均值' : '原始值', focus.value, focus.anomaly].filter(Boolean).join(' '),
+    steps: range ? [start, end] : [start], series, refs, facts,
     observedAt: new Date().toISOString(),
   };
+  // A UTF-8 byte budget bounds the prompt without loading a tokenizer in the browser.
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+  let remaining = 5550 - bytes(observation);
+  let shortened = 0;
+  for (const row of ordered) {
+    const id = row.series.id;
+    const last = row.slice.at(-1);
+    const who = row.focused ? neutral ? '基准' : '选中' : '对照';
+    const values = [
+      who + ' ' + row.facts,
+      row.delta && (range ? '共同步原始均差' : '原始差') + '（' + (neutral ? '基准' : '选中') + ' − 对照）' + row.delta,
+      includeLatest && last && row.label + ' 最新 Step ' + last.step + ' 原始 ' + reading(last.value, metric.unit),
+    ].filter((s): s is string => !!s);
+    const config = row.related.map(run => [run.id, measurementSource(run), configText(run.config)].filter(Boolean).join(' · '));
+    const ids = row.related.map(r => r.id);
+    const full = bytes([id,values,config,ids]);
+    if (full <= remaining && facts.length + values.length + config.length < 128 && refs.length + ids.length <= 64) {
+      facts.push(...values,...config);
+      refs.push(...ids);
+      series.push(id);
+      remaining -= full;
+    } else {
+      const brief = [who, row.label, range ? '原始均值' : '原始', row.value,
+        row.displayed !== '—' && '平滑 ' + row.displayed, row.delta].filter(Boolean).join(' ');
+      const kept = row.focused ? values : [brief];
+      const cost = bytes([id,kept]);
+      if (cost > remaining || facts.length + kept.length >= 128) break;
+      facts.push(...kept);
+      series.push(id);
+      remaining -= cost;
+      shortened++;
+    }
+  }
+  if (shortened || series.length < visible.length) {
+    const note = '已精简 ' + shortened + ' 条曲线的明细，另有 ' + (visible.length - series.length) + ' 条未列出。';
+    facts.push(note);
+    observation.summary += ' · ' + note;
+  }
   return { observation, rows };
 }
 
@@ -160,13 +200,16 @@ function mentions(question: string, name: string) {
 }
 
 // An unpinned question can refer to one visible metric, never a hidden run or an inferred checkpoint.
-export function contextualChart(question: string, view: ChartContext): Observation | undefined {
+export function contextualChart(question: string, view: ChartContext, picked?: Observation): Observation | undefined {
   const { metrics, aliases, expandedChartKey, runs } = view;
-  const q = question.toLowerCase();
+  const q = question.trim().toLowerCase();
+  const current = picked?.kind === 'chart' && picked.node === view.node.id &&
+    picked.series?.every(id => view.visible.some(s => s.id === id)) ? picked : undefined;
+  if (!q) return current;
   const exact = metrics.filter(m => mentions(q, m.key));
   const matches = exact.length ? exact : metrics.filter(m => m.label.split('·').some(name => mentions(q, name)));
-  const metric = matches.length === 1 ? matches[0] : !matches.length && metrics.find(m => m.key === expandedChartKey);
-  if (!metric || !q.trim()) return;
+  const metric = matches.length === 1 ? matches[0] : !matches.length && metrics.find(m => m.key === (current?.metric ?? expandedChartKey));
+  if (!metric) return;
   const version = view.node.id.match(/^v(\d+)(?!\d)/i)?.[1];
   if (version && [...q.matchAll(/(?:^|[^a-z0-9])v(\d+)(?![a-z0-9])/g)].some(m => m[1] !== version)) return;
 
@@ -181,36 +224,27 @@ export function contextualChart(question: string, view: ChartContext): Observati
     return true;
   });
   if (found.size !== requested.size) return;
-  const points = visible.flatMap(s => s.metrics[metric.key] ?? []);
-  if (!points.length) return;
   const step = q.match(/\bsteps?\s*[:#：]?\s*(\d+)(?:\s*(?:-|–|—|~|至|到)\s*(?:steps?)?\s*(\d+))?/) ??
     q.match(/第\s*(\d+)(?:\s*步?\s*(?:-|–|—|~|至|到)\s*第?\s*(\d+))?\s*步/);
-  const a = step ? Number(step[1]) : points.reduce((lo,p) => Math.min(lo,p.step), Infinity);
-  const b = step ? Number(step[2] ?? a) : points.reduce((hi,p) => Math.max(hi,p.step), -Infinity);
-  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return;
   const explicit = runs.filter(r => mentions(q,r.id) || mentions(q,r.arm) || mentions(q,armLabel(r.arm,aliases)));
   const named = explicit.length ? visible.filter(s => explicit.some(r => mode === 'seeds'
     ? s.id === r.id : s.arm === r.arm && s.regime === r.regime))
     : visible.filter(s => mentions(q, s.id) || mentions(q, armLabel(s.arm, aliases).split('·').at(-1)!));
   if (explicit.length && !named.length) return;
-  const focus = named.length === 1 ? named[0].id : undefined;
-  const result = inspectChart({
+  const prior = current?.metric === metric.key ? current : undefined;
+  const previousFocus = prior?.series?.[0];
+  if (prior && !step && !requested.size && (!named.length || (named.length === 1 && named[0].id === previousFocus))) return prior;
+  const points = visible.flatMap(s => s.metrics[metric.key] ?? []);
+  if (!points.length) return;
+  const a = step ? Number(step[1]) : prior?.steps?.[0] ?? points.reduce((lo,p) => Math.min(lo,p.step), Infinity);
+  const b = step ? Number(step[2] ?? a) : prior?.steps?.at(-1) ?? points.reduce((hi,p) => Math.max(hi,p.step), -Infinity);
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return;
+  const focus = named.length === 1 ? named[0].id :
+    !named.length && visible.some(s => s.id === previousFocus) ? previousFocus : undefined;
+  return inspectChart({
     ...view, metric, smoothing: isMetricSmoothed(metric) ? view.smoothing : 0,
     mode, visible,
     label: s => [s.regime && regimeLabel(s.regime, aliases), armLabel(s.arm, aliases) + (s.display_suffix || '')]
       .filter(Boolean).join(' · '),
-  }, { start: Math.min(a,b), end: Math.max(a,b), focus });
-  if (!result) return;
-  const { observation, rows } = result;
-  if (!named.length || named.length > 1) {
-    observation.summary = '当前可见 ' + rows.length + ' 条曲线，' + observation.title;
-    observation.facts.unshift('未指定主曲线，差值以第一条有记录的曲线为准。');
-  }
-  if (!step) {
-    for (const r of rows) {
-      const last = r.slice.at(-1);
-      if (last) observation.facts.push(r.label + ' 最新 Step ' + last.step + ' 原始 ' + reading(last.value, metric.unit));
-    }
-  }
-  return observation;
+  }, { start: Math.min(a,b), end: Math.max(a,b), focus }, !step && !prior)?.observation;
 }

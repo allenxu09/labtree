@@ -106,3 +106,27 @@ test('same-step differences mark different contributing seeds even when both met
   const result = inspectChart(select(rows,{runs,runSeries}),{start:28,end:28});
   assert.equal(result.rows[1].delta,'+1 · 跨 Seed');
 });
+
+test('a deliberate selection handles deictic questions, but never overrides an explicit mismatch', () => {
+  const a = series('a', [[27,1],[28,5],[29,1]]);
+  const view = select([a], {metrics:[{...metric,smooth:false}]});
+  const item = inspectChart(view,{start:28,end:28,focus:a.id}).observation;
+  assert.equal(contextualChart('',view,item),item);
+  assert.equal(contextualChart('这个怎么回事',view,item),item);
+  assert.equal(contextualChart('s42 这一步',view,item),undefined);
+  assert.equal(contextualChart('v6 这个怎么回事',view,item),undefined);
+  assert.equal(contextualChart('这个怎么回事',{...view,visible:[]},item),undefined);
+  assert.deepEqual(contextualChart('换成第 27 步',view,item).steps,[27]);
+  assert.equal(inspectChart(view,{start:28,end:28,focus:'not-here'}),undefined);
+});
+
+test('large chart selections retain the focus and a direct control while disclosing omissions', () => {
+  const visible = Array.from({length:100},(_,i)=>series('method-'+i, [[27,1],[28,i],[29,1]],i>97?'chosen':'other'));
+  const runs = visible.map(s => ({id:'run-'+s.id, arm:s.arm,regime:s.regime,seed:'42',config:{name:'a'.repeat(40)}}));
+  const item = inspectChart(select(visible,{runs}), {start:28,end:28,focus:'method-99'}).observation;
+  assert.deepEqual(item.series.slice(0,2),['method-99','method-98']);
+  assert.match(observationText(item),/局部峰值/);
+  assert.match(item.summary,/精简.*未列出/);
+  assert.ok(Buffer.byteLength(JSON.stringify(item))<6000);
+  assert.ok(item.refs.length<=64 && item.facts.length<=128);
+});
