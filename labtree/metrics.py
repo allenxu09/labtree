@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from labtree.experiment_runs import ExperimentRun, discover_runs
 from labtree.models import MetricRow, MetricSpec, ProjectConfig, ResearchNode
 
 TZ_BJ = ZoneInfo("Asia/Shanghai")
@@ -27,6 +28,10 @@ SKIP_AUTO_KEYS = {
     "train_seconds",
     "train_tokens",
     "rollout_count",
+    "eval_every",
+    "eval_limit",
+    "eval_workers",
+    "steps",
 }
 
 
@@ -302,22 +307,11 @@ def load_metrics_from_source(
     if path.is_dir():
         grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         all_summaries: list[dict[str, Any]] = []
-        for sp in sorted(path.rglob("summary.json")):
-            try:
-                d = json.loads(sp.read_text(encoding="utf-8"))
-            except Exception:
+        for run in discover_runs(path):
+            if run.status != "completed":
                 continue
-            if not isinstance(d, dict) or not d.get("completed", True):
-                continue
-            rel_parts = sp.parent.relative_to(path).parts
-            if len(rel_parts) >= 3:
-                regime, arm = rel_parts[-3], rel_parts[-2]
-            elif len(rel_parts) == 2:
-                regime, arm = "", rel_parts[-2]
-            else:
-                regime, arm = "", str(d.get("method") or sp.parent.name)
-            grouped.setdefault((regime, arm), []).append(d)
-            all_summaries.append(d)
+            grouped.setdefault((run.regime, run.arm), []).append(run.summary)
+            all_summaries.append(_flatten_dict(run.summary))
 
         eff_specs = specs or discover_metric_specs(all_summaries)
         table_specs = [s for s in eff_specs if s.in_table]
@@ -423,77 +417,34 @@ def compute_parent_deltas(
     return enriched
 
 
-def _read_run_extras(run_dir: Path) -> tuple[dict[str, Any], str]:
-    """Read compact scalar hyperparameters & optional launch command from a run directory."""
+def _read_run_extras(run: ExperimentRun) -> tuple[dict[str, Any], str]:
+    """Expose only compact scalar hyperparameters for the experiment table."""
     config: dict[str, Any] = {}
-    command = ""
-    skip_keys = {
-        "completed",
-        "updated_at",
-        "timestamp",
-        "created_at",
-        "elapsed_sec",
-        "wall_seconds",
-        "total_seconds",
-        "train_seconds",
-        "run_dir",
-        "output_dir",
-    }
-    for fname in ("config.json", "args.json", "hparams.json", "summary.json"):
-        fp = run_dir / fname
-        if not fp.exists():
-            continue
-        try:
-            data = json.loads(fp.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if not isinstance(data, dict):
-            continue
-        if not command:
-            for ck in ("command", "cmd"):
-                if isinstance(data.get(ck), str) and data[ck].strip():
-                    command = data[ck].strip()
-                    break
-        # Unwrap nested config/args dict if present in summary.json
-        source_dict = data
-        if fname == "summary.json":
-            for nested in ("config", "args", "hparams"):
-                if isinstance(data.get(nested), dict):
-                    source_dict = data[nested]
-                    break
-            else:
-                continue
-        for k, v in source_dict.items():
-            if len(config) >= 12:
-                break
-            if k in skip_keys or k.startswith(("final_", "eval_", "train_")):
-                continue
-            if isinstance(v, (str, int, float, bool)):
-                if isinstance(v, str) and len(v) > 48:
-                    continue
-                if isinstance(v, float) and not math.isfinite(v):
-                    continue
-                config[k] = v
-        if config:
+    command = next((
+        value.strip() for data in (run.config, run.summary) for key in ("command", "cmd")
+        if isinstance(value := data.get(key), str) and value.strip()
+    ), "")
+    for key, value in run.config.items():
+        if len(config) >= 12:
             break
+        if key in {"command", "cmd", "run_dir", "output_dir", "timestamp", "created_at", "updated_at",
+                   "completed", "elapsed_sec", "wall_seconds", "total_seconds", "train_seconds"}:
+            continue
+        if key.startswith(("final_", "eval_", "train_")) or key.lower().endswith(
+            ("password", "secret", "token", "api_key")
+        ):
+            continue
+        if isinstance(value, bool) or _num(value) is not None or (isinstance(value, str) and len(value) <= 48):
+            config[key] = value
 
     if not command:
-        cmd_file = run_dir / "command.txt"
-        if cmd_file.exists():
+        cmd_file = run.path / "command.txt"
+        if cmd_file.is_file() and not cmd_file.is_symlink():
             try:
                 command = cmd_file.read_text(encoding="utf-8").strip().splitlines()[0][:240]
             except Exception:
                 pass
     return config, command
-
-
-def _label_from_run_dir(root: Path, run_dir: Path) -> tuple[str, str, str]:
-    rel = run_dir.relative_to(root).parts
-    if len(rel) >= 3:
-        return rel[-3], rel[-2], rel[-1]
-    if len(rel) == 2:
-        return "", rel[-2], rel[-1]
-    return "", run_dir.name, ""
 
 
 def load_curves_from_dir(
@@ -514,34 +465,28 @@ def load_curves_from_dir(
     if base.is_file():
         base = base.parent
 
-    # Pass 1: parse metrics.jsonl files
-    parsed_runs: list[tuple[Path, str, str, str, list[dict[str, Any]]]] = []
+    parsed_runs: list[tuple[ExperimentRun, list[dict[str, Any]]]] = []
     sample_rows: list[dict[str, Any]] = []
-    for mp in sorted(base.rglob("metrics.jsonl")):
-        run_dir = mp.parent
-        regime, arm, seed = _label_from_run_dir(base, run_dir)
-        if arm in ("probe", "primed_step0"):
-            continue
-        try:
-            lines = [l for l in mp.read_text(encoding="utf-8").splitlines() if l.strip()]
-        except Exception:
-            continue
+    for run in discover_runs(base):
         rows_json: list[dict[str, Any]] = []
-        for l in lines:
+        if run.has_trace:
             try:
-                parsed = json.loads(l)
-                if isinstance(parsed, dict):
-                    rows_json.append(_flatten_dict(parsed))
-            except Exception:
-                continue
-        if not rows_json:
-            continue
-        parsed_runs.append((run_dir, regime, arm, seed, rows_json))
+                with (run.path / "metrics.jsonl").open(encoding="utf-8", errors="replace") as stream:
+                    for line in stream:
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue  # A live trace can end in an unfinished JSON line.
+                        if isinstance(row, dict):
+                            rows_json.append(_flatten_dict(row))
+            except OSError:
+                pass
+        parsed_runs.append((run, rows_json))
         if len(sample_rows) < 40:
-            # Sample both train and eval rows so eval/ keys are discovered too
-            eval_samples = [r for r in rows_json if any(k.startswith("eval/") for k in r)]
             sample_rows.extend(rows_json[:2])
-            sample_rows.extend(eval_samples[:2])
+            sample_rows.extend([r for r in rows_json if any(k.startswith("eval/") for k in r)][:2])
+            if run.status == "completed":
+                sample_rows.append(_flatten_dict(run.summary))
 
     base_specs = active_metric_specs(cfg, sample_rows)
     # If node explicitly configured only eval metrics, also auto-discover train curves from metrics.jsonl!
@@ -557,10 +502,11 @@ def load_curves_from_dir(
 
     # Imported workspaces can read metrics from the original project's directory.
     id_root = repo_root if base.is_relative_to(repo_root) else base.parent
-    for run_dir, regime, arm, seed, rows_json in parsed_runs:
-        bucket = arm_steps.setdefault((regime, arm), {})
+    for run, rows_json in parsed_runs:
+        regime, arm, seed = run.regime, run.arm, run.seed
         per_run_metrics: dict[str, list[dict[str, Any]]] = {}
-        last_step = 0
+        final_step = run.summary.get("step", run.summary.get("steps"))
+        last_step = final_step if isinstance(final_step, int) and run.status == "completed" else 0
         last_vals: dict[str, float | None] = {}
 
         for row in rows_json:
@@ -573,22 +519,19 @@ def load_curves_from_dir(
                 if val is not None:
                     scaled = _scale_val(val, spec.scale)
                     assert scaled is not None
+                    bucket = arm_steps.setdefault((regime, arm), {})
                     bucket.setdefault(spec.key, {}).setdefault(step, []).append(scaled)
                     per_run_metrics.setdefault(spec.key, []).append({"step": step, "value": scaled, "n": 1})
                     last_vals[spec.key] = _smart_round(scaled)
 
-        sp = run_dir / "summary.json"
-        completed = False
-        if sp.exists():
-            try:
-                sd = json.loads(sp.read_text(encoding="utf-8"))
-                completed = bool(sd.get("completed", True))
-            except Exception:
-                pass
-        mp = run_dir / "metrics.jsonl"
-        mtime = datetime.fromtimestamp(mp.stat().st_mtime, tz=TZ_BJ).strftime("%m-%d %H:%M")
-        run_id = str(run_dir.relative_to(id_root))
-        run_config, run_command = _read_run_extras(run_dir)
+        completed = run.status == "completed"
+        final = {
+            s.key: value for s in specs if completed and s.in_table
+            and (value := _extract_summary_metric(run.summary, s)) is not None
+        }
+        mtime = datetime.fromtimestamp(run.mtime, tz=TZ_BJ).strftime("%m-%d %H:%M")
+        run_id = str(run.path.relative_to(id_root))
+        run_config, run_command = _read_run_extras(run)
         runs_meta.append(
             {
                 "id": run_id,
@@ -597,6 +540,8 @@ def load_curves_from_dir(
                 "seed": seed,
                 "last_step": last_step,
                 "values": last_vals,
+                "summary": final,
+                "status": run.status,
                 "primary_val": last_vals.get(primary_key) if primary_key else None,
                 "completed": completed,
                 "updated_at": mtime,
@@ -604,6 +549,8 @@ def load_curves_from_dir(
                 "command": run_command,
             }
         )
+        if not per_run_metrics:
+            continue
         run_series.append(
             {
                 "id": run_id,

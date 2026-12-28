@@ -27,6 +27,7 @@ from labtree.autonomy.progress import curve_summary
 from labtree.autonomy.storage import home as autonomy_home
 from labtree.autonomy.storage import atomic, operator
 from labtree.brief import TargetAudience, compile_brief, compile_scoped_brief
+from labtree.experiment_runs import run_files
 from labtree.legacy import (
     Mode,
     check_agents_file,
@@ -263,18 +264,9 @@ def create_app(
                 return (1, st.st_mtime_ns)
             except Exception:
                 return (0, 0)
-        count = 0
-        latest = 0
-        try:
-            for f in p.rglob("*"):
-                if f.name in ("metrics.jsonl", "summary.json", "config.json"):
-                    count += 1
-                    mt = f.stat().st_mtime_ns
-                    if mt > latest:
-                        latest = mt
-        except Exception:
-            pass
-        return (count, latest)
+        # A backfilled seed can change without becoming the newest file in the tree.
+        files = sorted((path, st.st_mtime_ns, st.st_size) for path, st in run_files(p))
+        return (len(files), hash(tuple(files)))
 
     curve_summaries = {}
 
