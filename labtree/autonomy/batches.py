@@ -288,7 +288,9 @@ def preview(store, db, mid, cmd):
         blocked = f"本轮还可派发 {remaining} 次实验，请减少选择或调整预算。"
     # Selection can be narrowed after preview. A changed task/result/input requires review.
     price = target.hourly_rate if cmd.gpus else 0
-    duration = min(spec.limits.task_seconds, cmd.timeout or spec.limits.task_seconds)
+    cap = spec.limits.task_seconds
+    choices = [x for x in (cap, cmd.timeout) if x is not None]
+    duration = min(choices) if choices else None
     full = fingerprint(
         [
             mid,
@@ -309,7 +311,7 @@ def preview(store, db, mid, cmd):
         "count": count,
         "remaining": remaining,
         "hourly_rate": price,
-        "gpu_hours_per_run": cmd.gpus * duration / 3600,
+        "gpu_hours_per_run": (cmd.gpus * duration / 3600) if duration is not None else (0 if not cmd.gpus else None),
         "blocked": blocked,
         "over_budget": over_budget,
     }

@@ -72,11 +72,11 @@ MAX_PARALLEL = 64
 
 
 class Budget(Model):
-    seconds: int | None = Field(default=14400, gt=0)
+    seconds: int | None = Field(default=None, gt=0)
     parallel: int | None = Field(default=None, ge=1, le=MAX_PARALLEL)
     runs: int | None = Field(default=20, ge=0)
     turns: int | None = Field(default=30, ge=0)
-    task_seconds: int = Field(default=3600, gt=0)
+    task_seconds: int | None = Field(default=None, gt=0)
     gpus: int = Field(default=0, ge=0)
     gpu_hours: float | None = Field(default=None, gt=0)
     # Runtime providers cannot guarantee an upper bound for a single paid call.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -179,7 +180,8 @@ def tick(store, db, mid, now):
             break
         if req.gpus > available:
             continue
-        timeout = min(limits.task_seconds, req.timeout or limits.task_seconds, expires - now)
+        task_cap = limits.task_seconds if limits.task_seconds is not None else float("inf")
+        timeout = min(task_cap, req.timeout if req.timeout is not None else task_cap, expires - now)
         if req.gpus:
             timeout = min(timeout, seconds_left / req.gpus)
             if timeout < 1:
@@ -236,19 +238,21 @@ def tick(store, db, mid, now):
             set_state(db, mid, "active", "Lead instruction")
         attempt = key("attempt")
         pricing = {}
+        finite_timeout = math.isfinite(timeout)
         if devices and target.hourly_rate is not None:
             pricing["gpu_hourly_usd"] = target.hourly_rate
-            if dollars_left is not None:
+            if dollars_left is not None and finite_timeout:
                 dollars_left -= target.hourly_rate * len(devices) * timeout / 3600
         db.execute(
             "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=?,devices=?,usage=? "
             "WHERE id=?",
-            (now, now + timeout, attempt, provider, encode(devices), encode(pricing), ident),
+            (now, (now + timeout) if finite_timeout else None, attempt, provider, encode(devices), encode(pricing), ident),
         )
         record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": devices, **pricing})
         free -= 1
         available -= req.gpus
-        seconds_left -= req.gpus * timeout
+        if req.gpus and finite_timeout:
+            seconds_left -= req.gpus * timeout
         live.append(t)
         claims.append((ident, attempt))
     return claims
@@ -319,7 +323,8 @@ def claim_reply(store, db, mid):
     if current["state"] not in (CHAT_ONLY if follow_up else ("active","waiting")):
         return None
     now = time.time()
-    deadline = now + spec.limits.task_seconds
+    task_cap = spec.limits.task_seconds if spec.limits.task_seconds is not None else float("inf")
+    deadline = now + task_cap
     if not follow_up:
         active = db.execute(
             "SELECT count(*) FROM tasks WHERE mission=? AND state IN "
@@ -328,13 +333,14 @@ def claim_reply(store, db, mid):
         if active >= (spec.limits.parallel or MAX_PARALLEL):
             return None
         deadline = min(deadline, spec.limits.deadline(current["round_started"]))
+    stored_deadline = deadline if math.isfinite(deadline) else None
     ident, attempt = job["id"], key("attempt")
     provider = json.loads(job["request"])["provider"]
     if provider not in access.providers or provider not in spec.providers or not shutil.which(provider):
         raise ValueError(f"找不到已授权的 {provider}，请检查本机安装与目标设置。")
     db.execute(
         "UPDATE tasks SET state='starting',started=?,deadline=?,attempt=?,provider=? WHERE id=?",
-        (now, deadline, attempt, provider, ident),
+        (now, stored_deadline, attempt, provider, ident),
     )
     record(db, mid, "claimed", {"task": ident, "provider": provider, "devices": []})
     return ident, attempt

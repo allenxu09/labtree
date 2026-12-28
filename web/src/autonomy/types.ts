@@ -66,7 +66,7 @@ export interface Budget {
   parallel: number | null;
   runs: number | null;
   turns: number | null;
-  task_seconds: number;
+  task_seconds: number | null;
   gpus: number;
   gpu_hours?: number | null;
   cost_usd?: number | null;

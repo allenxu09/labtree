@@ -719,12 +719,18 @@ def work(store, task, folder, reconnect):
             m, spec = mission(db, mid)
             if m["state"] == "stopping":
                 return "stop"
+            limit = task["deadline"] if task["deadline"] is not None else float("inf")
             if m["state"] == "discussion" or (question and question.get("after_completion")):
-                return "timeout" if time.time() >= task["deadline"] else ""
+                return "timeout" if time.time() >= limit else ""
+            task_cap = (
+                task["started"] + spec.limits.task_seconds
+                if spec.limits.task_seconds is not None
+                else float("inf")
+            )
             if time.time() >= min(
-                task["deadline"],
+                limit,
                 spec.limits.deadline(m["round_started"]),
-                task["started"] + spec.limits.task_seconds,
+                task_cap,
             ):
                 return "timeout"
         return ""
@@ -766,7 +772,7 @@ def work(store, task, folder, reconnect):
         "devices": devices,
         "params": req.params,
         "datasets": target.datasets,
-        "timeout": max(1, int(task["deadline"] - time.time())),
+        "timeout": max(1, int(task["deadline"] - time.time())) if task["deadline"] is not None else None,
     }
     recovery = target.recovery.get(req.command)
     if recovery:
