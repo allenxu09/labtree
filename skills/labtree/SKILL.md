@@ -26,8 +26,11 @@ See [exploration](references/exploration.md) for verdict states and how to corre
 a rejected action without repeating accepted work.
 
 **Interactive or external agent**. In a bound conversation, see the
-[conversation guide](references/conversation.md). Use `labtree progress` for a live project
-summary and `labtree curves ID --last 3` for recent measurements. On an unbound
+[conversation guide](references/conversation.md). Answer from the attached measurement.
+If the user points at a chart in an already linked workbench, `labtree inspect --visible`
+reads that selection. Use `labtree inspect ID` for a frozen snapshot. Only fetch missing
+points with `labtree curves NODE --run ID --metric KEY --steps A:B --raw`. Use
+`labtree progress` for project-wide progress. On an unbound
 project confirm the target with `labtree status`. Use
 [the action guide](references/actions.md) for writes. On an existing research node use
 `labtree brief <node>` or `--for review`. Prefer specific references over conversation dumps.
