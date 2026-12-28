@@ -103,6 +103,7 @@ test('Lead uses the live queue for its own version, including runs without curve
   const node={curve_summary:{runs:24,completed:23,latest_step:80},queue:versionQueue('v7',gpu)};
   assert.equal(runProgress(node),'23/27 组完成');
   assert.equal(node.queue.step,8);
+  assert.equal(runProgress({...node,curve_summary:{runs:31,completed:31}}),'31/31 组完成');
   assert.equal(runProgress({...node,queue:versionQueue('v6',gpu)}),'24 组曲线');
   assert.equal(versionQueue('v7',{...gpu,ok:false}),undefined);
 });

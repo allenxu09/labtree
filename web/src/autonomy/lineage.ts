@@ -412,8 +412,9 @@ export function versionQueue(nodeId: string, probe?: GpuProbeResponse | null): A
 }
 
 export function runProgress(node: Pick<AutonomyNode,'curve_summary'|'metrics'|'queue'>) {
-  if (node.queue) return node.queue.completed+'/'+node.queue.total+' 组完成';
   const c=node.curve_summary;
+  // The HUD can cover only a subset of a version's imported runs.
+  if (node.queue && (!c || c.runs<=node.queue.total)) return node.queue.completed+'/'+node.queue.total+' 组完成';
   if(!c)return '';
   if(!c.runs)return node.metrics?.length ? '' : '暂无曲线';
   if(c.runs>1)return c.completed===c.runs ? c.completed+'/'+c.runs+' 组完成' : c.runs+' 组曲线';
