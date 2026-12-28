@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyDemoAction, createDemoBundle, demoGoal, demoIndex, demoUrl } from '../src/autonomy/demoData.ts';
-import { buildNodeSummaries, nodesForGoal, versionCaption, recordedVersionStatus, runProgress, recordTime, replyVersions, versionQueue } from '../src/autonomy/lineage.ts';
+import { buildNodeSummaries, nodesForGoal, shortGoalTitle, versionCaption, recordedVersionStatus, runProgress, recordTime, replyVersions, versionQueue } from '../src/autonomy/lineage.ts';
+
+test('goal headings keep the first phrase and flag hidden instructions', () => {
+  const title = '提升模型在长文本上的准确率';
+  assert.deepEqual(shortGoalTitle('  ' + title + '  '), { title, hasDetail: false });
+  assert.deepEqual(shortGoalTitle(title + '  \r\n先跑基线'), { title, hasDetail: true });
+  for (const mark of '：:。；;（(') {
+    assert.deepEqual(shortGoalTitle(title + mark + '先跑基线', title.length), { title, hasDetail: true });
+  }
+  assert.deepEqual(shortGoalTitle('目标：' + title, 10), { title: '目标：提升模型在长文…', hasDetail: true });
+  assert.equal(shortGoalTitle('a'.repeat(41) + '🔍more').title, 'a'.repeat(41) + '🔍…');
+});
 
 test('demo goals share a project but not versions or conversations', () => {
   const bundle = createDemoBundle();

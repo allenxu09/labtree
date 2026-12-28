@@ -5,31 +5,29 @@ import { runElapsed } from '../../autonomy/runs';
 import type { TaskRow } from '../../autonomy/types';
 import { MarkdownView } from './MarkdownView';
 
-export function LiveReply({task,client,tools,inspect,onOpenRun}:{
-  task:TaskRow; client:AutonomyClient; tools:string[]; inspect:()=>void;
-  onOpenRun?:(id:string)=>void;
-}) {
+export function useLiveText(client:AutonomyClient|null, mission:string, id:string|null|undefined, interval=350) {
   const [partial,setPartial]=useState<LiveText|null>(null);
   const [now,tick]=useState(Date.now);
   useEffect(()=>{
+    if(!client || !id)return;
     let timer:number;
     const controller=new AbortController();
     const {signal}=controller;
-    async function poll(){
+    const poll=async ()=>{
       if(signal.aborted||document.hidden)return;
-      let delay=350;
+      let delay=interval;
       try{
-        const data=await client.liveText(task.mission,task.id,signal);
+        const data=await client.liveText(mission,id,signal);
         if(!signal.aborted)setPartial(data);
       }catch{
         // The journal still delivers the final answer if live progress is unavailable.
-        delay=1800;
+        delay=Math.max(interval,1800);
       }
       if(!signal.aborted){
         tick(Date.now());
         timer=window.setTimeout(poll,delay);
       }
-    }
+    };
     const resume=()=>{window.clearTimeout(timer);void poll()};
     void poll();
     document.addEventListener('visibilitychange',resume);
@@ -38,7 +36,15 @@ export function LiveReply({task,client,tools,inspect,onOpenRun}:{
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange',resume);
     };
-  },[client,task.mission,task.id]);
+  },[client,mission,id,interval]);
+  return {partial,now};
+}
+
+export function LiveReply({task,client,tools,inspect,onOpenRun}:{
+  task:TaskRow; client:AutonomyClient; tools:string[]; inspect:()=>void;
+  onOpenRun?:(id:string)=>void;
+}) {
+  const {partial,now}=useLiveText(client,task.mission,task.id);
   const elapsed=task.started&&Math.max(0,Math.floor(now/1000-task.started));
   const steps=partial?.steps ?? [];
   const activeLabel=partial?.activity || (tools.length ? tools.at(-1) : '');

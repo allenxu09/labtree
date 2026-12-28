@@ -611,7 +611,7 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                     **plan.event(),
                 },
             )
-        stream = live.Turn(folder, task["started"]) if interactive else None
+        stream = live.Turn(folder, task["started"], capture_text=interactive) if task["kind"] == "lead" else None
         if stream:
             stream.enable(argv, provider, transport)
         code, reason = process(

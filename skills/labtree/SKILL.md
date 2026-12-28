@@ -25,6 +25,7 @@ Never ask the user to manually create a goal or open a browser form first: if th
 to explore, draw ideas, review or iterate and no matching open goal exists yet, create one
 directly with `labtree explore "<concise goal>" --mode assisted --budget "12 turns"` (or
 `--mode autonomous --background` if the user wants continuous autonomous iteration) and mention it briefly.
+Keep `<concise goal>` to one crisp phrase (~15–25 characters). Put long checklists in a node’s `bet` or workspace notes.
 Use `labtree mode autonomous|assisted` to switch an open goal's mode.
 
 In `autonomous` mode — or whenever the user explicitly says to keep going autonomously

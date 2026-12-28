@@ -1347,6 +1347,7 @@ export default function App() {
           )}
           {nav==='briefing' && !welcome && (autonomy.snapshot ?
             <PulseView key={autonomy.activeMissionId} snapshot={autonomy.snapshot} nodes={goalNodes}
+              client={demo ? null : autonomy.client} onRun={id=>handleSelectTab('runs',id)}
               manager={chats.enabled ? chats : undefined} preview={autonomy.preview} workerRunning={workerRunning || demo}
               onStart={start} onControl={handleRequestControl} onTask={showTask} onEvaluations={onEvaluations}
               onViewExperiments={state && !demo ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}
@@ -1503,7 +1504,8 @@ export default function App() {
           ) : null)}
         </main>
         {hasDock && !leadOpen && !messageTask && (talk ?
-          <LeadStatusBar snapshot={talk} label={chats.current?.title} onOpen={()=>setLeadOpen(true)}/> :
+          <LeadStatusBar snapshot={talk} label={chats.current?.title} onOpen={()=>setLeadOpen(true)}
+            autonomous={demo ? [] : autonomy.index.autonomous_live ?? []} onOpenGoal={switchGoal}/> :
           <Button variant="ghost" onClick={()=>setLeadOpen(true)}>{chats.error||'打开 Lead'}</Button>)}
         </div>
         {hasDock && !talk && leadOpen &&

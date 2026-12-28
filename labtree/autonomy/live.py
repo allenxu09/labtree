@@ -15,9 +15,10 @@ from .storage import atomic, encode, rows
 
 
 class Turn:
-    def __init__(self, folder, started):
+    def __init__(self, folder, started, *, capture_text: bool = True):
         self.folder = folder
         self.started = started or time.time()
+        self.capture_text = capture_text
         self.text = ""
         self.tools = 0
         self.activity = ""
@@ -38,7 +39,7 @@ class Turn:
         elapsed = round(max(0, (at or time.time()) - self.started), 3)
         if event == "submitted":
             self.times.setdefault("submitted_seconds", elapsed)
-        elif event == "text" and isinstance(text, str) and text:
+        elif event == "text" and self.capture_text and isinstance(text, str) and text:
             self.text = (self.text + text)[:32000]
             if self.text.strip():
                 self.times.setdefault("first_text_seconds", elapsed)
@@ -133,6 +134,54 @@ def read(store, job):
     if not isinstance(data, dict) or not isinstance(data.get("text"), str):
         return None
     return {k: data[k] for k in ("text", "tools", "activity", "steps", "submitted_seconds", "first_text_seconds") if k in data}
+
+
+def read_lead(store, db, job):
+    data = read(store, job)
+    if data is not None or job["kind"] != "lead" or job["state"] != "running":
+        return data
+    # Turns started before live previews still report project commands in the journal.
+    events = db.execute(
+        "SELECT created, json_extract(body,'$.name') AS name, count(*) OVER () AS tools "
+        "FROM journal WHERE mission=? AND kind='tool' AND json_extract(body,'$.task')=? "
+        "ORDER BY seq DESC LIMIT 12", (job["mission"], job["id"]),
+    ).fetchall()
+    if not events:
+        return None
+    started = job["started"] or events[-1]["created"]
+    return {
+        "text": "", "tools": events[0]["tools"], "activity": events[0]["name"],
+        "steps": [
+            {"label": e["name"], "elapsed": round(max(0, e["created"] - started), 1)}
+            for e in reversed(events)
+        ],
+    }
+
+
+def autonomous_summary(store, db):
+    missions = db.execute(
+        "SELECT id, state, json_extract(spec,'$.goal') AS goal, "
+        "(SELECT count(*) FROM journal WHERE mission=m.id AND kind IN ('start','round')) AS round "
+        "FROM missions m WHERE state IN ('active','waiting') AND json_extract(spec,'$.mode')='autonomous' "
+        "ORDER BY changed DESC LIMIT 4"
+    )
+    summary = []
+    for mission in missions:
+        jobs = db.execute(
+            "SELECT id, mission, kind, state, started, json_extract(request,'$.instruction') AS label "
+            "FROM tasks WHERE mission=? AND kind IN ('lead','run') AND state IN ('starting','running') "
+            "ORDER BY created DESC", (mission["id"],),
+        ).fetchall()
+        lead = next((job for job in jobs if job["kind"] == "lead"), None)
+        runs = [job for job in jobs if job["kind"] == "run"]
+        activity = (read_lead(store, db, lead) or {}).get("activity", "") if lead else ""
+        summary.append({
+            **mission, "lead_task": lead["id"] if lead else None,
+            "started": (lead and lead["started"]) or (runs[0]["started"] if runs else None),
+            "activity": runs[0]["label"] if runs and not lead else activity,
+            "running_runs": len(runs),
+        })
+    return summary
 
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")

@@ -367,7 +367,19 @@ export interface ConversationChange extends Partial<Pick<Conversation,'title'|'g
   task?: string;
 }
 
+export interface AutonomousLiveSummary {
+  id: string;
+  goal: string;
+  state: 'active' | 'waiting';
+  round: number;
+  lead_task?: string | null;
+  started?: number | null;
+  activity?: string;
+  running_runs: number;
+}
+
 export interface AutonomyIndexResponse {
+  autonomous_live?: AutonomousLiveSummary[];
   routing?:WorkerRules;
   conversations?: Conversation[];
   project_chat?: MissionRow | null;

@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, AtSign, Bot, ChartNoAxesCombined, Check, ChevronDown, ChevronRight,
   CircleStop, Ellipsis, GitBranch, History, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Pin, PinOff, Plus, X } from 'lucide-react';
 import type { NativeHandoff } from './AgentChatLink';
-import { LiveReply } from './LiveReply';
+import { LiveReply, useLiveText } from './LiveReply';
 import { drawMessages, drawProgress, type DrawResult } from './drawMessages';
 import { DrawTags } from './DrawHistory';
 import { ObservationCard } from './ObservationCard';
@@ -11,13 +11,13 @@ import type { Observation } from '../../lib/observation';
 import { changedChatLogin, taskInstruction } from '../../autonomy/activity';
 import { fileLabel } from '../../autonomy/artifacts';
 import { contextMeter } from '../../autonomy/usage';
-import { formatUnixTime, recordedVersionStatus, replyVersions, runProgress, TASK_STATE_META, versionCaption } from '../../autonomy/lineage';
-import type { AutonomyCommand, AutonomyNode, ControlAction, MissionSnapshot, TaskRow } from '../../autonomy/types';
+import { formatUnixTime, recordedVersionStatus, replyVersions, runProgress, shortGoalTitle, TASK_STATE_META, versionCaption } from '../../autonomy/lineage';
+import type { AutonomousLiveSummary, AutonomyCommand, AutonomyNode, ControlAction, MissionSnapshot, TaskRow } from '../../autonomy/types';
 import type { NavView } from '../Sidebar';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { StatusPill } from '../ui/primitives';
-import { MarkdownView } from './MarkdownView';
+import { MarkdownView, WorkspaceClientContext } from './MarkdownView';
 import { providerName } from './ActionForm';
 import type { Conversations } from '../../autonomy/useConversations';
 import { routeRequests, WorkPanel } from './WorkPanel';
@@ -155,19 +155,42 @@ function ContextWindow({snapshot, footer=false}: {snapshot:MissionSnapshot;foote
   </span>;
 }
 
-export function LeadStatusBar({snapshot,label,onOpen}:{
+function AutonomousStatus({item,extra,onOpenGoal}:{
+  item:AutonomousLiveSummary; extra:number; onOpenGoal:(mid:string)=>void;
+}) {
+  const client=useContext(WorkspaceClientContext);
+  // Provider steps can change between journal events that refresh the index.
+  const {partial}=useLiveText(client,item.id,item.lead_task,3000);
+  const activity=partial?.activity || item.activity;
+  const {title}=shortGoalTitle(item.goal,22);
+  return <button type="button" onClick={()=>onOpenGoal(item.id)} title={[title,activity].filter(Boolean).join(' · ')}
+    className="ml-auto flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-inset px-2.5 text-xs tabular-nums text-ink-2 hover:bg-hover hover:text-ink max-lg:order-last max-lg:mb-1.5 max-lg:basis-full lg:max-w-xl">
+    <span className="size-1.5 shrink-0 rounded-full bg-green motion-safe:animate-pulse"/>
+    <span className="shrink-0 font-medium text-green">自主探索</span>
+    <span className="truncate text-ink">{title}</span>
+    <span className="shrink-0">(第 {item.round} 轮)</span>
+    {activity && <span className="max-w-52 truncate">· {activity}</span>}
+    {item.running_runs>0 && <span className="shrink-0">· {item.running_runs} 实验</span>}
+    {extra>0 && <span className="shrink-0 rounded-full bg-hover-2 px-1.5 font-medium">+{extra}</span>}
+  </button>;
+}
+
+export function LeadStatusBar({snapshot,label,onOpen,autonomous,onOpenGoal}:{
   snapshot:MissionSnapshot; label?:string; onOpen:()=>void;
+  autonomous:AutonomousLiveSummary[]; onOpenGoal:(mid:string)=>void;
 }) {
   const waiting=snapshot.tasks.some(t=>t.kind==='lead' && ['starting','running','queued'].includes(t.state));
+  const item=autonomous[0];
   label=label || snapshot.mission.spec.goal;
-  return <footer className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t border-line bg-surface px-3 pb-[env(safe-area-inset-bottom)] text-copy-13 sm:px-5">
-    <button className="flex min-h-9 min-w-0 items-center gap-2 rounded-md px-1 text-ink-2 hover:text-ink"
+  return <footer className={cn('flex min-h-10 shrink-0 items-center justify-between gap-x-2 border-t border-line bg-surface px-3 pb-[env(safe-area-inset-bottom)] text-copy-13 sm:px-5',item && 'max-lg:flex-wrap')}>
+    <button className={cn('flex min-h-9 min-w-0 items-center gap-2 rounded-md px-1 text-ink-2 hover:text-ink',item && 'sm:max-w-1/4')}
       type="button" title={label} onClick={onOpen} aria-label={'打开 Lead 面板，'+label}>
       {waiting?<LoaderCircle size={15} className="shrink-0 animate-spin"/>:<PanelRightOpen size={15} className="shrink-0"/>}
       <span className="shrink-0 font-medium text-ink">{waiting?'处理中':'Lead'}</span>
       <span className="hidden truncate sm:inline">{label}</span>
       <kbd className="hidden rounded border border-line px-1.5 text-xs leading-4 text-ink-3 lg:block">⌘ J</kbd>
     </button>
+    {item && <AutonomousStatus key={item.lead_task ?? item.id} item={item} extra={autonomous.length-1} onOpenGoal={onOpenGoal}/>}
     <span className="shrink-0"><ContextWindow snapshot={snapshot}/></span>
   </footer>;
 }

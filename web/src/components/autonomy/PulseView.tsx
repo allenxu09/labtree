@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import { ChevronRight, GitBranch, Pause, Play, Square } from 'lucide-react';
 import { firstMetric, taskInstruction } from '../../autonomy/activity';
-import { buildNodeSummaries, isPendingTask, MISSION_STATE_META, runProgress, TASK_STATE_META } from '../../autonomy/lineage';
+import type { AutonomyClient } from '../../autonomy/client';
+import { buildNodeSummaries, isPendingTask, MISSION_STATE_META, runProgress, shortGoalTitle, TASK_STATE_META } from '../../autonomy/lineage';
 import type { AutonomyCommand, AutonomyNode, ControlAction, DecisionBody, JournalEvent, MissionSnapshot } from '../../autonomy/types';
 import type { Conversations } from '../../autonomy/useConversations';
 import { Button } from '../ui/button';
 import { StatusPill } from '../ui/primitives';
 import { providerName } from './ActionForm';
+import { LiveReply } from './LiveReply';
 import { MarkdownView } from './MarkdownView';
 import { BriefDialog, PulseHighlights } from './PulseHighlights';
 import { TaskControl } from './TaskControl';
@@ -14,6 +16,7 @@ import { RouteRequest } from './WorkPanel';
 
 interface Props {
   snapshot: MissionSnapshot;
+  client: AutonomyClient | null;
   nodes: AutonomyNode[];
   manager?: Conversations;
   preview: boolean;
@@ -25,20 +28,22 @@ interface Props {
   onStart: (id: string) => void;
   onControl: (action: ControlAction, scope?: {task: string}) => void;
   onTask: (id: string) => void;
+  onRun?: (id: string) => void;
   onJumpToNode: (id: string) => void;
   onViewExperiments?: (id: string, tab: 'overview'|'charts') => void;
   onEvaluations?: () => void;
 }
 
 export function PulseView({
-  snapshot, nodes, manager, preview, workerRunning, lastVisitedSec, onMarkVisitedNow,
-  onExecuteAction, onFetchReport, onStart, onControl, onTask, onJumpToNode, onViewExperiments, onEvaluations,
+  snapshot, client, nodes, manager, preview, workerRunning, lastVisitedSec, onMarkVisitedNow,
+  onExecuteAction, onFetchReport, onStart, onControl, onTask, onRun, onJumpToNode, onViewExperiments, onEvaluations,
 }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
   const { mission, events, tasks } = snapshot;
   const { state, spec } = mission;
+  const { title, hasDetail } = shortGoalTitle(spec.goal);
   const status = MISSION_STATE_META[state];
   const routes = useMemo(() => Array.from(buildNodeSummaries(nodes, snapshot, lastVisitedSec).values()).reverse(),
     [nodes, snapshot, lastVisitedSec]);
@@ -77,8 +82,8 @@ export function PulseView({
 
   return <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-5 p-4 md:p-6">
     <header className="flex flex-wrap items-start gap-3">
-      <div className="grid min-w-0 flex-1 basis-72 gap-2">
-        <h1 className="break-words text-heading-18">{spec.goal}</h1>
+      <div className="grid min-w-0 flex-1 basis-72 grid-cols-1 gap-2">
+        <h1 className="break-words text-heading-18">{title}</h1>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-copy-13 text-ink-2">
           <StatusPill tone={status.tone}>{status.label}</StatusPill>
           <StatusPill tone={spec.mode === 'autonomous' ? 'green' : 'neutral'}>
@@ -88,6 +93,10 @@ export function PulseView({
           {!!mission.round && <span>第 {mission.round} 轮</span>}
           <span>{status.desc}</span>
         </div>
+        {hasDetail && <details className="text-copy-13 text-ink-2">
+          <summary className="w-fit cursor-pointer hover:text-ink">展开目标说明</summary>
+          <div className="mt-2 whitespace-pre-wrap break-words rounded-control bg-inset px-3 py-2">{spec.goal}</div>
+        </details>}
       </div>
       {!preview && <div className="flex flex-wrap gap-2">
         {canStart && <Button size="sm" onClick={() => onStart(mission.id)}>
@@ -106,16 +115,22 @@ export function PulseView({
 
     {!!active.length && <section aria-label="进行中的任务">
       <h2 className="mb-2 text-heading-14">进行中的任务 · {active.length}</h2>
-      <div className="max-h-72 divide-y divide-line overflow-auto rounded-lg border border-line bg-surface">
+      <div className="max-h-96 divide-y divide-line overflow-auto rounded-lg border border-line bg-surface">
         {active.map(task => {
           const meta = TASK_STATE_META[task.state];
-          return <div key={task.id} className="flex items-center gap-2 px-3 text-copy-13">
-            <button className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left hover:underline" onClick={() => onTask(task.id)}>
+          const open = task.kind === 'run' && onRun ? onRun : onTask;
+          return <div key={task.id} className="flex flex-wrap items-center gap-x-2 px-3 text-copy-13">
+            <button className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left hover:underline" onClick={() => open(task.id)}>
               <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
               <span className="truncate">{taskInstruction(task) || task.id}</span>
               <ChevronRight className="ml-auto shrink-0" size={14}/>
             </button>
             {!preview && <TaskControl task={task} onControl={onControl}/>}
+            {client && !preview && task.kind === 'lead' && task.state === 'running' &&
+              <div className="w-full min-w-0 pb-3">
+                <LiveReply task={task} client={client} inspect={() => onTask(task.id)} onOpenRun={onRun}
+                  tools={events.filter(e => e.kind === 'tool' && e.body.task === task.id).map(e => e.body.name)}/>
+              </div>}
           </div>;
         })}
       </div>

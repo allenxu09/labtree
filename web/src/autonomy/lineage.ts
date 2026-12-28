@@ -429,6 +429,17 @@ export function recordTime(node: Pick<AutonomyNode,'curve_summary'|'updated_at'>
   return node.curve_summary?.updated || node.updated_at?.match(/\d{4}-(\d\d-\d\d \d\d:\d\d)/)?.[1];
 }
 
+export function shortGoalTitle(goal: string, max = 42): { title: string; hasDetail: boolean } {
+  const full = goal.trim();
+  let title = full.split(/[\r\n]/, 1)[0].trimEnd();
+  const chars = Array.from(title);
+  if (chars.length > max) {
+    const cut = chars.findIndex((c, i) => i >= 10 && i <= max && '：:。；;（('.includes(c));
+    title = cut < 0 ? chars.slice(0, max).join('') + '…' : chars.slice(0, cut).join('').trimEnd();
+  }
+  return { title, hasDetail: title !== full };
+}
+
 export function versionCaption(title: string) {
   const match = title.match(/^(v\d+[a-z]?)\s*[·:：-]\s*(.+)$/i);
   const name = match?.[2] ?? title;

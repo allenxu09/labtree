@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from labtree.autonomy import live, runner, scheduler, service
+from labtree.autonomy import agents, live, runner, scheduler, service
 from labtree.autonomy.schema import Access, Budget, Dispatch, Lead, Start
-from labtree.autonomy.storage import authorize, database, find, history, tasks
+from labtree.autonomy.storage import authorize, database, find, history, record, tasks
 from labtree.cli import main
 from tests import test_autonomy as fixtures
 
@@ -124,6 +124,69 @@ print("diagnostic", file=sys.stderr)
         self.assertEqual(turn.tools, 6)
         self.assertEqual([s["label"] for s in turn.steps], ["read", "search", "render", "read"])
 
+    def test_background_turn_previews_steps_without_action_text(self):
+        answer = {"summary": "measured", "actions": [{"op": "idea", "text": "Try v2"}]}
+        events = [
+            {"type": "labtree.public", "event": "submitted", "at": 101},
+            {"type": "labtree.public", "event": "tool", "text": "Read", "at": 102},
+            {"type": "labtree.public", "event": "status", "text": "Checking v1", "at": 103},
+            {"type": "labtree.public", "event": "text", "text": '{"actions":', "at": 104},
+            {"type": "result", "session_id": "session", "result": json.dumps(answer)},
+        ]
+        stdout = self.root / "stdout"
+        stdout.write_text("".join(json.dumps(event) + "\n" for event in events))
+        live.Turn(self.root, 100, capture_text=False).poll()
+        self.assertEqual(json.loads((self.root / "public.json").read_text()), {
+            "text": "", "tools": 1, "submitted_seconds": 1, "activity": "Checking v1",
+            "steps": [{"label": "Read", "elapsed": 2}, {"label": "Checking v1", "elapsed": 3}],
+        })
+        self.assertEqual(agents.read_answer(stdout, public_text=False), (answer, "session", {}))
+
+    def test_autonomous_lead_live_prefers_public_preview_over_journal(self):
+        with database(self.store) as db:
+            mid = service.start(self.store, db, Start(goal="Explore", mode="autonomous", providers=["agy"]))
+            lead = service.queue(self.store, db, mid, Dispatch(kind="agent", instruction="Assess"), "scheduler", lead=True)
+            run = service.queue(self.store, db, mid, Dispatch(
+                kind="run", node="v1", target="local", instruction="Render",
+            ), lead, local_args=["render"])
+            db.execute("UPDATE tasks SET state='running', started=100 WHERE mission=?", (mid,))
+            for i in range(13):
+                with patch("time.time", return_value=100 + i):
+                    record(db, mid, "tool", {"task": lead, "name": f"step {i}"})
+            record(db, mid, "tool", {"task": run, "name": "unrelated"})
+        client = self.project_client()
+        endpoint = f"/api/autonomy/missions/{mid}/tasks/{lead}/live"
+        data = client.get(endpoint).json()
+        self.assertEqual((data["text"], data["tools"], data["activity"]), ("", 13, "step 12"))
+        self.assertEqual(data["steps"], [{"label": f"step {i}", "elapsed": i} for i in range(1, 13)])
+        self.assertEqual(data["active_runs"][0]["id"], run)
+        self.assertEqual(client.get("/api/autonomy").json()["autonomous_live"], [{
+            "id": mid, "goal": "Explore", "state": "active", "round": 1, "lead_task": lead,
+            "started": 100, "activity": "step 12", "running_runs": 1,
+        }])
+
+        folder = self.store.dir / "runs" / lead
+        folder.mkdir(parents=True)
+        turn = live.Turn(folder, 100, capture_text=False)
+        turn.accept("tool", "Read", at=115)
+        turn.flush()
+        self.assertEqual(client.get(endpoint).json()["activity"], "Read")
+        with database(self.store) as db:
+            db.execute("UPDATE tasks SET state='done' WHERE id=?", (lead,))
+        self.assertIsNone(client.get(endpoint).json())
+        item = client.get("/api/autonomy").json()["autonomous_live"][0]
+        self.assertIsNone(item["lead_task"])
+        self.assertEqual(item["activity"], "Render")
+
+    def test_autonomous_index_only_lists_four_recent_open_goals(self):
+        with database(self.store) as db:
+            for i, state in enumerate(["active"] * 4 + ["waiting", "paused", "active"]):
+                mode = "assisted" if i == 6 else "autonomous"
+                mid = service.start(self.store, db, Start(goal=f"Goal {i}", mode=mode, providers=["agy"]))
+                db.execute("UPDATE missions SET state=?, changed=? WHERE id=?", (state, i, mid))
+        items = self.project_client().get("/api/autonomy").json()["autonomous_live"]
+        self.assertEqual([item["goal"] for item in items], ["Goal 4", "Goal 3", "Goal 2", "Goal 1"])
+
     def test_workspace_file_preview_and_boundaries(self):
         img = self.store.root / "runs" / "renders" / "grid.png"
         img.parent.mkdir(parents=True)
@@ -144,7 +207,7 @@ print("diagnostic", file=sys.stderr)
             self.assertEqual(client.get("/api/autonomy/workspace-file", params={"path": bad}).status_code, 404)
 
     def test_mode_propagation_context_prompts_and_cli_switch(self):
-        from labtree.autonomy import agents, intro, progress
+        from labtree.autonomy import intro, progress
 
         with database(self.store) as db:
             mid = service.start(self.store, db, Start(goal="Auto goal", providers=["agy"], mode="assisted"), discussion=True)

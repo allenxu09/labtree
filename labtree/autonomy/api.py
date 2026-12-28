@@ -155,6 +155,7 @@ def router(current, *, local_project: str | None = None, file_changes=None):
             "worker": scheduler.worker_status(store),
             "project": evidence.project(store, db),
             "missions": evidence.mission_index(db),
+            "autonomous_live": live.autonomous_summary(store, db),
             "agy_local": profiles.local_agy(),
             "providers": access_for(store).providers,
             "handoff_edits": access_for(store).handoff_edits,
@@ -384,10 +385,7 @@ def router(current, *, local_project: str | None = None, file_changes=None):
             raise HTTPException(404, "这条对话中没有此回复。")
         if job["state"] != "running":
             return None
-        question = service.lead_request(db, job)
-        data = None
-        if question and question["intent"] in ("discuss", "suggest"):
-            data = live.read(store, job)
+        data = live.read_lead(store, db, job)
         if active := live.active_runs_summary(store, db, mid):
             return {**(data or {"text": "", "tools": 0}), "active_runs": active}
         return data
