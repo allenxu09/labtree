@@ -281,13 +281,18 @@ def queue(
     return ident
 
 
-def draws(cmd):
+def draws(cmd, rules=None):
     if not cmd.providers:
         raise ValueError("请选择采样工具。")
-    if len(cmd.perspectives) > cmd.count or len(set(cmd.providers)) > cmd.count:
+    if max(len(cmd.routes), len(cmd.perspectives), len(set(cmd.providers))) > cmd.count:
         raise ValueError("采样数量不足，无法覆盖所选视角和工具。")
+    if (cmd.model or cmd.effort) and len(set(cmd.providers)) > 1:
+        raise ValueError("请选择单个工具或逐项指定模型和推理强度。")
     for i in range(cmd.count):
-        lens = cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else ""
+        route = cmd.routes[i % len(cmd.routes)] if cmd.routes else None
+        lens = route.perspective if route else (
+            cmd.perspectives[i % len(cmd.perspectives)] if cmd.perspectives else ""
+        )
         prompt = cmd.instruction + ("\nPerspective: " + lens if lens else "")
         req = s.Dispatch(
             kind="agent",
@@ -296,19 +301,20 @@ def draws(cmd):
             constraints=cmd.constraints,
             node=cmd.node,
             context=cmd.context,
-            provider=cmd.providers[i % len(cmd.providers)],
-            model=cmd.model,
-            effort=cmd.effort,
+            provider=route.provider if route else cmd.providers[i % len(cmd.providers)],
+            model=route.model if route else cmd.model,
+            effort=route.effort if route else cmd.effort,
             inputs=cmd.inputs,
         )
+        if route and rules:
+            routing.resolve(req, rules, operator=True)
+        s.check_effort(req.provider, req.effort)
         yield lens, req
 
 
-def sample(store, db, mid, cmd, source, group):
+def sample(store, db, mid, cmd, source, group, rules):
     _, spec = mission(db, mid)
     providers = cmd.providers
-    if (cmd.model or cmd.effort) and len(set(providers)) > 1:
-        raise ValueError("Choose a single sampling harness when specifying a model")
     if not providers or not set(providers) <= set(providers_for(mid, spec, access_for(store), "agent")):
         raise ValueError("Select permitted sampling providers")
     if spec.limits.turns is not None and allocated_count(db, mid, False) + cmd.count > spec.limits.turns:
@@ -317,9 +323,12 @@ def sample(store, db, mid, cmd, source, group):
     members = []
     db.execute("SAVEPOINT samples")
     try:
-        for lens, req in draws(cmd):
+        for lens, req in draws(cmd, rules):
             task = queue(store, db, mid, req, source, group=group)
-            members.append({"task": task, "perspective": lens, "provider": req.provider, "model": req.model})
+            members.append({
+                "task": task, "perspective": lens, "provider": req.provider,
+                "model": req.model, "effort": req.effort,
+            })
     except ValueError:
         db.execute("ROLLBACK TO samples")
         raise
@@ -347,6 +356,8 @@ def dispatch(store, db, mid, cmd, source, *, channel=None, operator=False):
             if cooperation.owner(db, prior["work"])[1] != group["channel"]:
                 raise ValueError("任务已移交，请从接手的对话发起追问。")
             group.update(work=prior["work"], depth=prior["depth"], parent=cmd.resume)
+    if cmd.op == "sample" and cmd.routes and source != "human":
+        raise ValueError("只有操作者可以逐项分配采样模型。")
     if cmd.op == "sample" or cmd.kind == "agent":
         once = routing.request(db, group["turn"])
         thread = dialogues.by_channel(db, mid)
@@ -357,7 +368,7 @@ def dispatch(store, db, mid, cmd, source, *, channel=None, operator=False):
         if not routing.resolve(cmd, rules, operator=source == "human" or operator):
             return routing.pending(db, mid, cmd, source, group["channel"])
     if cmd.op == "sample":
-        return sample(store, db, mid, cmd, source, group)
+        return sample(store, db, mid, cmd, source, group, rules)
     return queue(store, db, mid, cmd, source, group=group)
 
 
@@ -688,7 +699,7 @@ def apply_evaluation(store, db, mid, source, request, answer):
 def apply(store, db, mid, cmd, source="human", request_id=None, *, channel=None):
     raw = cmd.model_dump()
     if isinstance(cmd, (s.Dispatch, s.Sample)):
-        for field in ("role", "constraints", "method", "expected_prompt"):
+        for field in ("role", "constraints", "method", "expected_prompt", "routes"):
             if field not in cmd.model_fields_set:
                 raw.pop(field, None)
     if channel:

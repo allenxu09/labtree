@@ -247,6 +247,13 @@ class Dispatch(Model):
     after: list[ID] = []
 
 
+class DrawRoute(Model):
+    provider: Provider
+    model: str = Field(default="", max_length=200)
+    effort: Effort = ""
+    perspective: str = Field(default="", max_length=32000)
+
+
 class Sample(Model):
     """Queue independent attempts. The caller chooses how many and which perspectives."""
 
@@ -257,12 +264,24 @@ class Sample(Model):
     instruction: Text
     count: int = Field(default=3, ge=1, le=64)
     perspectives: list[Text] = []
+    routes: list[DrawRoute] = Field(default=[], max_length=64)
     providers: list[Provider] = []
     model: str = ""
     effort: Effort = ""
     node: ID | None = None
     context: Context = "fresh"
     inputs: list[ID] = []
+
+    @model_validator(mode="after")
+    def check_routes(self):
+        if self.routes:
+            providers = list(dict.fromkeys(route.provider for route in self.routes))
+            if self.providers and self.providers != providers:
+                raise ValueError("采样工具与逐项分配不一致。")
+            if self.perspectives or self.model or self.effort:
+                raise ValueError("逐项分配时请分别指定模型、推理强度与视角。")
+            self.providers = providers
+        return self
 
 
 class Handoff(Model):
