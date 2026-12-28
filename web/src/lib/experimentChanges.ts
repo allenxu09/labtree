@@ -1,0 +1,126 @@
+import type { AliasGlossary, CurveResponse, GpuProbeResponse, MetricSpec, ResearchNode, SeedComparison } from '../types';
+import type { Observation } from './observation';
+import { armLabel, regimeLabel } from './aliases.ts';
+import { chartActivity } from './chartView.ts';
+import { metricLabel } from './experimentData.ts';
+
+type Run = CurveResponse['runs'][number];
+export type RunHistory = Record<string, string>;
+export type ExperimentNotice = Omit<Observation, 'observedAt' | 'node'>;
+
+export function runHistory(runs: Run[]) {
+  // Exclude launch arguments and file timestamps. A re-sync alone isn't a new result.
+  return Object.fromEntries(runs.map(r => [r.id, JSON.stringify([
+    r.seed, r.status, r.last_step, r.summary, r.values, r.samples, r.eval_every,
+  ])]));
+}
+
+function label(run: Run, aliases?: AliasGlossary) {
+  return [run.regime && regimeLabel(run.regime, aliases), armLabel(run.arm, aliases)].filter(Boolean).join(' · ');
+}
+
+function reading(run: Run, metric?: MetricSpec) {
+  const value = metric && run.summary?.[metric.key];
+  return value == null ? '缺测' : String(value) + metric?.unit;
+}
+
+function finalFact(run: Run, metric?: MetricSpec) {
+  return [
+    run.id, run.seed && `Seed ${run.seed}`, run.final_step != null && `Step ${run.final_step}`,
+    run.samples != null && `n=${run.samples}`, run.eval_every != null && `每 ${run.eval_every} 步评测`,
+    run.completed ? `${run.summary_source || metric?.key || '最终评测'} ${reading(run, metric)}` : '无最终结果',
+  ].filter(Boolean).join(' · ');
+}
+
+function comparisonNotice(
+  comparison: SeedComparison, runs: Run[], metric: MetricSpec, aliases?: AliasGlossary,
+): ExperimentNotice {
+  const { kind, fields } = comparison;
+  const first = runs[0];
+  const headline = {
+    paired: '跨 Seed 对照', reversal: '排名翻转', conditions: '条件不同，未合并',
+    incomplete: '最终结果不全', duplicate: 'Seed 重复，未合并',
+  }[kind];
+  const format = (r: Run) => reading(r, metric);
+  const method = (r: Run) => label(r, aliases).replace(/\s*\(s(?:eed)?\s*\d+\)/gi, '');
+  let methods = method(first);
+  let readings = runs.map(run => `Seed ${run.seed}  ${format(run)}`);
+  if (kind === 'reversal') {
+    const half = runs.length / 2;
+    methods += ' 与 ' + method(runs[half]);
+    readings = runs.slice(0, half).map((a, i) => {
+      const b = runs[i + half];
+      const delta = a.summary![metric.key] - b.summary![metric.key];
+      return `Seed ${a.seed}  ${format(a)} ${delta > 0 ? '>' : delta < 0 ? '<' : '='} ${format(b)}`;
+    });
+  }
+  if (kind === 'conditions') methods = [...new Set(runs.map(method))].join(' 与 ');
+  const differences = fields.filter(k => !['arm', 'method'].includes(k)).map(k => {
+    if (k === 'eval_every') return '评测间隔 ' + [...new Set(runs.map(r => r.eval_every ?? '未知'))].join('/') + ' 步';
+    if (k === 'samples') return '评测样本数';
+    if (k === 'summary_source') return '汇总字段';
+    return k;
+  });
+  const details = [
+    metricLabel(metric.label), ...readings,
+    first.final_step != null && runs.every(r => r.final_step === first.final_step) && `Step ${first.final_step}`,
+    first.samples != null && runs.every(r => r.samples === first.samples) && `n=${first.samples}`,
+    differences.length && '差异项 ' + differences.join('、'),
+  ].filter(Boolean);
+  return {
+    kind: 'comparison', title: headline + ' · ' + methods, summary: details.join('  ·  '),
+    facts: runs.map(r => finalFact(r, metric)), refs: runs.map(r => r.id),
+    metric: metric.key, mode: 'seeds',
+  };
+}
+
+export function experimentChanges(
+  node: ResearchNode, curves: CurveResponse, gpu: GpuProbeResponse | null,
+  previous: RunHistory, aliases?: AliasGlossary,
+) {
+  const { runs, comparisons = [] } = curves;
+  const index = new Map(runs.map(r => [r.id, r]));
+  const metrics = [...(node.effective_metrics ?? []), ...curves.available_metrics];
+  const primary = metrics.find(m => m.in_table && m.primary) || metrics.find(m => m.in_table);
+  const current = runHistory(runs);
+  const activity = chartActivity(node.id, gpu, runs.map(r => ({ ...r, is_ours: false, metrics: {} })), runs, aliases);
+  const notices: ExperimentNotice[] = [];
+  let added = 0, changed = 0, unfinished = 0;
+  for (const run of runs) {
+    const fresh = !Object.hasOwn(previous, run.id);
+    const updated = !fresh && current[run.id] !== previous[run.id];
+    if (!fresh && !updated && run.completed) continue;
+    if (fresh) added++;
+    if (updated) changed++;
+    if (!run.completed) unfinished++;
+    const worker = activity?.find(a => a.seriesId === run.id)?.worker;
+    const status = run.completed ? '已完成' : run.status === 'failed' ? '运行失败'
+      : worker ? '运行中' : run.status === 'pending' ? '等待首条记录' : '暂无最终结果';
+    const step = worker?.step ?? (run.last_step || Object.keys(run.values).length ? run.last_step : null);
+    const summary = [
+      run.seed && `Seed ${run.seed}`, status, step != null && `Step ${step}`,
+      run.completed && primary && `${metricLabel(primary.label)} ${reading(run, primary)}`, run.updated_at,
+    ].filter(Boolean).join(' · ');
+    notices.push({
+      kind: 'experiment', title: (fresh ? '新增 · ' : updated ? '更新 · ' : '') + label(run, aliases),
+      summary, facts: [finalFact(run, primary)], refs: [run.id], metric: primary?.key,
+    });
+  }
+  for (const kind of ['reversal', 'conditions', 'duplicate', 'incomplete', 'paired']) {
+    for (const comparison of comparisons.filter(c => c.kind === kind)) {
+      const group = comparison.runs.map(id => index.get(id)).filter((r): r is Run => !!r);
+      const metric = metrics.find(m => m.key === comparison.metric);
+      if (metric && group.length === comparison.runs.length && group.length > 1) {
+        notices.push(comparisonNotice(comparison, group, metric, aliases));
+      }
+    }
+  }
+  const reversals = comparisons.filter(c => c.kind === 'reversal').length;
+  const pairs = comparisons.filter(c => c.kind === 'paired').length;
+  const skipped = comparisons.length - pairs - reversals;
+  const headline = [
+    added && `新增 ${added} 项`, changed && `${changed} 项更新`, unfinished && `${unfinished} 项未完成`,
+    reversals && `${reversals} 处排名翻转`, pairs && `${pairs} 组跨 Seed 对照`, skipped && `${skipped} 组未合并`,
+  ].filter(Boolean).join(' · ');
+  return { notices, headline, current, unread: added + changed };
+}
