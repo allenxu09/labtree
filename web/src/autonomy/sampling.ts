@@ -27,6 +27,12 @@ export function observationMaterial(item: Observation, sourceId: string | undefi
   return {item,source,sourceName,localId:local?.id};
 }
 
+export function neutralQuestion(subject: string, observable: string) {
+  const measure = observable.trim() ? '以「' + observable.trim() + '」作为观察指标。' : '';
+  return subject.trim() ? '研究对象或现象 · ' + subject.trim() + '\n' + measure +
+    '哪些机制可以解释或改变这一现象？提出一个可检验的想法，列出成立条件、预测、可能推翻它的结果和最小验证方法。' : '';
+}
+
 export const approaches = {
   independent: { name: '独立抽卡', context: 'fresh', instruction: '' },
   inherit: { name: '继承已有思路', context: 'informed',
@@ -61,11 +67,10 @@ export function sampleCommand(approach: Approach, data: {
 }): SampleCommand {
   const fresh = approach === 'independent';
   const inputs = fresh ? [] : data.inputs;
-  const sources = inputs.length ? '\n用 idea 记录机制、可证伪预测和低成本验证。在 sources 中标出实际采用的材料 ID。' : '';
   return {
     op: 'sample', role: approach === 'challenge' ? 'rebut' : 'explore',
     method: data.method.trim() || approaches[approach].name,
-    instruction: data.instruction.trim() + sources, count: data.count,
+    instruction: data.instruction.trim(), count: data.count,
     constraints: data.constraints.split('\n').map(line => line.trim()).filter(Boolean),
     context: fresh ? 'fresh' : data.context, inputs, node: fresh ? null : data.node || null,
     routes: data.routes,

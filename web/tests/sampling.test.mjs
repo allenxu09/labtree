@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { materialLabel, observationMaterial, sampleCommand, sampleIssue } from '../src/autonomy/sampling.ts';
+import { materialLabel, neutralQuestion, observationMaterial, sampleCommand, sampleIssue } from '../src/autonomy/sampling.ts';
 
 const data = {
   instruction: 'Measure stability', method: '', count: 3, constraints: '  CPU only\n\nno edits',
@@ -19,7 +19,7 @@ test('switching to an independent draw removes the selected sources and version'
   const fuse = sampleCommand('fuse',data);
   assert.deepEqual(fuse.inputs, data.inputs);
   assert.equal(fuse.node, data.node);
-  assert.match(fuse.instruction,/sources/);
+  assert.equal(fuse.instruction, data.instruction);
 });
 
 test('a fusion must reference two ideas, a rebuttal must have a specific target', () => {
@@ -51,4 +51,14 @@ test('a frozen observation keeps its original identity and reuses only a matchin
   const copy={...source,id:'local',body:{...item,refs:['obs-1']}};
   assert.equal(observationMaterial(item,'obs-1',origin,{events:[copy]}).localId,'local');
   assert.equal(observationMaterial({...item,steps:[99]},undefined,origin,{events:[copy]}).localId,undefined);
+});
+
+test('neutral drafts use only the typed phenomenon and metric, and never override hand-written questions',()=>{
+  assert.equal(neutralQuestion('','tilt'),'');
+  const question=neutralQuestion('stacked blocks fall','tilt');
+  assert.match(question,/stacked blocks fall/);
+  assert.match(question,/tilt/);
+  assert.doesNotMatch(question,/old-version|idea-a|idea-b/);
+  const edited=sampleCommand('independent',{...data,instruction:'My own full question.'});
+  assert.equal(edited.instruction,'My own full question.');
 });

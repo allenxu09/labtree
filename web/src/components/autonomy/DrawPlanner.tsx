@@ -2,7 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
 import { createIdempotencyKey } from '../../autonomy/client';
 import { ObservationCard } from './ObservationCard';
-import { approaches, materialLabel, sampleCommand, sampleIssue, type Approach } from '../../autonomy/sampling';
+import { approaches, materialLabel, neutralQuestion, sampleCommand, sampleIssue, type Approach } from '../../autonomy/sampling';
 import type { ContextMode, DrawPreview, DrawRoute, Provider } from '../../autonomy/types';
 import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
@@ -34,6 +34,9 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
   const [node, setNode] = useState(preset?.node || '');
   const [questions, edit] = useState<Partial<Record<Approach,string>>>({[initial]: preset?.instruction});
   const instruction = questions[approach] ?? approaches[approach].instruction;
+  const [subject,setSubject] = useState('');
+  const [measure,setMeasure] = useState('');
+  const neutral = neutralQuestion(subject,measure);
   const [method, setMethod] = useState(preset?.method ?? '');
   const [constraints, setConstraints] = useState('');
   const [count, setCount] = useState(preset?.count ?? (approach === 'independent' ? 3 : 1));
@@ -126,6 +129,19 @@ export function DrawPlanner({client, snapshot, index, isDemo, preset, receiver, 
           onChange={e=>setCount(Number(e.target.value))}/>
       </Field>
     </div>
+    {fresh && <details className="min-w-0 text-copy-13">
+      <summary className="cursor-pointer font-medium">本地起草中立题面</summary>
+      <p className="my-2 text-ink-2">只用你在这里填写的内容起草，不读取目标、历史或已有判词。也可以直接手写下方的探索问题。</p>
+      <div className={columns}>
+        <Field label="对象或现象"><input className={control} value={subject}
+          onChange={e=>setSubject(e.target.value)} placeholder="例如，积木鸟在斜面上倾倒"/></Field>
+        <Field label="观察指标（可选）"><input className={control} value={measure}
+          onChange={e=>setMeasure(e.target.value)} placeholder="例如，开始倾倒时的角度"/></Field>
+      </div>
+      {neutral && <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{neutral}</p>}
+      <Button type="button" size="sm" variant="outline" className="mt-2" disabled={!neutral}
+        onClick={()=>edit({...questions,independent:neutral})}>{instruction ? '用草稿替换下方全文' : '填入探索问题'}</Button>
+    </details>}
     <Field label="探索问题">
       <textarea className={control} rows={3} required value={instruction} onChange={e=>edit({...questions,[approach]:e.target.value})}
         placeholder="只写本次要解决的问题。独立抽卡不会自动带入目标或历史。"/>
