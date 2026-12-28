@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, AtSign, Bot, ChartNoAxesCombined, Check, ChevronDow
   CircleStop, Ellipsis, GitBranch, History, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Pin, PinOff, Plus, X } from 'lucide-react';
 import type { NativeHandoff } from './AgentChatLink';
 import { LiveReply } from './LiveReply';
+import { drawMessages, drawProgress, type DrawResult } from './drawMessages';
 import { ObservationCard } from './ObservationCard';
 import { createIdempotencyKey } from '../../autonomy/client';
 import type { Observation } from '../../lib/observation';
@@ -112,6 +113,27 @@ function Transcript({title, latestQuestion, children}: {
       <ArrowDown size={16}/>
     </Button>}
   </div>;
+}
+
+function DrawMessage({results,review}:{results:DrawResult[];review?:boolean}) {
+  const [expanded,setExpanded] = useState(false);
+  return <details className="group/draw min-w-0 text-copy-13" onToggle={e=>setExpanded(e.currentTarget.open)}>
+    <summary className="flex min-h-8 w-fit cursor-pointer list-none items-center gap-1 text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
+      <ChevronRight aria-hidden size={14} className="shrink-0 group-open/draw:rotate-90"/>
+      <span className="tabular-nums" role="status">{drawProgress(results,review?'归类评审':'抽卡')}</span>
+    </summary>
+    {expanded && <ol className="max-h-[48dvh] divide-y divide-line-soft overflow-y-auto overscroll-contain">
+      {results.map(({task,state,text},i)=><li key={task} className="flex min-w-0 gap-2 py-2">
+        <span className="shrink-0 tabular-nums text-ink-2">{i+1}.</span>
+        <div className="min-w-0 flex-1">
+          {(state!=='done'||!text) && <span className={state==='failed'?'text-red':'text-ink-2'}>
+            {TASK_STATE_META[state].label}
+          </span>}
+          {text && <MarkdownView text={text}/>}
+        </div>
+      </li>)}
+    </ol>}
+  </details>;
 }
 
 const compactTokens = new Intl.NumberFormat('en-US', { notation:'compact', maximumSignificantDigits:3 });
@@ -232,10 +254,11 @@ export function ExecutionBar({
   const requests=manager?routeRequests(manager):[];
   const activeWork=managedWork.filter(w=>w.tasks.some(t=>!['done','failed','cancelled','interrupted'].includes(t.state)));
   const history=[...(snapshot.earlier??[]),...events];
+  const {cards,covered}=drawMessages(history,snapshot.work||[],tasks);
   const items=new Map(history.filter(e=>e.kind==='observation').map(e=>[e.id,e.body as Observation]));
   const conversation=history.filter(e=>
-    e.kind==='delivery' ? !e.body.batch || !managedWork.some(w=>w.id===e.body.work) :
-    (e.kind==='sample'||e.kind==='sample_card') ? !!manager&&managedWork.some(w=>w.id===e.body.work) :
+    e.kind==='delivery' ? !e.body.batch || covered.get(e.body.task)!==e.body.batch :
+    (e.kind==='sample'||e.kind==='sample_card') ? cards.has(e.id) :
     e.kind==='native_result'||e.kind==='separator'||e.kind==='lead' || e.kind==='lead_reply' || (e.kind==='message'&&!e.body.targets?.length));
   const questions=new Map(conversation.filter(e=>e.kind==='lead').map(e=>[e.id,e.body.focus]));
   const decisions=events.filter(e=>e.kind==='decision'&&snapshot.pending.includes(e.id));
@@ -391,16 +414,8 @@ export function ExecutionBar({
         </div>}
 
         {conversation.map(event=>{
-          if((event.kind==='sample'||event.kind==='sample_card')&&manager){
-            const group=managedWork.find(w=>w.id===event.body.work);
-            if(!group)return null;
-            const done=group.tasks.filter(t=>t.state==='done').length;
-            const draw=snapshot.exploration?.batches.find(d=>d.id===event.id);
-            return <button key={event.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2.5 text-left text-copy-13 hover:bg-hover" onClick={()=>manager.show('work')}>
-              <GitBranch size={14}/><span className="flex-1 truncate">{event.body.instruction}</span>
-              <span className="shrink-0 text-ink-2">{draw?draw.completed+' / '+draw.count+' · '+draw.mechanisms+' 种机制 · 新增 '+draw.new:'已完成 '+done+' / '+group.tasks.length}</span><ChevronRight size={14}/>
-            </button>
-          }
+          const results=cards.get(event.id);
+          if(results)return <DrawMessage key={event.id} results={results} review={event.body.grouping_review}/>;
           if(event.kind==='separator')return <div key={event.id} className="flex items-center gap-3 text-xs text-ink-2 before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">{event.body.text}</div>;
           const mine=event.kind==='lead'||(event.kind==='message'&&event.source==='human');
           const task=mine?tasks.find(t=>t.origin===event.id):jobs.get(event.body.task);
