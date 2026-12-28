@@ -21,10 +21,25 @@ export function configText(config: Runs[number]['config']) {
   return Object.entries(config ?? {}).map(([k, v]) => k + '=' + v).join(', ');
 }
 
+export function measurementSource(run: Runs[number]) {
+  return [
+    run.eval_every != null && '每 ' + run.eval_every + ' 步评测',
+    run.final_step != null && '最终评测 Step ' + run.final_step,
+    run.samples != null && '最终样本数 ' + run.samples,
+    run.summary_source && '主指标汇总字段 ' + run.summary_source,
+  ].filter(Boolean).join(' · ');
+}
+
+export function differentSeeds(a: Runs, b: Runs) {
+  const seeds = (runs: Runs) => [...new Set(runs.map(r => r.seed).filter(Boolean))].sort();
+  const left = seeds(a), right = seeds(b);
+  return left.length > 0 && right.length > 0 && left.join(',') !== right.join(',');
+}
+
 // A shared empty regime is common in flat imports. Check recorded evaluation conditions too.
 export function differentConditions(a: {regime: string}, b: {regime: string}, runs: Runs) {
   if (a.regime !== b.regime) return true;
-  for (const key of ['model', 'benchmark', 'dataset', 'probe_layer', 'probe_fpr_key']) {
+  for (const key of ['model', 'benchmark', 'dataset', 'probe_layer', 'probe_fpr_key', 'probe_low_fpr_key']) {
     const values = new Set(runs.flatMap(r => r.config?.[key] == null ? [] : [r.config[key]]));
     if (values.size > 1) return true;
   }

@@ -1,7 +1,7 @@
 import type { CurveResponse, CurveSeries, GpuWorker, MetricSpec, ResearchNode } from '../types';
 import type { Observation } from './observation';
 import { measuredTraces, metricLabel, probeColumns, type Evaluation, type experimentRows } from './experimentData.ts';
-import { configText, difference, differentConditions, reading, seedName } from './observationValues.ts';
+import { configText, difference, differentConditions, differentSeeds, measurementSource, reading, seedName } from './observationValues.ts';
 
 export type RunState = 'running' | 'done' | 'queued' | 'curve' | 'pending' | 'failed';
 
@@ -93,7 +93,7 @@ export function experimentObservation(
         const value = step == null ? run.values[col.key] : point?.value;
         return col.key + ' ' + reading(value, col.unit) + (point ? ' @' + point.step : '');
       });
-      facts.push([seedName(run), run.id, run.status, run.updated_at,
+      facts.push([seedName(run), run.id, run.status, run.updated_at, measurementSource(run),
         values.length && (step == null ? '各指标最新记录' : 'Step ' + step), ...values].filter(Boolean).join(' · '));
     }
   });
@@ -103,8 +103,11 @@ export function experimentObservation(
   let summary = [states[a.runState], stamp, primary && metricLabel(primary.label) + ' ' + reading(value,primary.unit)]
     .filter(Boolean).join(' · ');
   if (b) {
-    const mismatch = a.model !== b.model || a.benchmark !== b.benchmark ||
-      differentConditions(a,b,[...a.seedRuns,...b.seedRuns]);
+    const runs = [...a.seedRuns, ...b.seedRuns];
+    const finals = runs.filter(r => r.completed);
+    const mismatch = a.model !== b.model || a.benchmark !== b.benchmark || differentConditions(a,b,runs) ||
+      (step == null && (['final_step', 'samples', 'summary_source'] as const).some(key =>
+        new Set(finals.map(r => r[key] ?? null)).size > 1));
     const deltas = columns.map((col,i) => {
       const left = metrics[0][i], right = metrics[1][i];
       const delta = left.value == null || right.value == null ? '缺测' : left.at !== right.at ? '评测点不同'
@@ -113,6 +116,7 @@ export function experimentObservation(
     });
     summary = mismatch ? stamp + ' · 实验条件不同，分别展示' :
       deltas.length ? stamp + ' · B − A · ' + deltas.join(' · ') : stamp + ' · 暂无共同评测指标';
+    if (differentSeeds(a.seedRuns, b.seedRuns)) summary += ' · 跨 Seed';
     const changes = [...new Set([...Object.keys(a.hparams), ...Object.keys(b.hparams)])]
       .filter(key => a.hparams[key] !== b.hparams[key])
       .map(key => key + ' ' + (a.hparams[key] ?? '未记录') + ' → ' + (b.hparams[key] ?? '未记录'));

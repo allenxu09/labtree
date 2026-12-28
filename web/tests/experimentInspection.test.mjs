@@ -32,3 +32,13 @@ test('a pinned evaluation never fills missing measurements from the live worker 
   assert.match(observationText(pinned),/Seed 43.*缺测/);
   assert.doesNotMatch(observationText(pinned),/85%/);
 });
+
+test('final scores with different sample sizes are distinct from same-step trace comparisons', () => {
+  const a=row('A',70), b=row('B',80);
+  a.seedRuns=[{id:'a',seed:'43',completed:true,samples:128,final_step:80,values:{}}];
+  b.seedRuns=[{id:'b',seed:'43',completed:true,samples:64,final_step:80,values:{}}];
+  const finals=experimentObservation(node,[a,b],columns,null,null);
+  assert.match(finals.summary,/条件不同/);
+  assert.match(observationText(finals),/最终样本数 128/);
+  assert.match(experimentObservation(node,[a,b],columns,null,20).summary,/\+10 个百分点/);
+});

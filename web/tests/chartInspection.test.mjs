@@ -83,3 +83,26 @@ test('contextual chart questions resolve one metric and optional steps without a
   assert.equal(contextualChart('帮我写摘要',view),undefined);
   assert.equal(contextualChart('这张图呢？',{...view,expandedChartKey:'train/kl'}).metric,'train/kl');
 });
+
+test('explicit versions, hidden runs and individual seeds never fall back to another visible experiment', () => {
+  const a = series('passing',[[28,1]]);
+  const run = {id:'run-one',arm:'passing',regime:'',seed:'43',eval_every:80,final_step:80,samples:128};
+  const hidden = {id:'run-two',arm:'alternative',regime:'',seed:'42'};
+  const view = select([a],{metrics:[{...metric,smooth:false}],runs:[run,hidden]});
+  assert.equal(contextualChart('v6 KL Step28', view), undefined);
+  assert.equal(contextualChart('alternative KL',view), undefined);
+  assert.equal(contextualChart('s42 的 KL',view),undefined);
+  const item = contextualChart('v7 Seed 43 KL Step 28',view);
+  assert.match(observationText(item),/每 80 步评测 · 最终评测 Step 80 · 最终样本数 128/);
+  const mixed = {...view,runs:[run,{...run,id:'run-three',seed:'42'}]};
+  assert.equal(contextualChart('Seed 43 KL',mixed),undefined);
+  assert.equal(contextualChart('Seed 43 KL',{...mixed,mode:'seeds',visible:[{...a,id:run.id,seed:'43'}]}).mode,'seeds');
+});
+
+test('same-step differences mark different contributing seeds even when both methods list the same runs', () => {
+  const rows = [series('a', [[28,2]]),series('b', [[28,1]])];
+  const runs = rows.flatMap(({arm}) => ['42','43'].map(seed => ({arm,regime:'',id:arm+seed,seed})));
+  const runSeries = [series('a42',[[28,2]]),series('a43',[]),series('b42',[]),series('b43',[[28,1]])];
+  const result = inspectChart(select(rows,{runs,runSeries}),{start:28,end:28});
+  assert.equal(result.rows[1].delta,'+1 · 跨 Seed');
+});

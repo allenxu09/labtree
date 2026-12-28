@@ -1,7 +1,7 @@
 import { armLabel, regimeLabel } from './aliases.ts';
 import type { AliasGlossary, CurvePoint, CurveResponse, CurveSeries, MetricSpec, ResearchNode } from '../types';
 import type { Observation } from './observation';
-import { configText, difference, differentConditions, reading, seedName } from './observationValues.ts';
+import { configText, difference, differentConditions, differentSeeds, measurementSource, reading, seedName } from './observationValues.ts';
 
 export function isMetricSmoothed(ch: MetricSpec): boolean {
   if (typeof ch.smooth === 'boolean') return ch.smooth;
@@ -58,11 +58,16 @@ function localValues(series: CurveSeries, { start, end }: ChartPin, view: Select
   const baseline = raw.length === 1 && raw[0].step === 0 && start > 0;
   const related = runs.filter(r => mode === 'seeds' ? r.id === series.id :
     r.arm === series.arm && r.regime === series.regime);
+  const contributors: Runs = [];
   const seeds = related.map(run => {
     const trace = runSeries?.find(s => s.id === run.id);
     const measured = trace?.metrics[key]?.filter(p => p.step >= start && p.step <= end).length ?? 0;
-    const detail = mode === 'seeds' ? '' : trace ? measured ? range ? ' ×' + measured : '' : ' 缺测'
-      : related.length > 1 ? ' 未核实' : '';
+    if (measured || (!trace && related.length === 1 && slice.length)) contributors.push(run);
+    let detail = '';
+    if (mode === 'grouped') {
+      if (trace || runSeries) detail = measured ? range ? ' ×' + measured : '' : ' 缺测';
+      else if (related.length > 1) detail = ' 未核实';
+    }
     return seedName(run) + detail;
   });
   const lo = slice.reduce((n,p) => Math.min(n,p.n), Infinity);
@@ -88,7 +93,7 @@ function localValues(series: CurveSeries, { start, end }: ChartPin, view: Select
     anomaly, view.logScale && slice.some(p => p.value <= 0) && '对数轴不显示非正原始值',
     '前一记录 ' + before + ' · 后一记录 ' + after,
   ].filter(Boolean).join(' · ');
-  return { series, related, slice, seed, value, displayed, anomaly, trend, before, after,
+  return { series, related, contributors, slice, seed, value, displayed, anomaly, trend, before, after,
     min: at(min), max: at(max), baseline: baseline ? reading(raw[0].value, unit) : '', label: label(series), facts };
 }
 
@@ -110,6 +115,7 @@ export function inspectChart(view: Selection, pin: ChartPin) {
       else {
         const diff = common.reduce((sum, p) => sum + (selected.get(p.step)! - p.value), 0) / common.length;
         delta = difference(diff, metric.unit) + (range ? ' · ' + common.length + ' 步' : '');
+        if (differentSeeds(focus.contributors, row.contributors)) delta += ' · 跨 Seed';
       }
     }
     return { ...row, focused: row === focus, delta };
@@ -117,16 +123,18 @@ export function inspectChart(view: Selection, pin: ChartPin) {
   const ordered = [...rows].sort((a, b) => Number(b.focused) - Number(a.focused));
   const observation: Observation = {
     kind: 'chart', node: node.id, metric: metric.key, mode, smoothing,
-    title: metric.label + ' · ' + where,
+    title: (metric.label + ' · ' + where).slice(0,300),
     summary: [focus.label, where, range ? '区间均值' : '原始值', focus.value, focus.anomaly].filter(Boolean).join(' '),
     steps: range ? [start, end] : [start], series: ordered.map(r => r.series.id),
     refs: [...new Set([source || node.metrics_source || '', ...ordered.flatMap(r => r.related.map(run => run.id))].filter(Boolean))],
     facts: [
       [node.title, node.model, node.benchmark, node.code_sha, view.logScale ? '对数轴' : '线性轴'].filter(Boolean).join(' · '),
+      ['原始值取自未平滑曲线', metric.scale != null && metric.scale !== 1 && '已按 ×' + metric.scale + ' 换算',
+        smoothing > 0.01 && 'EMA 系数 ' + smoothing, mode === 'grouped' && 'n 为该步记录数'].filter(Boolean).join(' · '),
       ...ordered.flatMap(r => [
         (r.focused ? '选中 ' : '对照 ') + r.facts,
         r.delta && (range ? '共同步原始均差' : '原始差') + '（选中 − 对照）' + r.delta,
-        ...r.related.filter(run => run.config).map(run => run.id + ' · ' + configText(run.config)),
+        ...r.related.map(run => [run.id, measurementSource(run), configText(run.config)].filter(Boolean).join(' · ')),
       ]).filter(Boolean),
     ],
     observedAt: new Date().toISOString(),
@@ -153,12 +161,26 @@ function mentions(question: string, name: string) {
 
 // An unpinned question can refer to one visible metric, never a hidden run or an inferred checkpoint.
 export function contextualChart(question: string, view: ChartContext): Observation | undefined {
-  const { visible, metrics, aliases, expandedChartKey } = view;
+  const { metrics, aliases, expandedChartKey, runs } = view;
   const q = question.toLowerCase();
   const exact = metrics.filter(m => mentions(q, m.key));
   const matches = exact.length ? exact : metrics.filter(m => m.label.split('·').some(name => mentions(q, name)));
   const metric = matches.length === 1 ? matches[0] : !matches.length && metrics.find(m => m.key === expandedChartKey);
   if (!metric || !q.trim()) return;
+  const version = view.node.id.match(/^v(\d+)(?!\d)/i)?.[1];
+  if (version && [...q.matchAll(/(?:^|[^a-z0-9])v(\d+)(?![a-z0-9])/g)].some(m => m[1] !== version)) return;
+
+  // Never present a grouped mean as one named seed, or substitute a visible run for a hidden one.
+  const requested = new Set([...q.matchAll(/(?:^|[^a-z0-9])(?:s|seed|种子)\s*[:=：#]?\s*(\d+)(?![a-z0-9])/g)].map(m => m[1]));
+  const mode = view.mode === 'seeds' && view.visible.some(s => s.seed !== undefined) ? 'seeds' : 'grouped';
+  const found = new Set<string>();
+  const visible = !requested.size ? view.visible : view.visible.filter(s => {
+    const seeds = mode === 'seeds' ? [s.seed] : runs.filter(r => r.arm === s.arm && r.regime === s.regime).map(r => r.seed);
+    if (seeds.length !== 1 || !seeds[0] || !requested.has(seeds[0])) return false;
+    found.add(seeds[0]);
+    return true;
+  });
+  if (found.size !== requested.size) return;
   const points = visible.flatMap(s => s.metrics[metric.key] ?? []);
   if (!points.length) return;
   const step = q.match(/\bsteps?\s*[:#：]?\s*(\d+)(?:\s*(?:-|–|—|~|至|到)\s*(?:steps?)?\s*(\d+))?/) ??
@@ -166,14 +188,15 @@ export function contextualChart(question: string, view: ChartContext): Observati
   const a = step ? Number(step[1]) : points.reduce((lo,p) => Math.min(lo,p.step), Infinity);
   const b = step ? Number(step[2] ?? a) : points.reduce((hi,p) => Math.max(hi,p.step), -Infinity);
   if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return;
-  const named = visible.filter(s => {
-    const name = armLabel(s.arm, aliases);
-    return mentions(q, s.id) || mentions(q, name) || mentions(q, name.split('·').at(-1)!);
-  });
+  const explicit = runs.filter(r => mentions(q,r.id) || mentions(q,r.arm) || mentions(q,armLabel(r.arm,aliases)));
+  const named = explicit.length ? visible.filter(s => explicit.some(r => mode === 'seeds'
+    ? s.id === r.id : s.arm === r.arm && s.regime === r.regime))
+    : visible.filter(s => mentions(q, s.id) || mentions(q, armLabel(s.arm, aliases).split('·').at(-1)!));
+  if (explicit.length && !named.length) return;
   const focus = named.length === 1 ? named[0].id : undefined;
   const result = inspectChart({
     ...view, metric, smoothing: isMetricSmoothed(metric) ? view.smoothing : 0,
-    mode: view.mode === 'seeds' && visible.some(s => s.seed !== undefined) ? 'seeds' : 'grouped',
+    mode, visible,
     label: s => [s.regime && regimeLabel(s.regime, aliases), armLabel(s.arm, aliases) + (s.display_suffix || '')]
       .filter(Boolean).join(' · '),
   }, { start: Math.min(a,b), end: Math.max(a,b), focus });
