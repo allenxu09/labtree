@@ -197,3 +197,13 @@ class SamplingTest(unittest.TestCase):
         self.assertEqual(job["request"]["inputs"], [saved])
         with database(self.store, write=False) as db:
             self.assertEqual(agents.prompt(self.store, db, find(db, "tasks", job["id"])), preview["prompt"])
+
+    def test_review_roles_default_to_review_without_overriding_explicit_context(self):
+        for role in ("review", "rebut"):
+            self.send("dispatch", kind="agent", role=role, provider="claude", instruction="Check")
+            self.send("dispatch", kind="agent", role=role, provider="claude", instruction="Check", context="fresh")
+        self.send("dispatch", kind="agent", role="explore", provider="claude", instruction="Explore")
+        self.assertEqual(
+            [t["request"]["context"] for t in self.state()["tasks"]],
+            ["review", "fresh", "review", "fresh", "informed"],
+        )

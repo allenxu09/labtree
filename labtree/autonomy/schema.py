@@ -259,6 +259,12 @@ class Dispatch(Model):
     params: dict[str, Scalar] = {}
     after: list[ID] = []
 
+    @model_validator(mode="after")
+    def review_context(self):
+        if self.kind == "agent" and self.role in ("review", "rebut") and "context" not in self.model_fields_set:
+            self.context = "review"
+        return self
+
 
 class DrawRoute(Model):
     provider: Provider
