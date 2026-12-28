@@ -21,14 +21,15 @@ export function SentPrompt({client,task}:{client:AutonomyClient;task:string}) {
     setLoading(true);
     try {
       const result = await client.getTaskContext(task);
-      setText(result.sent && result.prompt ? result.prompt : '尚无已发送的题面。');
+      setText(result.prompt && (result.sent||result.recorded)
+        ? (result.sent?'':'已构造，未确认发送。\n')+result.prompt : '尚无本轮输入记录。');
     } catch (err) {
       setText((err as Error).message);
     } finally {
       setLoading(false);
     }
   }}>
-    <summary className="cursor-pointer">查看已发送题面</summary>
+    <summary className="cursor-pointer">查看本轮输入</summary>
     <pre className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-md bg-inset p-2 text-xs">{loading ? '读取中…' : text}</pre>
   </details>;
 }

@@ -8,6 +8,8 @@ import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
 import { Field, control, providerName } from './ActionForm';
 import { Harness, ModelControls } from './ModelControls';
+import { TurnTiming } from './TurnTiming';
+import { SentPrompt } from './DrawHistory';
 import { MarkdownView } from './MarkdownView';
 
 function categories(c: Conversation, manager:Conversations) {
@@ -47,7 +49,7 @@ export function ThreadLibrary({manager:m,focus,goal}:{manager:Conversations;focu
     e.preventDefault();
     const metadata={title:title.trim(),goals,versions,tags:tags.split(/[,，\n]/).map(t=>t.trim()).filter(Boolean)};
     if(mode==='edit')void change({action:'edit',...metadata},current);
-    else if(mode==='new')void change({action:'new',...metadata,provider,model,effort});
+    else if(mode==='new')void change({action:'new',...metadata,provider,model,effort,transfer});
     else void change({action:'switch',provider,model,effort,transfer,note});
   };
   const workspace=m.index;
@@ -55,6 +57,7 @@ export function ThreadLibrary({manager:m,focus,goal}:{manager:Conversations;focu
   const list=m.threads.filter(c=>!c.empty&&c.archived===archive&&(!filter||c.provider===filter||c.versions.includes(filter)||c.goals.includes(filter)))
     .filter(c=>(c.title+' '+categories(c,m)+' '+c.model+' '+(c.provider&&providerName[c.provider])).toLowerCase().includes(query.trim().toLowerCase()));
   const task=m.snapshot?.tasks.find(t=>t.id===m.displayTask);
+  const run=m.snapshot?.events.filter(e=>e.kind==='provider'&&e.body.task===task?.id).at(-1)?.body;
   const taskCalls=m.snapshot?.events.filter(e=>e.body.task===task?.id&&e.kind==='tool')||[];
   const heading=task?'执行记录':mode==='list'?'全部对话':mode==='edit'?'标题与分类':creating?'新对话':'切换负责人';
   return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface">
@@ -71,6 +74,18 @@ export function ThreadLibrary({manager:m,focus,goal}:{manager:Conversations;focu
           <span>{task.provider && providerName[task.provider]}</span><span>{String(task.request.model||'')}</span>
           <span>{String(task.request.effort||'')}</span><time>{formatUnixTime(task.started)}</time>
         </div>
+        {run&&<div className="grid gap-1.5">
+          <p>派发给 {providerName[run.provider as Provider]} · {run.model||'工具默认模型'} {run.effort} · {run.transport}</p>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-ink-2 tabular-nums">
+            <TurnTiming task={task}/>
+            {task.usage.input_tokens!=null&&<span>输入 {task.usage.input_tokens.toLocaleString()}</span>}
+            {task.usage.cached_input_tokens!=null&&<span>缓存读取 {task.usage.cached_input_tokens.toLocaleString()}</span>}
+            {task.usage.output_tokens!=null&&<span>输出 {task.usage.output_tokens.toLocaleString()}</span>}
+            {task.ended&&task.started&&<span>总用时 {(task.ended-task.started).toFixed(1)} 秒</span>}
+          </div>
+          <p className="text-xs text-ink-2">{run.continued_from?'续接原会话':'新会话'} · {run.workspace_access?'本机完整权限':'受限工具'}。原生客户端未报告的内部模型和用量未知。</p>
+          {m.client&&<SentPrompt client={m.client} task={task.id}/>}
+        </div>}
         {taskCalls.length>0&&<details><summary>项目命令 · {taskCalls.length}</summary>
           {taskCalls.map(c=><div key={c.id} className="my-1 flex gap-2"><time>{formatUnixTime(c.created)}</time><code>{c.body.name}</code></div>)}</details>}
         <MarkdownView text={task.summary||'等待回复'}/>
@@ -131,10 +146,11 @@ export function ThreadLibrary({manager:m,focus,goal}:{manager:Conversations;focu
               onModel={setModel} onEffort={setEffort}/>
           </div>
         </>}
-        {mode==='switch'&&<>
-          <Field label="交接内容"><SelectField variant="field" label="交接方式" value={transfer} onChange={setTransfer}
-            options={[{value:'continue',label:'接力 · 带上近期交接摘要'},{value:'review',label:'独立审查 · 不带旧对话'},{value:'fresh',label:'从零开始 · 新上下文'}]}/></Field>
-          {transfer==='continue'&&<Field label="补充交接说明"><textarea value={note} className={control} rows={3} onChange={e=>setNote(e.target.value)}/></Field>}
+        {(mode==='switch'||creating)&&<>
+          <Field label="上下文"><SelectField variant="field" label="交接方式" value={transfer} onChange={setTransfer}
+            options={[{value:'continue',label:creating?'关联目标与版本':'接力 · 近期摘要与证据'},{value:'review',label:'审查 · 目标与指定证据'},{value:'fresh',label:'空白 · 仅问题和必要约束'}]}/></Field>
+          {transfer!=='continue'&&<p className="text-copy-13 text-ink-2">不带入过去的讨论和结论。{workspace.native_agent?'本机工具仍可访问项目文件。需隔离时请使用独立抽卡或托管审查。':'使用受限工具。'}</p>}
+          {!creating&&transfer==='continue'&&<Field label="补充交接说明"><textarea value={note} className={control} rows={3} onChange={e=>setNote(e.target.value)}/></Field>}
         </>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={close}>取消</Button>

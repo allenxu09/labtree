@@ -11,6 +11,7 @@ import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { providerName } from './ActionForm';
 import { canHandoff } from './ExecutionBar';
+import { TurnTiming } from './TurnTiming';
 import { MarkdownView } from './MarkdownView';
 import type { OrchestratePreset } from './OrchestratePanel';
 
@@ -50,7 +51,7 @@ function TaskContext({ id, inspect }: { id: string; inspect: TaskViewProps['onIn
   return (
     <div className="border-t border-line pt-2">
       <div className="mb-2 flex items-center justify-between text-copy-13 text-ink-2">
-        <span>{data.sent ? '已发送' : '发送前预览'}{data.estimated_prompt_tokens != null && ' · 本轮提示约 ' + data.estimated_prompt_tokens.toLocaleString() + ' tokens'}</span>
+        <span>{data.sent ? '已发送' : data.recorded ? '已构造，未确认发送' : '发送前预览'}{data.estimated_prompt_tokens != null && ' · 本轮提示约 ' + data.estimated_prompt_tokens.toLocaleString() + ' tokens'}</span>
         <Button variant="ghost" size="sm" className={smallButton} onClick={() => setRaw(!raw)}>
           {raw ? '查看渲染' : '查看原文'}
         </Button>
@@ -86,12 +87,13 @@ function TaskDetails({ task, select, controls }: { task: TaskRow; select: (id: s
         {task.node && <button className="underline underline-offset-2 hover:text-ink" onClick={() => onJumpToNode(task.node!)}>{task.node}</button>}
         <span>{task.provider ? providerName[task.provider] : String(task.request.target || task.request.provider || '本地')}</span>
         {task.kind !== 'run' && <span>{actual ? '调用' : '计划'} · {String(runtime.model || '默认模型')} · Effort {String(runtime.effort || '默认')}</span>}
-        {actual?.transport && <span>{actual.transport === 'app-server' ? 'App Server' : actual.transport === 'acp' ? 'ACP' : 'CLI'}</span>}
+        {actual?.transport && <span>{actual.transport === 'app-server' ? 'App Server' : actual.transport === 'acp' ? 'ACP' : actual.transport === 'desktop' ? 'Codex 桌面端' : 'CLI'}</span>}
         {actual?.continued_from && <button className="hover:underline" onClick={()=>select(actual.continued_from)}>
-          {task.session ? '续接上一轮' : '尝试续接'} ↗
+          {task.state==='done' ? '续接上一轮' : '尝试续接'} ↗
         </button>}
         {actual?.reset && <span>重建 · {resetNames[actual.reset] || actual.reset}</span>}
         {actual?.lane && !actual.continued_from && !actual.reset && <span>新会话</span>}
+        <TurnTiming task={task}/>
         {typeof task.usage?.context_tokens === 'number' && <span>最近请求 {task.usage.context_tokens.toLocaleString()} / {task.usage.model_context_window?.toLocaleString() ?? '未知'}</span>}
         {typeof task.usage?.input_tokens === 'number' && <span>输入 {task.usage.input_tokens.toLocaleString()} tokens</span>}
         {typeof task.usage?.cached_input_tokens === 'number' && <span>其中缓存 {task.usage.cached_input_tokens.toLocaleString()}</span>}

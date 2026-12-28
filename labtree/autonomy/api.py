@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 import threading
 import time
@@ -375,11 +376,22 @@ def router(current, *, local_project: str | None = None, file_changes=None):
     @api.get("/tasks/{ident}/context")
     def context(ident: str, store=auth, db=read):
         job = find(db, "tasks", ident)
-        prompt = job["context"] or (agents.prompt(store, db, job) if job["kind"] != "run" else None)
+        prompt = job["context"]
+        preview = not prompt and job["kind"] != "run" and job["state"] in ("queued", "held", "starting")
+        if preview and not service.lead_request(db, job):
+            prompt = agents.prompt(store, db, job)
+        # Constructing a command is not confirmation that a provider accepted its input.
+        usage = json.loads(job["usage"] or "{}")
+        timings = live.read(store, job) or {}
+        sent = bool(job["context"]) and (
+            job["state"] == "done" or "input_tokens" in usage or "submitted_seconds" in timings
+            or "first_text_seconds" in timings
+        )
         return {
             "prompt": prompt,
             "estimated_prompt_tokens": continuity.estimate(prompt) if prompt else None,
-            "sent": bool(job["context"]),
+            "sent": sent,
+            "recorded": bool(job["context"]),
             "revision": job["revision"],
         }
 

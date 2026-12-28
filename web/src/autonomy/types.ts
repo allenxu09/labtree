@@ -435,6 +435,7 @@ export interface TaskContextResponse {
   estimated_prompt_tokens?: number | null;
   prompt: string | null;
   sent: boolean;
+  recorded?: boolean;
   revision: string | null;
 }
 
