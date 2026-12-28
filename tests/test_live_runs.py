@@ -124,6 +124,61 @@ print("diagnostic", file=sys.stderr)
         self.assertEqual(turn.tools, 6)
         self.assertEqual([s["label"] for s in turn.steps], ["read", "search", "render", "read"])
 
+    def test_codex_cli_steps_preserve_final_answer(self):
+        answer = {"summary": "Ready", "actions": [{"op": "idea", "text": "Try v2"}]}
+        events = [
+            {"type": "thread.started", "thread_id": "session"},
+            {"type": "item.started", "item": {"type": "command_execution", "command": "pwd"}},
+            {"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": "a.py"}, {"path": "b.py"}]}},
+            {"type": "item.started", "item": {"type": "mcp_tool_call", "tool": "lookup"}},
+            {"type": "item.completed", "item": {"type": "file_change", "changes": []}},
+            {"type": "item.completed", "item": {"type": "mcp_tool_call", "name": "fetch"}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}},
+            {"type": "turn.completed", "usage": {"input_tokens": 12}},
+        ]
+        stdout = self.root / "stdout"
+        stdout.write_text("".join(json.dumps(event) + "\n" for event in events))
+        turn = live.Turn(self.root, time.time(), capture_text=False)
+        turn.poll()
+        self.assertEqual([s["label"] for s in turn.steps], ["Run pwd", "Edit a.py", "Tool lookup", "Edit files", "Tool fetch"])
+        self.assertEqual(agents.read_answer(stdout), (answer, "session", {"input_tokens": 12}))
+
+    def test_running_agent_live_and_waiting_goal(self):
+        with database(self.store) as db:
+            mid = service.start(self.store, db, Start(goal="Explore", mode="autonomous", providers=["agy"]))
+            agent = service.queue(self.store, db, mid, Dispatch(kind="agent", provider="agy", instruction="Check v1"), "human")
+            run = service.queue(self.store, db, mid, Dispatch(
+                kind="run", node="v1", target="local", instruction="Render",
+            ), "human", local_args=["render"])
+            db.execute("UPDATE tasks SET state='running', started=100 WHERE mission=?", (mid,))
+            starting = service.queue(self.store, db, mid, Dispatch(kind="agent", provider="agy", instruction="Check v2"), "human")
+            db.execute("UPDATE tasks SET state='starting', started=101 WHERE id=?", (starting,))
+            db.execute("UPDATE missions SET state='waiting' WHERE id=?", (mid,))
+        client = self.project_client()
+        endpoint = f"/api/autonomy/missions/{mid}/tasks/{agent}/live"
+        self.assertEqual(client.get(endpoint.replace(agent, run)).status_code, 404)
+        self.assertEqual(client.get(endpoint.replace(mid, "other")).status_code, 404)
+        self.assertEqual(client.get("/api/autonomy").json()["autonomous_live"][0]["activity"], "子 Agent · Check v1")
+        with database(self.store) as db:
+            record(db, mid, "tool", {"task": agent, "name": "Journal step"})
+        self.assertEqual(client.get(endpoint).json()["activity"], "Journal step")
+
+        folder = self.store.dir / "runs" / agent
+        folder.mkdir(parents=True)
+        turn = live.Turn(folder, 100, capture_text=False)
+        turn.accept("tool", "Read v1", at=105)
+        turn.accept("text", '{"actions":', at=106)
+        turn.flush()
+        self.assertEqual(client.get(endpoint).json(), {
+            "text": "", "tools": 1, "activity": "Read v1", "steps": [{"label": "Read v1", "elapsed": 5}],
+        })
+        item = client.get("/api/autonomy").json()["autonomous_live"][0]
+        self.assertEqual((item["state"], item["running_agents"], item["lead_task"]), ("waiting", 2, None))
+        self.assertEqual((item["active_task"], item["activity"], item["started"]), (agent, "Read v1", 100))
+        with database(self.store) as db:
+            db.execute("UPDATE tasks SET state='done' WHERE id=?", (agent,))
+        self.assertIsNone(client.get(endpoint).json())
+
     def test_background_turn_previews_steps_without_action_text(self):
         answer = {"summary": "measured", "actions": [{"op": "idea", "text": "Try v2"}]}
         events = [
@@ -162,6 +217,7 @@ print("diagnostic", file=sys.stderr)
         self.assertEqual(data["active_runs"][0]["id"], run)
         self.assertEqual(client.get("/api/autonomy").json()["autonomous_live"], [{
             "id": mid, "goal": "Explore", "state": "active", "round": 1, "lead_task": lead,
+            "active_task": lead, "running_agents": 0,
             "started": 100, "activity": "step 12", "running_runs": 1,
         }])
 

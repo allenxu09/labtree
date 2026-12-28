@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changedChatLogin, comparison, followUp, parallel, rejectionReason, runBatches, taskActivity, runLabel, scoreCoverage, taskResult } from '../src/autonomy/activity.ts';
+import { changedChatLogin, comparison, followUp, goalStream, parallel, rejectionReason, runBatches, taskActivity, runLabel, scoreCoverage, taskResult } from '../src/autonomy/activity.ts';
+
+test('goal stream interleaves messages and agent tasks, keeping the running Lead last', () => {
+  const tasks = [
+    { id:'first', kind:'lead', state:'done', created:2 },
+    { id:'worker', kind:'agent', state:'done', created:3 },
+    { id:'run', kind:'run', created:4 },
+    { id:'second', kind:'lead', state:'running', created:6 },
+    { id:'live', kind:'agent', state:'running', created:7 },
+  ];
+  const events = ['lead','lead_reply','feedback','message'].map((kind,i) => ({kind,created:[1,2,5,8][i]}));
+  const entries = () => goalStream({tasks,events}).map(row => row.event?.kind || [row.task.id,row.round]);
+  assert.deepEqual(entries(), ['lead',['first',1],['worker',0],'feedback',['live',0],'message',['second',2]]);
+  tasks[3].state = 'done';
+  assert.deepEqual(entries().slice(-3), [['second',2],['live',0],'message']);
+});
 
 test('a dispatched batch is not necessarily parallel', () => {
   const tasks = [

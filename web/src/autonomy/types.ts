@@ -373,9 +373,11 @@ export interface AutonomousLiveSummary {
   state: 'active' | 'waiting';
   round: number;
   lead_task?: string | null;
+  active_task?: string | null;
   started?: number | null;
   activity?: string;
   running_runs: number;
+  running_agents?: number;
 }
 
 export interface AutonomyIndexResponse {

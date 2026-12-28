@@ -611,9 +611,8 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                     **plan.event(),
                 },
             )
-        stream = live.Turn(folder, task["started"], capture_text=interactive) if task["kind"] == "lead" else None
-        if stream:
-            stream.enable(argv, provider, transport)
+        stream = live.Turn(folder, task["started"], capture_text=interactive)
+        stream.enable(argv, provider, transport)
         code, reason = process(
             argv, cwd, folder, env, poll, "" if provider == "agy" and transport == "cli" else text, stream=stream
         )
@@ -679,8 +678,7 @@ def agent_work(store, task, folder, req, base, question, spec, poll):
                 {"task": ident, "from": previous, "to": provider, "reason": failure},
             )
     answer, native, usage = agents.read_answer(folder / "stdout", public_text=interactive)
-    if stream:
-        usage.update(stream.times)
+    usage.update(stream.times)
     if plan.native_id and native != plan.native_id:
         raise ValueError(
             "Provider did not confirm the requested session; actions were not applied"

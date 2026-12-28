@@ -32,7 +32,7 @@ const dot = { green: 'bg-green', orange: 'bg-orange', red: 'bg-red', accent: 'bg
 const columns = 'grid grid-cols-[5rem_minmax(0,1fr)_1rem] items-center gap-x-3 px-3 sm:grid-cols-[6rem_minmax(0,1fr)_7rem_1rem] sm:px-4 md:grid-cols-[6rem_minmax(0,1fr)_7rem_8rem_1rem] lg:grid-cols-[6rem_minmax(0,1fr)_8rem_8rem_8rem_1rem]';
 const smallButton = 'max-sm:min-h-11';
 
-function TaskContext({ id, inspect }: { id: string; inspect: TaskViewProps['onInspectContext'] }) {
+export function TaskContext({ id, inspect }: { id: string; inspect: TaskViewProps['onInspectContext'] }) {
   const [data, setData] = useState<TaskContextResponse>();
   const [error, setError] = useState('');
   const [raw, setRaw] = useState(false);
@@ -231,7 +231,9 @@ export function TaskView(props: TaskViewProps) {
                       <span aria-hidden className={cn('size-2 shrink-0 rounded-full', dot[meta.tone])} />{meta.label}
                     </span>
                     <span className="flex min-w-0 items-center gap-2">
-                      <span className="w-14 shrink-0 text-copy-13 tabular-nums text-ink-2">{role}</span>
+                      <span title={role} className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-xs text-ink-2">
+                        {{lead:'Lead 决策', agent:'子 Agent', run:'实验运行'}[task.kind]}
+                      </span>
                       <span className="truncate font-medium" title={label}>{label}</span>
                       {!!rejected.length && <span className="shrink-0 text-copy-13 text-orange">{rejected.length} 项被拒</span>}
                     </span>

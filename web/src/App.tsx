@@ -1122,6 +1122,9 @@ export default function App() {
     try { await autonomy.startMission(id); } catch(err){setStartError((err as Error).message)}
   };
   const showTask = (id:string)=>{setInitialTask(id);handleSelectTab('tasks')};
+  const sendGoalMessage = async (targets: string[], text: string) => {
+    await autonomy.executeAction({ op: 'message', targets, text });
+  };
   const reference = (ids:string[],prompt:string,item?:Observation)=>{
     if (autonomy.preview) {setConnectOpen(true);return}
     setMessageTask(null);
@@ -1350,6 +1353,7 @@ export default function App() {
               client={demo ? null : autonomy.client} onRun={id=>handleSelectTab('runs',id)}
               manager={chats.enabled ? chats : undefined} preview={autonomy.preview} workerRunning={workerRunning || demo}
               onStart={start} onControl={handleRequestControl} onTask={showTask} onEvaluations={onEvaluations}
+              onInspectContext={autonomy.inspectTaskContext} onSendMessage={sendGoalMessage}
               onViewExperiments={state && !demo ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}
               lastVisitedSec={autonomy.lastVisitedSec} onMarkVisitedNow={autonomy.markVisitedNow}
               onExecuteAction={autonomy.executeAction} onFetchReport={autonomy.fetchReport}
@@ -1540,9 +1544,7 @@ export default function App() {
               setControlError(null);setControlReceipt(null);
               setPendingControl({action,scope,chat:talk.mission.id,preview:previewControlBlastRadius(action,talk,scope)});
             }}
-            onSendMessage={async (targets, text) => {
-              await autonomy.executeAction({ op: 'message', targets, text });
-            }}
+            onSendMessage={sendGoalMessage}
           />
         )}
       </div>

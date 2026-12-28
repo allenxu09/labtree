@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react';
 import { ChevronRight, GitBranch, Pause, Play, Square } from 'lucide-react';
-import { firstMetric, taskInstruction } from '../../autonomy/activity';
+import { firstMetric, goalStream, taskInstruction, taskResult } from '../../autonomy/activity';
 import type { AutonomyClient } from '../../autonomy/client';
-import { buildNodeSummaries, isPendingTask, MISSION_STATE_META, runProgress, shortGoalTitle, TASK_STATE_META } from '../../autonomy/lineage';
-import type { AutonomyCommand, AutonomyNode, ControlAction, DecisionBody, JournalEvent, MissionSnapshot } from '../../autonomy/types';
+import { buildNodeSummaries, formatUnixTime, isPendingTask, MISSION_STATE_META, runProgress, shortGoalTitle, TASK_STATE_META } from '../../autonomy/lineage';
+import type { AutonomyCommand, AutonomyNode, ControlAction, DecisionBody, JournalEvent, MissionSnapshot, TaskContextResponse } from '../../autonomy/types';
 import type { Conversations } from '../../autonomy/useConversations';
+import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
 import { StatusPill } from '../ui/primitives';
 import { providerName } from './ActionForm';
+import { AgentStreamSheet, QuickMessage, taskProvider, turnTitle, type SendMessage } from './AgentStreamSheet';
+import { Transcript } from './ExecutionBar';
 import { LiveReply } from './LiveReply';
 import { MarkdownView } from './MarkdownView';
 import { BriefDialog, PulseHighlights } from './PulseHighlights';
@@ -28,21 +31,38 @@ interface Props {
   onStart: (id: string) => void;
   onControl: (action: ControlAction, scope?: {task: string}) => void;
   onTask: (id: string) => void;
+  onInspectContext?: (id: string) => Promise<TaskContextResponse>;
+  onSendMessage?: SendMessage;
   onRun?: (id: string) => void;
   onJumpToNode: (id: string) => void;
   onViewExperiments?: (id: string, tab: 'overview'|'charts') => void;
   onEvaluations?: () => void;
 }
 
+function LeadSummary({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const preview = text.slice(0, 520).split('\n', 8).join('\n');
+  if (preview === text) return <MarkdownView text={text}/>;
+  return <>
+    <MarkdownView text={expanded ? text : preview + '…'}/>
+    <button className="w-fit text-copy-13 text-ink-2 hover:text-ink" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? '收起' : '展开全文'}</button>
+  </>;
+}
+
 export function PulseView({
   snapshot, client, nodes, manager, preview, workerRunning, lastVisitedSec, onMarkVisitedNow,
-  onExecuteAction, onFetchReport, onStart, onControl, onTask, onRun, onJumpToNode, onViewExperiments, onEvaluations,
+  onExecuteAction, onFetchReport, onStart, onControl, onTask, onInspectContext, onSendMessage, onRun, onJumpToNode, onViewExperiments, onEvaluations,
 }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string>();
   const { mission, events, tasks } = snapshot;
   const { state, spec } = mission;
+  const stream = useMemo(() => goalStream(snapshot), [snapshot]);
+  const opened = selected && stream.find(entry => 'task' in entry && entry.task.id === selected);
+  const send = !preview && !['completed', 'stopped'].includes(state) ? onSendMessage : undefined;
   const { title, hasDetail } = shortGoalTitle(spec.goal);
   const status = MISSION_STATE_META[state];
   const routes = useMemo(() => Array.from(buildNodeSummaries(nodes, snapshot, lastVisitedSec).values()).reverse(),
@@ -118,23 +138,68 @@ export function PulseView({
       <div className="max-h-96 divide-y divide-line overflow-auto rounded-lg border border-line bg-surface">
         {active.map(task => {
           const meta = TASK_STATE_META[task.state];
-          const open = task.kind === 'run' && onRun ? onRun : onTask;
+          const open = task.kind === 'run' ? onRun ?? onTask : setSelected;
+          const role = task.kind === 'lead' ? '目标 Lead' : task.kind === 'agent' ? '子 Agent · ' + taskProvider(task) : '实验运行';
           return <div key={task.id} className="flex flex-wrap items-center gap-x-2 px-3 text-copy-13">
             <button className="flex min-w-0 flex-1 items-center gap-3 py-3 text-left hover:underline" onClick={() => open(task.id)}>
               <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
+              <span className="shrink-0 font-medium">{role}</span>
               <span className="truncate">{taskInstruction(task) || task.id}</span>
               <ChevronRight className="ml-auto shrink-0" size={14}/>
             </button>
             {!preview && <TaskControl task={task} onControl={onControl}/>}
-            {client && !preview && task.kind === 'lead' && task.state === 'running' &&
-              <div className="w-full min-w-0 pb-3">
-                <LiveReply task={task} client={client} inspect={() => onTask(task.id)} onOpenRun={onRun}
-                  tools={events.filter(e => e.kind === 'tool' && e.body.task === task.id).map(e => e.body.name)}/>
-              </div>}
           </div>;
         })}
       </div>
     </section>}
+
+    <section aria-label="目标 Lead 对话流">
+      <h2 className="mb-2 text-heading-14">目标 Lead 对话流</h2>
+      <div className="rounded-lg border border-line bg-surface text-sm [overflow-wrap:anywhere]">
+        <Transcript compact title="目标对话记录">
+          {!stream.length && <p className="text-copy-13 text-ink-2">还没有目标对话或执行记录</p>}
+          {stream.map(entry => {
+            if ('event' in entry) {
+              const { id, kind, body, source, created } = entry.event;
+              const choice = ({both:'两者都选', neither:'两者都不选', skip:'跳过'} as Record<string, string>)[body.winner] || body.winner;
+              const text = body.text || (body.kind === 'favorite' ? '已收藏 ' + body.targets.join('、') : '选择结果 · ' + choice);
+              return <div key={id} title={formatUnixTime(created)} className={cn('max-w-[90%] rounded-2xl px-3.5 py-2',
+                source === 'human' ? 'self-end bg-hover' : 'self-start bg-inset')}>
+                {source !== 'human' && <p className="mb-1 text-xs text-ink-2">{source.startsWith('lead-') ? '目标 Lead' : 'Agent 留言'}</p>}
+                {kind === 'message' && !!body.targets?.length && <p className="mb-1 text-xs text-ink-2">@{body.targets.join(' · @')}</p>}
+                <MarkdownView text={text}/>
+              </div>;
+            }
+            const { task, round } = entry;
+            const agent = task.kind === 'agent';
+            const meta = TASK_STATE_META[task.state];
+            const live = client && !preview && task.state === 'running' && task.id !== selected;
+            return <article key={task.id} className={cn('grid min-w-0 grid-cols-1 gap-2',
+              agent && 'rounded-lg border border-line bg-inset/40 px-3 py-2.5 hover:border-line-strong')}>
+              <button className="grid min-w-0 grid-cols-1 gap-1 text-left text-copy-13 text-ink-2 hover:text-ink"
+                onClick={() => setSelected(task.id)}>
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <strong className="font-medium text-ink">{turnTitle(task, round)}</strong>
+                  {!agent && <span>{taskProvider(task)}</span>}
+                  {(agent || task.state !== 'done') && <StatusPill tone={meta.tone}>{meta.label}</StatusPill>}
+                  <time className="ml-auto text-xs tabular-nums">{formatUnixTime(task.created)}</time>
+                  <ChevronRight size={14}/>
+                </span>
+                {agent && <span className="truncate">{taskResult(task) || taskInstruction(task)}</span>}
+              </button>
+              {!agent && task.summary && <LeadSummary text={taskResult(task)}/>}
+              {live && <LiveReply task={task} client={client} inspect={() => onTask(task.id)} onOpenRun={onRun}
+                tools={events.filter(e => e.kind === 'tool' && e.body.task === task.id).map(e => e.body.name)}/>}
+            </article>;
+          })}
+        </Transcript>
+        {send && <QuickMessage onSendMessage={send}/>}
+      </div>
+    </section>
+    {opened && 'task' in opened && <AgentStreamSheet key={opened.task.id} task={opened.task} round={opened.round}
+      snapshot={snapshot} client={preview ? null : client} onClose={() => setSelected(undefined)}
+      onTask={onTask} onRun={onRun} onJumpToNode={onJumpToNode} onInspectContext={preview ? undefined : onInspectContext}
+      onControl={preview ? undefined : onControl} onSendMessage={send}/>}
 
     <section aria-label="关联版本">
       <header className="mb-2 flex items-center justify-between gap-2">

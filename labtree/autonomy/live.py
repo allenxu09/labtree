@@ -1,4 +1,4 @@
-"""Bounded previews of public Lead text and supervised experiment output."""
+"""Bounded previews of public agent activity and supervised experiment output."""
 
 from __future__ import annotations
 
@@ -109,6 +109,17 @@ class Turn:
         kind = item.get("type")
         if kind == "labtree.public":
             self.accept(item["event"], item.get("text", ""), item.get("at"))
+        elif kind in ("item.started", "item.completed") and isinstance(item.get("item"), dict):
+            step = item["item"]
+            if step.get("type") == "command_execution":
+                self.accept("tool", "Run " + str(step.get("command") or "")[:90])
+            elif step.get("type") == "file_change":
+                changes = step.get("changes")
+                first = changes[0] if isinstance(changes, list) and changes else None
+                path = first.get("path") if isinstance(first, dict) else None
+                self.accept("tool", "Edit " + str(path or "files"))
+            elif step.get("type") == "mcp_tool_call":
+                self.accept("tool", "Tool " + str(step.get("tool") or step.get("name") or ""))
         elif kind == "stream_event" and not item.get("parent_tool_use_id"):
             event = item.get("event") or {}
             if event.get("type") == "message_start":
@@ -121,8 +132,15 @@ class Turn:
                 self.accept("tool", event.get("content_block", {}).get("name", ""))
 
 
+def _running_turn(job):
+    return (
+        job["kind"] in ("lead", "agent") and job["state"] == "running"
+        and job["id"].startswith(("lead-", "agent-"))
+    )
+
+
 def read(store, job):
-    if job["kind"] != "lead" or job["state"] != "running" or not job["id"].startswith("lead-"):
+    if not _running_turn(job):
         return None
     path = store.dir / "runs" / job["id"] / "public.json"
     try:
@@ -136,9 +154,9 @@ def read(store, job):
     return {k: data[k] for k in ("text", "tools", "activity", "steps", "submitted_seconds", "first_text_seconds") if k in data}
 
 
-def read_lead(store, db, job):
+def read_task(store, db, job):
     data = read(store, job)
-    if data is not None or job["kind"] != "lead" or job["state"] != "running":
+    if data is not None or not _running_turn(job):
         return data
     # Turns started before live previews still report project commands in the journal.
     events = db.execute(
@@ -158,6 +176,9 @@ def read_lead(store, db, job):
     }
 
 
+read_lead = read_task
+
+
 def autonomous_summary(store, db):
     missions = db.execute(
         "SELECT id, state, json_extract(spec,'$.goal') AS goal, "
@@ -169,16 +190,25 @@ def autonomous_summary(store, db):
     for mission in missions:
         jobs = db.execute(
             "SELECT id, mission, kind, state, started, json_extract(request,'$.instruction') AS label "
-            "FROM tasks WHERE mission=? AND kind IN ('lead','run') AND state IN ('starting','running') "
-            "ORDER BY created DESC", (mission["id"],),
+            "FROM tasks WHERE mission=? AND kind IN ('lead','agent','run') AND state IN ('starting','running') "
+            "ORDER BY state='running' DESC, created DESC", (mission["id"],),
         ).fetchall()
         lead = next((job for job in jobs if job["kind"] == "lead"), None)
+        agents = [job for job in jobs if job["kind"] == "agent"]
         runs = [job for job in jobs if job["kind"] == "run"]
-        activity = (read_lead(store, db, lead) or {}).get("activity", "") if lead else ""
+        active = lead or (agents[0] if agents else None)
+        if active:
+            activity = (read_task(store, db, active) or {}).get("activity", "")
+            if not activity and active["kind"] == "agent":
+                activity = "子 Agent · " + " ".join((active["label"] or "").split())[:90]
+        else:
+            activity = runs[0]["label"] if runs else ""
         summary.append({
             **mission, "lead_task": lead["id"] if lead else None,
-            "started": (lead and lead["started"]) or (runs[0]["started"] if runs else None),
-            "activity": runs[0]["label"] if runs and not lead else activity,
+            "active_task": active["id"] if active else None,
+            "started": (active and active["started"]) or (runs[0]["started"] if runs else None),
+            "activity": activity,
+            "running_agents": len(agents),
             "running_runs": len(runs),
         })
     return summary

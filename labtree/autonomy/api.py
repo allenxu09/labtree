@@ -381,12 +381,12 @@ def router(current, *, local_project: str | None = None, file_changes=None):
     @api.get("/missions/{mid}/tasks/{ident}/live")
     def public_text(mid: str, ident: str, store=auth, db=read):
         job = find(db, "tasks", ident)
-        if job["mission"] != mid or job["kind"] != "lead":
+        if job["mission"] != mid or job["kind"] not in ("lead", "agent"):
             raise HTTPException(404, "这条对话中没有此回复。")
         if job["state"] != "running":
             return None
-        data = live.read_lead(store, db, job)
-        if active := live.active_runs_summary(store, db, mid):
+        data = live.read_task(store, db, job)
+        if job["kind"] == "lead" and (active := live.active_runs_summary(store, db, mid)):
             return {**(data or {"text": "", "tools": 0}), "active_runs": active}
         return data
 

@@ -8,7 +8,7 @@ import { DrawTags } from './DrawHistory';
 import { ObservationCard } from './ObservationCard';
 import { createIdempotencyKey } from '../../autonomy/client';
 import type { Observation } from '../../lib/observation';
-import { changedChatLogin, taskInstruction } from '../../autonomy/activity';
+import { changedChatLogin, taskInstruction, workerRoleLabel } from '../../autonomy/activity';
 import { fileLabel } from '../../autonomy/artifacts';
 import { contextMeter } from '../../autonomy/usage';
 import { formatUnixTime, recordedVersionStatus, replyVersions, runProgress, shortGoalTitle, TASK_STATE_META, versionCaption } from '../../autonomy/lineage';
@@ -59,10 +59,11 @@ interface ExecutionBarProps {
   chatLink?: (handoff?:NativeHandoff, disabled?:boolean)=>ReactNode;
 }
 
-function Transcript({title, latestQuestion, children}: {
+export function Transcript({title, latestQuestion, children, compact}: {
   title: string;
   latestQuestion?: string;
   children: ReactNode;
+  compact?: boolean;
 }) {
   const viewport = useRef<HTMLElement>(null);
   const messages = useRef<HTMLDivElement>(null);
@@ -92,12 +93,12 @@ function Transcript({title, latestQuestion, children}: {
   }, [latestQuestion]);
 
   return <div className="relative min-h-0 flex-1">
-    <section className="h-full overflow-y-auto overscroll-contain" ref={viewport} aria-label={title}
+    <section className={cn('overflow-y-auto', compact ? 'max-h-[min(60dvh,36rem)]' : 'h-full overscroll-contain')} ref={viewport} aria-label={title}
       onScroll={({currentTarget:el}) => {
         following.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 32;
         setShowJump(!following.current);
       }}>
-      <div ref={messages} className="mx-auto flex min-h-full w-full max-w-[808px] flex-col gap-6 px-4 py-6 @[550px]/chat:px-7">
+      <div ref={messages} className={cn('mx-auto flex w-full max-w-[808px] flex-col px-4', compact ? 'gap-4 py-4' : 'min-h-full gap-6 py-6 @[550px]/chat:px-7')}>
         {children}
       </div>
     </section>
@@ -160,15 +161,17 @@ function AutonomousStatus({item,extra,onOpenGoal}:{
 }) {
   const client=useContext(WorkspaceClientContext);
   // Provider steps can change between journal events that refresh the index.
-  const {partial}=useLiveText(client,item.id,item.lead_task,3000);
+  const {partial}=useLiveText(client,item.id,item.active_task ?? item.lead_task,3000);
   const activity=partial?.activity || item.activity;
+  const agentsRunning=!item.lead_task && !!item.running_agents;
   const {title}=shortGoalTitle(item.goal,22);
   return <button type="button" onClick={()=>onOpenGoal(item.id)} title={[title,activity].filter(Boolean).join(' · ')}
     className="ml-auto flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-inset px-2.5 text-xs tabular-nums text-ink-2 hover:bg-hover hover:text-ink max-lg:order-last max-lg:mb-1.5 max-lg:basis-full lg:max-w-xl">
     <span className="size-1.5 shrink-0 rounded-full bg-green motion-safe:animate-pulse"/>
     <span className="shrink-0 font-medium text-green">自主探索</span>
     <span className="truncate text-ink">{title}</span>
-    <span className="shrink-0">(第 {item.round} 轮)</span>
+    <span className={cn('shrink-0',agentsRunning && 'max-sm:hidden')}>(第 {item.round} 轮)</span>
+    {agentsRunning && <span className="shrink-0">· {item.running_agents} 个子 Agent 执行中</span>}
     {activity && <span className="max-w-52 truncate">· {activity}</span>}
     {item.running_runs>0 && <span className="shrink-0">· {item.running_runs} 实验</span>}
     {extra>0 && <span className="shrink-0 rounded-full bg-hover-2 px-1.5 font-medium">+{extra}</span>}
@@ -190,7 +193,7 @@ export function LeadStatusBar({snapshot,label,onOpen,autonomous,onOpenGoal}:{
       <span className="hidden truncate sm:inline">{label}</span>
       <kbd className="hidden shrink-0 whitespace-nowrap rounded border border-line px-1.5 text-xs leading-4 text-ink-3 lg:block">⌘J</kbd>
     </button>
-    {item && <AutonomousStatus key={item.lead_task ?? item.id} item={item} extra={autonomous.length-1} onOpenGoal={onOpenGoal}/>}
+    {item && <AutonomousStatus key={item.active_task ?? item.lead_task ?? item.id} item={item} extra={autonomous.length-1} onOpenGoal={onOpenGoal}/>}
     <span className="shrink-0"><ContextWindow snapshot={snapshot}/></span>
   </footer>;
 }
@@ -448,7 +451,7 @@ export function ExecutionBar({
           if(event.kind==='delivery') {
             const worker=event.body.provider?providerName[event.body.provider as keyof typeof providerName]:'子 Agent';
             const state=(event.body.state as keyof typeof TASK_STATE_META|undefined)??task?.state??'done';
-            const roleLabel=({explore:'调研',review:'审查',rebut:'反驳',verify:'验证',implement:'实现',recover:'接手'} as Record<string,string>)[String(event.body.role||'')]||'协作';
+            const roleLabel=workerRoleLabel(event.body.role);
             return <details key={event.id} className="w-full min-w-0 rounded-lg border border-line bg-inset/40 px-3 py-2 text-copy-13">
               <summary className="flex cursor-pointer list-none items-center gap-2 text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
                 <ChevronRight size={14} className="shrink-0 transition-transform [[open]>&]:rotate-90"/>

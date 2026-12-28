@@ -109,6 +109,21 @@ export function taskInstruction(task: TaskRow) {
   return task.kind === 'lead' && text === automatic ? '根据当前结果决定下一步' : text;
 }
 
+export function workerRoleLabel(role: unknown) {
+  return ({explore:'调研',review:'审查',rebut:'反驳',verify:'验证',implement:'实现',recover:'接手'} as Record<string,string>)[String(role)] || '协作';
+}
+
+export function goalStream({tasks, events}: MissionSnapshot) {
+  const messages = events.filter(e => ['lead', 'message', 'feedback'].includes(e.kind))
+    .map(event => ({ event, created: event.created }));
+  let round = 0;
+  const turns = tasks.filter(t => t.kind !== 'run').map(task => ({
+    task, round: task.kind === 'lead' ? ++round : 0,
+    created: task.kind === 'lead' && task.state === 'running' ? Infinity : task.created,
+  }));
+  return [...messages, ...turns].sort((a, b) => a.created - b.created);
+}
+
 export function taskActivity(snapshot: MissionSnapshot) {
   const bySource = new Map<string, JournalEvent[]>();
   const perspectives = new Map<string, string>();
