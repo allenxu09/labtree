@@ -507,6 +507,82 @@ export function compactVersion(title: string, id?: string): { tag?: string; code
   return { tag, code, name: short, fullName };
 }
 
+export interface MajorVersionGroup<T> {
+  key: string;
+  primary: T;
+  children: T[];
+}
+
+export function majorVersionKey(node: { id: string; title: string }): string {
+  const fromId = node.id.match(/^(v\d+)(?:[a-z]|[-_]|$)/i)?.[1];
+  if (fromId) return fromId.toLowerCase();
+  const fromTitle = node.title.match(/^(v\d+)(?:[a-z]|\s|[·:：-]|$)/i)?.[1];
+  if (fromTitle) return fromTitle.toLowerCase();
+  return node.id;
+}
+
+export function isSubShardNode(node: {
+  id: string;
+  title: string;
+  status?: string;
+  metrics_source?: string | null;
+  curve_summary?: { runs?: number } | null;
+}): boolean {
+  if (node.metrics_source || (node.curve_summary?.runs ?? 0) > 0 || node.status === 'kept') {
+    return false;
+  }
+  return /(?:^|[-_])(s\d+|shard\d*|data[-_]\w+|studio[-_]\w+|audit|check|probe|prep)(?:$|[-_])/i.test(node.id)
+    || /造样分片|扩样|精造|代码核查|根因审计/.test(node.title);
+}
+
+export function groupMajorVersions<
+  T extends {
+    id: string;
+    title: string;
+    status?: string;
+    metrics_source?: string | null;
+    curve_summary?: { runs?: number } | null;
+    contributions?: Record<string, string>;
+  },
+>(nodes: T[]): MajorVersionGroup<T>[] {
+  const buckets = new Map<string, { node: T; idx: number }[]>();
+  nodes.forEach((node, idx) => {
+    const key = majorVersionKey(node);
+    const list = buckets.get(key) ?? [];
+    list.push({ node, idx });
+    buckets.set(key, list);
+  });
+
+  const score = (node: T, idx: number) => {
+    let s = idx * 0.01;
+    if (node.metrics_source || (node.curve_summary?.runs ?? 0) > 0) s += 50;
+    if (node.status === 'kept') s += 30;
+    if (node.contributions && Object.keys(node.contributions).length > 0) s += 25;
+    if (isSubShardNode(node)) s -= 100;
+    return s;
+  };
+
+  const groups: { group: MajorVersionGroup<T>; maxIdx: number; num: number | null }[] = [];
+  for (const [key, entries] of buckets.entries()) {
+    const sorted = [...entries].sort((a, b) => score(b.node, b.idx) - score(a.node, a.idx));
+    const primary = sorted[0].node;
+    const children = sorted.slice(1).sort((a, b) => b.idx - a.idx).map(e => e.node);
+    const numMatch = key.match(/^v(\d+)$/i);
+    groups.push({
+      group: { key, primary, children },
+      maxIdx: Math.max(...entries.map(e => e.idx)),
+      num: numMatch ? Number(numMatch[1]) : null,
+    });
+  }
+
+  return groups
+    .sort((a, b) => {
+      if (a.num != null && b.num != null && a.num !== b.num) return b.num - a.num;
+      return b.maxIdx - a.maxIdx;
+    })
+    .map(g => g.group);
+}
+
 export function compactRunLabel(raw: string, max = 22): string {
   const first = raw.trim().split(/[\r\n]/, 1)[0].trim();
   if (!first) return '未命名运行';

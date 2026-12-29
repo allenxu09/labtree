@@ -484,6 +484,18 @@ def create_app(
             data["metrics_live"] = bool(n.metrics_source and cur_metrics != n.metrics)
             if n.metrics_source:
                 data["curve_summary"] = _summary(store, n, eff_cfg, bool(local_project and n in nodes[-2:]))
+            else:
+                from labtree.autonomy.live import load_node_run_curves
+
+                auto_curves = load_node_run_curves(store, n.id, eff_cfg)
+                if auto_curves and auto_curves.get("runs"):
+                    summary = curve_summary(auto_curves)
+                    summary.pop("latest_run", None)
+                    summary["completed_ids"] = [r["id"] for r in auto_curves["runs"] if r["completed"]]
+                    summary["reversals"] = 0
+                    summary["missing"] = 0
+                    data["curve_summary"] = summary
+                    data["metrics_source"] = auto_curves["source"]
             data["diff_stat"] = diff_stat
             recs = []
             for rec in n.session_records:
@@ -918,7 +930,14 @@ def create_app(
         if not node:
             raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
         eff_cfg = effective_node_config(store.load_config(), node)
-        return load_curves_from_dir(store.root, node.metrics_source, eff_cfg)
+        result = load_curves_from_dir(store.root, node.metrics_source, eff_cfg)
+        if not result.get("series"):
+            from labtree.autonomy.live import load_node_run_curves
+
+            auto_curves = load_node_run_curves(store, node.id, eff_cfg)
+            if auto_curves:
+                return auto_curves
+        return result
 
     @app.post("/api/nodes/{node_id}/status")
     def set_node_status(request: Request, node_id: str, body: StatusUpdateBody) -> dict[str, Any]:

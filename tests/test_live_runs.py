@@ -348,3 +348,11 @@ print("diagnostic", file=sys.stderr)
         self.assertEqual(meta["split"], "unseen")
         self.assertIn("rescue helicopter", meta["prompt"])
         self.assertIn("parts: 42", meta["badges"])
+
+        # Auto-discovered autonomous run curves also populate /api/nodes/{id}/curves when metrics_source is unset
+        from labtree.metrics import effective_node_config
+        curves = live.load_node_run_curves(self.store, "v1", effective_node_config(self.store.load_config(), self.store.get_node("v1")))
+        self.assertIsNotNone(curves)
+        self.assertEqual(curves["source"], "runs/v7")
+        self.assertEqual([s["arm"] for s in curves["series"]], ["stage1-lora"])
+        self.assertEqual(len(curves["series"][0]["metrics"]["loss"]), 3)

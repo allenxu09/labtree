@@ -542,6 +542,174 @@ def _extract_image_meta(roots, images):
     return meta
 
 
+def _node_run_dirs(store, node_id: str) -> list[Path]:
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    db_path = store.dir / "runtime.db"
+    if db_path.is_file():
+        try:
+            from .storage import database
+
+            with database(store, write=False) as db:
+                for row in db.execute(
+                    "SELECT request FROM tasks WHERE kind='run' AND node=? ORDER BY created DESC LIMIT 12",
+                    (node_id,),
+                ):
+                    try:
+                        req = json.loads(row["request"] or "{}")
+                    except ValueError:
+                        continue
+                    out_dir = req.get("output_dir")
+                    if not isinstance(out_dir, str) or not out_dir.strip():
+                        continue
+                    try:
+                        p = workspace_output(store, out_dir.strip())
+                    except ValueError:
+                        continue
+                    if p.is_dir() and p not in seen:
+                        seen.add(p)
+                        dirs.append(p)
+        except Exception:
+            pass
+    fallback = (store.root / "runs" / node_id).resolve()
+    try:
+        if fallback.is_relative_to(store.root.resolve()) and fallback.is_dir() and fallback not in seen:
+            dirs.append(fallback)
+    except (OSError, ValueError):
+        pass
+    return dirs
+
+
+def load_node_run_curves(store, node_id: str, cfg):
+    """Build a standard SwanCharts CurveResponse from autonomous run output directories."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from labtree.metrics import _with_resolved_smooth, load_curves_from_dir
+    from labtree.models import MetricSpec
+
+    tz_bj = ZoneInfo("Asia/Shanghai")
+    run_dirs = _node_run_dirs(store, node_id)
+    if not run_dirs:
+        return None
+    for d in run_dirs:
+        rel = d.relative_to(store.root.resolve()).as_posix()
+        std = load_curves_from_dir(store.root, rel, cfg)
+        if std.get("series"):
+            return std
+
+    all_curves = []
+    source_rel = run_dirs[0].relative_to(store.root.resolve()).as_posix()
+    for d in run_dirs:
+        for c in _extract_curves({"out": d}):
+            c["_dir"] = d
+            all_curves.append(c)
+    if not all_curves:
+        return None
+
+    metric_keys: list[str] = []
+    for c in all_curves:
+        for m in c["metrics"]:
+            if m not in metric_keys:
+                metric_keys.append(m)
+
+    specs: list[MetricSpec] = []
+    for idx, k in enumerate(metric_keys):
+        lower_better = any(w in k.lower() for w in ("loss", "err", "ppl", "perplexity", "kl"))
+        specs.append(
+            MetricSpec(
+                key=k,
+                summary_key=k,
+                label=k.replace("_", " "),
+                group="train",
+                scale=1.0,
+                unit="",
+                higher_is_better=not lower_better,
+                in_table=False,
+                primary=(idx == 0),
+            )
+        )
+    active_specs = _with_resolved_smooth(specs, getattr(cfg, "metric_smooth_overrides", {}))
+
+    series = []
+    run_series = []
+    runs_meta = []
+    primary_key = metric_keys[0] if metric_keys else None
+
+    for c in all_curves:
+        name = c["name"]
+        d: Path = c["_dir"]
+        file_path = d / c["path"].partition(":")[2]
+        mtime = datetime.fromtimestamp(file_path.stat().st_mtime, tz=tz_bj).strftime("%m-%d %H:%M") if file_path.is_file() else ""
+        done_marker = file_path.with_suffix(".done.json")
+        completed = done_marker.is_file()
+        x_key = c["x_key"]
+        pts_by_metric: dict[str, list[dict]] = {}
+        last_step = 0
+        last_vals: dict[str, float] = {}
+        for row in c["points"]:
+            xv = row.get(x_key)
+            if not isinstance(xv, (int, float)):
+                continue
+            step = int(xv)
+            last_step = max(last_step, step)
+            for m in c["metrics"]:
+                mv = row.get(m)
+                if isinstance(mv, (int, float)):
+                    pts_by_metric.setdefault(m, []).append({"step": step, "value": mv, "n": 1})
+                    last_vals[m] = mv
+        if not pts_by_metric:
+            continue
+        series_id = name
+        series.append({
+            "id": series_id,
+            "regime": "",
+            "arm": name,
+            "is_ours": True,
+            "metrics": pts_by_metric,
+        })
+        run_series.append({
+            "id": series_id,
+            "regime": "",
+            "arm": name,
+            "seed": "",
+            "display_suffix": "",
+            "is_ours": True,
+            "completed": completed,
+            "last_step": last_step,
+            "primary_val": last_vals.get(primary_key) if primary_key else None,
+            "metrics": pts_by_metric,
+        })
+        runs_meta.append({
+            "id": series_id,
+            "regime": "",
+            "arm": name,
+            "seed": "",
+            "last_step": last_step,
+            "values": last_vals,
+            "summary": {},
+            "summary_source": None,
+            "status": "completed" if completed else "partial",
+            "eval_every": None,
+            "final_step": last_step if completed else None,
+            "primary_val": last_vals.get(primary_key) if primary_key else None,
+            "completed": completed,
+            "updated_at": mtime,
+            "config": {},
+            "command": "",
+        })
+
+    if not series:
+        return None
+    return {
+        "source": source_rel,
+        "available_metrics": [s.model_dump() for s in active_specs],
+        "series": series,
+        "run_series": run_series,
+        "runs": runs_meta,
+        "comparisons": [],
+    }
+
+
 def read_run(store, job, *, max_bytes=16384):
     if job["kind"] != "run":
         raise ValueError("Expected an experiment run")

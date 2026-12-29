@@ -114,11 +114,17 @@ def tick(store, db, mid, now):
         and not any(t["kind"] == "lead" and t["state"] in OPEN for t in jobs)
     ):
         try:
+            lead_instruction = (
+                "Respond directly to the user's latest message in plain language. "
+                "Do NOT run SSH, GPU probes, file reads, or verification scripts unless the user explicitly asked for live status, new data, or an action."
+                if m["reason"] == "New human input"
+                else "Assess progress and decide the next step."
+            )
             lead_id = queue(
                 store,
                 db,
                 mid,
-                Dispatch(kind="agent", instruction="Assess progress and decide the next step."),
+                Dispatch(kind="agent", instruction=lead_instruction),
                 "scheduler",
                 lead=True,
             )

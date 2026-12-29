@@ -262,6 +262,9 @@ export function PulseView({
             const meta = TASK_STATE_META[task.state];
             const live = client && !preview && task.state === 'running' && task.id !== selected;
             const badge = agent ? `A${entryIdx + 1}` : `R${round}`;
+            const turnReplies = !agent
+              ? events.filter(e => e.kind === 'reply' && e.source === task.id && typeof e.body.text === 'string' && e.body.text.trim())
+              : [];
             return <article key={task.id} className={cn('grid min-w-0 grid-cols-1 gap-2',
               agent && 'rounded-lg border border-line bg-inset/40 px-3 py-2.5 hover:border-line-strong')}>
               <button className="grid min-w-0 grid-cols-1 gap-1 text-left text-copy-13 text-ink-2 hover:text-ink"
@@ -278,7 +281,11 @@ export function PulseView({
                 </span>
                 {agent && <span className="line-clamp-2">{shortGoalTitle(taskResult(task) || taskInstruction(task), 96).title}</span>}
               </button>
-              {!agent && task.summary && <LeadSummary text={taskResult(task)} latest={task.id === latestLeadId}/>}
+              {!agent && turnReplies.length > 0 ? (
+                <div className="space-y-3">
+                  {turnReplies.map(r => <MarkdownView key={r.id} text={String(r.body.text)}/>)}
+                </div>
+              ) : !agent && task.summary && <LeadSummary text={taskResult(task)} latest={task.id === latestLeadId}/>}
               {live && <LiveReply task={task} client={client} inspect={() => onTask(task.id)} onOpenRun={onRun}
                 tools={events.filter(e => e.kind === 'tool' && e.body.task === task.id).map(e => e.body.name)}/>}
             </article>;

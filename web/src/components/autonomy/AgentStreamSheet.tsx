@@ -134,10 +134,11 @@ export function AgentStreamSheet({
   const runtime = events.filter(e => e.kind === 'provider' && e.body.task === task.id).at(-1)?.body ?? task.request;
   const tools = events.filter(e => e.kind === 'tool' && e.body.task === task.id).map(e => e.body.name);
   const notes = events.filter(e => e.kind === 'message' && e.body.targets?.includes(task.id));
+  const replies = events.filter(e => e.kind === 'reply' && e.source === task.id && typeof e.body.text === 'string' && e.body.text.trim());
   const { input_tokens, output_tokens } = task.usage;
   const title = turnTitle(task, round);
 
-  return <Surface sheet open title={<span className="rounded bg-hover px-2 py-1 text-copy-13">{title}</span>} onClose={onClose}>
+  return <Surface sheet wide open title={<span className="rounded bg-hover px-2 py-1 text-copy-13">{title}</span>} onClose={onClose}>
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3 text-copy-13 tabular-nums text-ink-2">
       <StatusPill tone={status.tone}>{status.label}</StatusPill>
       {task.kind === 'lead' && <span>{taskProvider(task)}</span>}
@@ -162,7 +163,17 @@ export function AgentStreamSheet({
       </div>}
       {task.state === 'running' && client && <LiveReply task={task} client={client} tools={tools}
         inspect={() => onTask(task.id)} onOpenRun={onRun}/>}
-      {task.summary && <MarkdownView text={taskResult(task)}/>}
+      {replies.length > 0 ? (
+        <div className="space-y-3">
+          {replies.map(r => <MarkdownView key={r.id} text={String(r.body.text)}/>)}
+          {task.summary && (
+            <details className="rounded-md bg-inset p-2.5 text-xs text-ink-2">
+              <summary className="cursor-pointer font-medium">本轮内部摘要</summary>
+              <div className="mt-2"><MarkdownView text={taskResult(task)}/></div>
+            </details>
+          )}
+        </div>
+      ) : task.summary && <MarkdownView text={taskResult(task)}/>}
       <TaskOutputs events={events.filter(e => e.source === task.id)} client={client} onJumpToNode={onJumpToNode}/>
       {notes.map(e => <div key={e.id} className="ml-auto w-fit max-w-[94%] whitespace-pre-wrap rounded-2xl bg-hover px-3.5 py-2">{e.body.text}</div>)}
     </div>

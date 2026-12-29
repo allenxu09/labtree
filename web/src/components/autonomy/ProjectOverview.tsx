@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, ChevronRight, GitBranch, GitCompare, Plus, Target } from 'lucide-react';
-import { compactVersion, goalCodeMap, goalOptionLabel, MISSION_STATE_META, recordedVersionStatus, runProgress, shortGoalTitle, versionCaption } from '../../autonomy/lineage';
+import { compactVersion, goalCodeMap, goalOptionLabel, groupMajorVersions, MISSION_STATE_META, recordedVersionStatus, runProgress, shortGoalTitle, versionCaption } from '../../autonomy/lineage';
 import type { AutonomyIndexResponse, AutonomyNode, MissionRow } from '../../autonomy/types';
 import { experimentHypotheses, type HypothesisSources } from '../../lib/experimentHypotheses';
 import { ExperimentHypotheses, useCompletedRuns } from '../ExperimentHypotheses';
@@ -47,11 +47,12 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
   const [filter, setFilter] = useState('all');
   const goals = [...index.missions].sort((a,b)=>a.created-b.created);
   const goalCodes = goalCodeMap(goals);
-  const visible = [...versions].reverse().filter(n=>filter==='all' || (filter==='none'
+  const visible = [...versions].filter(n=>filter==='all' || (filter==='none'
     ? !goals.some(g=>links(g).includes(n.id))
     : goals.some(g=>g.id===filter && links(g).includes(n.id))));
-  const selected = visible[0];
-  const previous = selected && (visible.find(n=>n.id===selected.parent) ?? visible[1]);
+  const groups = groupMajorVersions(visible);
+  const selected = groups[0]?.primary;
+  const previous = selected && (visible.find(n=>n.id===selected.parent) ?? groups[1]?.primary);
   const countStyle = "ml-2 rounded-md bg-hover-2 px-1.5 py-0.5 text-xs font-normal tabular-nums text-ink-2";
 
   return <div className="mx-auto grid w-full max-w-[1344px] min-w-0 grid-cols-1 gap-7 px-4 py-5 text-ink sm:px-6 sm:py-6">
@@ -91,7 +92,7 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
 
     <section className="grid min-w-0 gap-3" aria-labelledby="project-versions">
       <header className="flex flex-wrap items-center gap-2">
-        <h2 id="project-versions" className="mr-auto text-heading-14">版本历史 <span className={countStyle}>{visible.length}</span></h2>
+        <h2 id="project-versions" className="mr-auto text-heading-14">版本历史 <span className={countStyle}>{groups.length} 大版本 · {visible.length} 节点</span></h2>
         {goals.length>0 && versions.length>0 && <SelectField label="按目标筛选版本" value={filter} onChange={setFilter}
           className="max-w-36 sm:max-w-60" options={[{value:'all',label:'全部版本'},
             ...goals.map(g=>({value:g.id,label:goalOptionLabel(goals, g, 26)})), {value:'none',label:'未关联目标'}]}/>}
@@ -99,8 +100,8 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
           <GitCompare size={15}/><span className="max-sm:sr-only">对照版本</span>
         </Button>}
       </header>
-      {visible.length ? <div className="min-w-0 divide-y divide-line rounded-lg border border-line bg-surface">
-        {visible.map(n=>{
+      {groups.length ? <div className="min-w-0 divide-y divide-line rounded-lg border border-line bg-surface">
+        {groups.map(({ primary: n, children })=>{
           const {name,tag,code,fullName}=compactVersion(n.title, n.id);
           const status=recordedVersionStatus(n);
           const linked=goals.filter(g=>links(g).includes(n.id));
@@ -112,6 +113,11 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
                 <GitBranch size={15} className="shrink-0 text-ink-3"/>}
               <span className="min-w-0 flex-1 truncate font-medium" title={n.title}>{name}</span>
               <code className="hidden shrink-0 rounded bg-hover px-1.5 py-0.5 font-mono text-[11px] text-ink-3 sm:inline">{code}</code>
+              {children.length > 0 && (
+                <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 text-xs tabular-nums text-ink-2">
+                  +{children.length} 子分支
+                </span>
+              )}
               {!!n.curve_summary?.runs && <ChangeBadge key={n.metrics_source} node={n}/>}
               {runProgress(n)&&<span className="hidden shrink-0 text-copy-13 tabular-nums text-ink-2 lg:block" title={n.curve_summary?.updated||''}>{runProgress(n)}</span>}
               <span className="hidden w-24 text-right text-copy-13 text-ink-2 md:block" title={linked.map(g=>g.spec.goal).join('\n')}>
@@ -138,6 +144,31 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
                   实验记录{metrics>0?' · '+metrics:''}</Button>}
                 {onRecords && n.metrics_source && <Button size="sm" variant="outline" onClick={()=>onRecords(n.id,'charts')}>曲线</Button>}
               </div>
+              {children.length > 0 && (
+                <details className="rounded-md border border-line bg-page px-3 py-2">
+                  <summary className="cursor-pointer text-xs font-medium text-ink-2 hover:text-ink">
+                    展开下级子分支与分片 ({children.length})
+                  </summary>
+                  <div className="mt-2 divide-y divide-line-soft">
+                    {children.map(child => {
+                      const cCap = compactVersion(child.title, child.id);
+                      const cStatus = recordedVersionStatus(child);
+                      return (
+                        <div key={child.id} className="flex flex-wrap items-center gap-2 py-1.5 text-xs">
+                          <code className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-2">{child.id}</code>
+                          <button type="button" onClick={() => onTree(child.id)} className="min-w-0 flex-1 truncate text-left font-medium text-ink hover:underline">
+                            {cCap.name}
+                          </button>
+                          {onRecords && child.metrics_source && (
+                            <button type="button" onClick={() => onRecords(child.id, 'charts')} className="text-accent-ink hover:underline">曲线</button>
+                          )}
+                          <StatusPill tone={cStatus.tone}>{cStatus.label}</StatusPill>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
+              )}
             </div>
           </details>
         })}

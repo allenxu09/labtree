@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, RotateCcw, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, RotateCcw, Search, X } from 'lucide-react';
+import { compactVersion, groupMajorVersions } from '../autonomy/lineage';
 import { armLabel, regimeLabel } from '../lib/aliases';
 import type { chartActivity } from '../lib/chartView';
 import { CHART_PALETTE } from '../lib/colors';
@@ -373,18 +374,45 @@ export function NodePicker({ nodes, selectedNodeId, onSelectNode }: {
   onSelectNode: (id: string) => void;
 }) {
   const ordered = useMemo(() => orderNodes(nodes), [nodes]);
+  const groups = useMemo(() => groupMajorVersions(nodes), [nodes]);
   const current = nodes.find(n => n.id === selectedNodeId);
   const picker = useRef<HTMLDetailsElement>(null);
   const labels = ordered.map(n => n.title.match(/^v\d{1,2}(?=\s|·|$)/i)?.[0]);
   const numbered = ordered.length > 1 && ordered.length <= 8 && labels.every(Boolean)
     && new Set(labels).size === ordered.length;
   const currentLabel = labels[ordered.findIndex(n=>n.id===selectedNodeId)];
-  const shortTitle = current?.title.replace(/^v\d+\s*·\s*/i, '').split(/\s+\(\d{4}\.\d{4,}\)/)[0];
+  const currentCap = current ? compactVersion(current.title, current.id) : null;
+  const shortTitle = currentCap?.name;
   function close() {
     if (!picker.current) return;
     picker.current.open = false;
     picker.current.querySelector('summary')?.focus();
   }
+  const hasCurves = (n: ResearchNode) => Boolean(n.metrics_source || (n.curve_summary?.runs ?? 0) > 0);
+  const renderNodeRow = (n: ResearchNode, nested = false) => {
+    const cap = compactVersion(n.title, n.id);
+    const curves = hasCurves(n);
+    return (
+      <button
+        key={n.id}
+        className={cn('lt-menu-item', nested && 'pl-6 text-xs')}
+        title={n.title}
+        aria-current={n.id === selectedNodeId ? 'true' : undefined}
+        onClick={() => { close(); onSelectNode(n.id); }}
+      >
+        <span className={cn('size-2 shrink-0 rounded-full', NODE_DOT[n.status])} />
+        {!nested && cap.tag && (
+          <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink-2">
+            {cap.tag}
+          </span>
+        )}
+        <span className="min-w-0 flex-1 truncate">{cap.name}</span>
+        {nested && <code className="shrink-0 font-mono text-[11px] text-ink-3">{n.id}</code>}
+        {curves && <span className="shrink-0 rounded bg-accent-tint px-1.5 py-0.5 text-[10px] font-medium text-accent-ink">曲线</span>}
+        {n.id === selectedNodeId && <Check size={15} className="shrink-0" />}
+      </button>
+    );
+  };
   return (
     <div className="@container/versions relative flex min-w-0 flex-1 items-center gap-1">
       {numbered && <nav aria-label="切换版本" className="hidden shrink-0 items-center gap-px rounded-lg bg-hover-2 p-[3px] @[302px]/versions:flex">
@@ -402,18 +430,35 @@ export function NodePicker({ nodes, selectedNodeId, onSelectNode }: {
           {numbered && <span className="truncate whitespace-nowrap text-[13px] @[302px]/versions:hidden">
             版本 {currentLabel}
           </span>}
-          {!numbered && <span className="truncate text-[13px]">{current?.title || '选择版本'}</span>}
+          {!numbered && currentCap && <>
+            {currentCap.tag && <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink-2">{currentCap.tag}</span>}
+            <span className="truncate text-[13px]">{currentCap.name}</span>
+          </>}
+          {!numbered && !currentCap && <span className="truncate text-[13px]">选择版本</span>}
           {numbered && <span className="hidden truncate text-[13px] @[418px]/versions:inline">{shortTitle}</span>}
-          {!numbered && nodes.length>1 && <span className="lt-select-count">{nodes.length}</span>}
+          {!numbered && groups.length > 1 && <span className="lt-select-count" title={`共 ${groups.length} 个大版本（${nodes.length} 个节点）`}>{groups.length}</span>}
           <ChevronDown size={14} className="shrink-0 text-ink-3"/>
         </summary>
-        <div className="lt-menu left-0 w-[min(428px,58vw)] text-copy-13">
-          {ordered.map(n=><button key={n.id} className="lt-menu-item" title={n.title} aria-current={n.id===selectedNodeId?'true':undefined}
-            onClick={()=>{close();onSelectNode(n.id)}}>
-            <span className={cn('size-2 shrink-0 rounded-full', NODE_DOT[n.status])}/>
-            <span className="min-w-0 flex-1 break-words">{n.title}</span>
-            {n.id===selectedNodeId&&<Check size={15}/>}
-          </button>)}
+        <div className="lt-menu left-0 max-h-[70dvh] w-[min(380px,82vw)] overflow-y-auto text-copy-13">
+          {groups.map(({ key, primary, children }) => {
+            const childSelected = children.some(c => c.id === selectedNodeId);
+            return (
+              <div key={key} className="border-b border-line-soft last:border-b-0 py-0.5">
+                {renderNodeRow(primary, false)}
+                {children.length > 0 && (
+                  <details open={childSelected} className="group/sub">
+                    <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 pl-6 pr-2.5 text-[11.5px] text-ink-3 hover:text-ink [&::-webkit-details-marker]:hidden">
+                      <ChevronRight size={12} className="shrink-0 transition-transform group-open/sub:rotate-90" />
+                      <span>{key} 子分支 · {children.length} 个</span>
+                    </summary>
+                    <div className="pb-1">
+                      {children.map(child => renderNodeRow(child, true))}
+                    </div>
+                  </details>
+                )}
+              </div>
+            );
+          })}
         </div>
       </details>
     </div>

@@ -28,6 +28,7 @@ import {
   compactRunLabel,
   compactVersion,
   humanizeRunSummary,
+  isSubShardNode,
   nodesForGoal,
   computeFeedbackImpact,
   formatUnixTime,
@@ -263,6 +264,7 @@ export function CausalTreeView({
   const outside = !!requestedNode && nodes.some(n=>n.id===requestedNode) && !scopedNodes.some(n=>n.id===requestedNode);
   const [missionOnly,setMissionOnly] = useState(!imported && !outside);
   useEffect(()=>{if (outside) setMissionOnly(false)},[outside]);
+  const [showShards, setShowShards] = useState(false);
   const [sinceLens, setSinceLens] = useState(false);
   const [view, setView] = useState<'process' | 'graph' | 'list'>();
   const hasRuns = !!snapshot?.tasks.some(t => t.kind==='run' && t.node);
@@ -283,8 +285,18 @@ export function CausalTreeView({
     () => buildIterations(nodes, snapshot, lastVisitedSec),
     [nodes, snapshot, lastVisitedSec],
   );
-  const visibleNodes = missionOnly ? scopedNodes : nodes;
-  const selectedNodeId = visibleNodes.find(n=>n.id===requestedNode)?.id ?? scopedNodes[0]?.id ?? visibleNodes.at(-1)?.id ?? null;
+  const baseNodes = missionOnly ? scopedNodes : nodes;
+  const hiddenShardCount = useMemo(
+    () => baseNodes.filter(n => isSubShardNode(n) && n.id !== requestedNode).length,
+    [baseNodes, requestedNode],
+  );
+  const visibleNodes = useMemo(
+    () => (showShards || hiddenShardCount < 3)
+      ? baseNodes
+      : baseNodes.filter(n => !isSubShardNode(n) || n.id === requestedNode),
+    [baseNodes, showShards, hiddenShardCount, requestedNode],
+  );
+  const selectedNodeId = visibleNodes.find(n=>n.id===requestedNode)?.id ?? visibleNodes.at(-1)?.id ?? scopedNodes[0]?.id ?? null;
   const parentId = selectedNodeId ? summaries.get(selectedNodeId)?.node.parent : null;
   const selectedParent = parentId ? summaries.get(parentId)?.node : null;
   const canSwitchScope = !isDemo && !!snapshot && scopedNodes.length !== nodes.length;
@@ -403,6 +415,20 @@ export function CausalTreeView({
     <div className="@container/tree flex h-full min-h-0 flex-col bg-surface">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-page px-4 py-2.5 text-[13px] sm:px-6">
         <h1 className="mr-auto text-sm font-medium">{process ? '运行过程' : visibleNodes.length + ' 个方案版本'}</h1>
+        {!process && hiddenShardCount >= 3 && (
+          <button
+            type="button"
+            onClick={() => setShowShards(v => !v)}
+            className={cn(
+              'h-8 shrink-0 rounded-md border px-2.5 text-xs font-medium cursor-pointer transition-colors',
+              showShards
+                ? 'border-ink bg-ink text-surface'
+                : 'border-line bg-surface text-ink-2 hover:bg-hover hover:text-ink',
+            )}
+          >
+            {showShards ? '收起子分片' : `展开 ${hiddenShardCount} 个子分片`}
+          </button>
+        )}
         {!process && canSwitchScope && <SelectField label="版本范围" value={missionOnly?'mission':'project'}
           onChange={v=>{
             setMissionOnly(v==='mission');

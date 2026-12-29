@@ -106,7 +106,9 @@ export function changedChatLogin(snapshot: MissionSnapshot, task: TaskRow) {
 
 export function taskInstruction(task: TaskRow) {
   const text = String(task.request.instruction || '');
-  return task.kind === 'lead' && text === automatic ? '根据当前结果决定下一步' : text;
+  if (task.kind === 'lead' && text === automatic) return '根据当前结果决定下一步';
+  if (task.kind === 'lead' && text.startsWith("Respond directly to the user's latest message")) return '回复用户消息';
+  return text;
 }
 
 export function workerRoleLabel(role: unknown) {
