@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, ChevronRight, GitBranch, GitCompare, Plus, Target } from 'lucide-react';
-import { MISSION_STATE_META, recordedVersionStatus, runProgress, versionCaption } from '../../autonomy/lineage';
+import { compactVersion, goalCodeMap, goalOptionLabel, MISSION_STATE_META, recordedVersionStatus, runProgress, shortGoalTitle, versionCaption } from '../../autonomy/lineage';
 import type { AutonomyIndexResponse, AutonomyNode, MissionRow } from '../../autonomy/types';
 import { experimentHypotheses, type HypothesisSources } from '../../lib/experimentHypotheses';
 import { ExperimentHypotheses, useCompletedRuns } from '../ExperimentHypotheses';
@@ -46,6 +46,7 @@ function ChangeBadge({node}: {node: AutonomyNode}) {
 export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompare, onRecords, snapshot, claims}: Props) {
   const [filter, setFilter] = useState('all');
   const goals = [...index.missions].sort((a,b)=>a.created-b.created);
+  const goalCodes = goalCodeMap(goals);
   const visible = [...versions].reverse().filter(n=>filter==='all' || (filter==='none'
     ? !goals.some(g=>links(g).includes(n.id))
     : goals.some(g=>g.id===filter && links(g).includes(n.id))));
@@ -65,12 +66,15 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
           const related=versions.filter(n=>links(g).includes(n.id));
           const pending=index.project?.decisions.filter(ev=>ev.mission===g.id).length;
           const lead=g.spec.providers[0];
-          return <button key={g.id} onClick={()=>onGoal(g.id)} title={g.spec.goal}
+          const code = goalCodes.get(g.id);
+          const { title: short } = shortGoalTitle(g.spec.goal, 34);
+          return <button key={g.id} onClick={()=>onGoal(g.id)} title={short}
             className="group grid min-w-0 content-between gap-4 rounded-lg border border-line bg-surface p-4 text-left shadow-btn transition-colors hover:border-line-strong">
-            <span className="flex min-w-0 items-start gap-2.5">
-              <Target size={16} className="mt-0.5 shrink-0 text-ink-2"/>
-              <span className="line-clamp-2 min-w-0 flex-1 break-words text-heading-14">{g.spec.goal}</span>
-              <ArrowRight size={16} className="mt-0.5 shrink-0 text-ink-3 transition-transform group-hover:translate-x-0.5 group-hover:text-ink"/>
+            <span className="flex min-w-0 items-center gap-2.5">
+              {code ? <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 font-mono text-xs font-semibold text-ink-2">{code}</span>
+                : <Target size={16} className="shrink-0 text-ink-2"/>}
+              <span className="truncate min-w-0 flex-1 text-heading-14">{short}</span>
+              <ArrowRight size={16} className="shrink-0 text-ink-3 transition-transform group-hover:translate-x-0.5 group-hover:text-ink"/>
             </span>
             <span className="flex flex-wrap items-center gap-x-3 gap-y-2 text-copy-13 text-ink-2">
               {pending ? <StatusPill tone="orange">{pending} 项待决定</StatusPill> :
@@ -90,31 +94,33 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
         <h2 id="project-versions" className="mr-auto text-heading-14">版本历史 <span className={countStyle}>{visible.length}</span></h2>
         {goals.length>0 && versions.length>0 && <SelectField label="按目标筛选版本" value={filter} onChange={setFilter}
           className="max-w-36 sm:max-w-60" options={[{value:'all',label:'全部版本'},
-            ...goals.map(g=>({value:g.id,label:g.spec.goal})), {value:'none',label:'未关联目标'}]}/>}
+            ...goals.map(g=>({value:g.id,label:goalOptionLabel(goals, g, 26)})), {value:'none',label:'未关联目标'}]}/>}
         {previous && <Button variant="outline" onClick={()=>onCompare(selected.id,previous.id)} aria-label="对照版本" title="对照版本">
           <GitCompare size={15}/><span className="max-sm:sr-only">对照版本</span>
         </Button>}
       </header>
       {visible.length ? <div className="min-w-0 divide-y divide-line rounded-lg border border-line bg-surface">
         {visible.map(n=>{
-          const {name,tag}=versionCaption(n.title);
+          const {name,tag,code,fullName}=compactVersion(n.title, n.id);
           const status=recordedVersionStatus(n);
           const linked=goals.filter(g=>links(g).includes(n.id));
           const metrics=n.metrics?.length || 0;
           return <details key={n.id} className="group min-w-0">
-            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 px-3 py-2.5 text-sm hover:bg-hover [&::-webkit-details-marker]:hidden">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2.5 px-3 py-2.5 text-sm hover:bg-hover [&::-webkit-details-marker]:hidden">
               <ChevronRight size={14} className="shrink-0 text-ink-3 transition-transform group-open:rotate-90"/>
-              {tag ? <span className="w-7 shrink-0 font-mono text-copy-13 text-ink-2">{tag}</span> :
+              {tag ? <span className="w-8 shrink-0 rounded bg-inset py-0.5 text-center font-mono text-xs font-medium text-ink-2">{tag}</span> :
                 <GitBranch size={15} className="shrink-0 text-ink-3"/>}
-              <span className="line-clamp-2 min-w-0 flex-1 break-words sm:line-clamp-1" title={n.title}>{name}</span>
+              <span className="min-w-0 flex-1 truncate font-medium" title={n.title}>{name}</span>
+              <code className="hidden shrink-0 rounded bg-hover px-1.5 py-0.5 font-mono text-[11px] text-ink-3 sm:inline">{code}</code>
               {!!n.curve_summary?.runs && <ChangeBadge key={n.metrics_source} node={n}/>}
               {runProgress(n)&&<span className="hidden shrink-0 text-copy-13 tabular-nums text-ink-2 lg:block" title={n.curve_summary?.updated||''}>{runProgress(n)}</span>}
               <span className="hidden w-24 text-right text-copy-13 text-ink-2 md:block" title={linked.map(g=>g.spec.goal).join('\n')}>
                 {linked.length>0 && '关联 '+linked.length+' 个目标'}
               </span>
-              <StatusPill className="ml-1 w-[5.25rem] shrink-0 sm:ml-6" tone={status.tone}>{status.label}</StatusPill>
+              <StatusPill className="ml-1 w-[5.25rem] shrink-0 sm:ml-4" tone={status.tone}>{status.label}</StatusPill>
             </summary>
             <div className="grid min-w-0 gap-3 px-4 pb-4 pt-1 text-copy-13 text-ink-2 sm:pl-[4.5rem]">
+              {fullName !== name && <p className="text-ink"><span className="mr-2 font-medium text-ink-3">完整名称</span>{fullName}</p>}
               {!!n.curve_summary?.runs && <ExperimentHypotheses links={experimentHypotheses(n, {
                 snapshot, claims, ideas: index.project?.ideas,
               })}/>}
@@ -123,7 +129,7 @@ export function ProjectOverview({index, versions, onGoal, onNew, onTree, onCompa
               </p>}
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                 {linked.length ? <><span>关联目标</span>{linked.map(g=><button key={g.id} onClick={()=>onGoal(g.id)}
-                  className="max-w-full truncate text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">{g.spec.goal}</button>)}</> :
+                  className="max-w-full truncate text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">{goalOptionLabel(goals, g, 30)}</button>)}</> :
                   <span>未关联目标</span>}
               </div>
               <div className="flex flex-wrap gap-2">

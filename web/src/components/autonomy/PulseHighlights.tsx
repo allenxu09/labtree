@@ -75,10 +75,16 @@ function shortTitle(summary: NodeSummary) {
 }
 
 function plain(value: string) {
-  return value
+  const cleaned = value
     .replace(/^[#*\s>-]+|[*\x60]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+  // Keep highlights to one crisp sentence instead of mid-clause walls of text
+  const firstBreak = cleaned.search(/[。；;]\s*/);
+  if (firstBreak >= 12 && firstBreak <= 92) {
+    return cleaned.slice(0, firstBreak + 1);
+  }
+  return cleaned.length > 96 ? cleaned.slice(0, 96).trimEnd() + '…' : cleaned;
 }
 
 interface Highlight {
@@ -311,8 +317,11 @@ export function PulseHighlights({
               key={i}
               type="button"
               onClick={() => (node ? inspect(node) : details ? setDetails(details) : report())}
-              className="group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-center gap-2 rounded-chip px-2 py-1 text-left text-sm font-medium leading-5 transition-colors hover:bg-inset"
+              className="group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-center gap-2.5 rounded-chip px-2 py-1.5 text-left text-sm font-medium leading-6 transition-colors hover:bg-inset"
             >
+              <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-ink-2">
+                {String(i + 1).padStart(2, '0')}
+              </span>
               <Icon className={cn('size-4 shrink-0', tone || 'text-ink-3')} aria-hidden />
               <span className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere] md:line-clamp-1" title={text}>
                 {text}

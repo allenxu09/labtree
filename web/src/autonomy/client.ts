@@ -28,6 +28,50 @@ export interface LiveRunFile {
   kind: 'image' | 'json' | 'text' | 'other';
 }
 
+export interface LiveRunProgressWave {
+  name: string;
+  status: string;
+}
+
+export interface LiveRunProgressWorker {
+  name?: string;
+  regime?: string;
+  detail?: string;
+  status?: string;
+  eval_step?: number;
+  step?: number;
+  total?: number;
+  progress?: number;
+}
+
+export interface LiveRunProgress {
+  status?: string;
+  eta?: string;
+  updated_at?: number;
+  node_id?: string;
+  detail?: string;
+  step?: number;
+  total?: number;
+  waves?: LiveRunProgressWave[];
+  workers?: LiveRunProgressWorker[];
+}
+
+export interface LiveRunCurve {
+  name: string;
+  path: string;
+  x_key: string;
+  metrics: string[];
+  points: Record<string, number>[];
+}
+
+export interface LiveImageMeta {
+  case_id?: string;
+  family?: string;
+  split?: string;
+  prompt?: string;
+  badges?: string[];
+}
+
 export interface LiveRun {
   task: string;
   state: TaskState;
@@ -40,6 +84,10 @@ export interface LiveRun {
   lines: string[];
   files: LiveRunFile[];
   image_count: number;
+  total_file_count?: number;
+  progress?: LiveRunProgress;
+  curves?: LiveRunCurve[];
+  image_meta?: Record<string, LiveImageMeta>;
 }
 
 export interface ActiveRunPreview {

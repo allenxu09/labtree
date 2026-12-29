@@ -1,5 +1,5 @@
 import { ProjectOverview } from './components/autonomy/ProjectOverview';
-import { nodesForGoal, versionQueue } from './autonomy/lineage';
+import { goalCodeMap, nodesForGoal, versionQueue } from './autonomy/lineage';
 import { demoGoal, demoUrl } from './autonomy/demoData';
 import { MotionConfig } from 'motion/react';
 import { useAppearance, useMedia } from './lib/theme';
@@ -1349,7 +1349,9 @@ export default function App() {
               onRecords={state && !demo ? (id,tab)=>{setSelectedId(id);handleSelectTab(tab)} : undefined}/>
           )}
           {nav==='briefing' && !welcome && (autonomy.snapshot ?
-            <PulseView key={autonomy.activeMissionId} snapshot={autonomy.snapshot} nodes={goalNodes}
+            <PulseView key={autonomy.activeMissionId} snapshot={autonomy.snapshot}
+              goalCode={goalCodeMap(autonomy.index.missions).get(autonomy.snapshot.mission.id)}
+              nodes={goalNodes}
               client={demo ? null : autonomy.client} onRun={id=>handleSelectTab('runs',id)}
               manager={chats.enabled ? chats : undefined} preview={autonomy.preview} workerRunning={workerRunning || demo}
               onStart={start} onControl={handleRequestControl} onTask={showTask} onEvaluations={onEvaluations}

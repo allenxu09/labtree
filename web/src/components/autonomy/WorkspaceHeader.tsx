@@ -14,7 +14,7 @@ import type { NavView } from '../Sidebar';
 import { cn } from '../../lib/utils';
 import { LabTreeLogo } from '../LabTreeLogo';
 import type { useAutonomy } from '../../autonomy/useAutonomy';
-import { LIVE_TASK_STATES } from '../../autonomy/lineage';
+import { goalCodeMap, goalOptionLabel, LIVE_TASK_STATES, shortGoalTitle } from '../../autonomy/lineage';
 
 export const pages: Record<string, [string, LucideIcon]> = {
   settings: ['设置', Settings], 'new-mission': ['新建目标', Plus],
@@ -96,9 +96,10 @@ export function WorkspaceHeader(p:Props) {
     try{await p.onProject(path);setMenu(null)}catch(e){setError((e as Error).message)}
   };
   const showGoal=!!a.snapshot && !p.version && !p.welcome && p.view!=='new-mission' && p.view!=='pulse' && p.view!=='goal' && p.view!=='versions';
+  const goalCodes = goalCodeMap(a.index.missions);
   const goalOptions = [
     ...(a.index.project_chat ? [{value:a.index.project_chat.id,label:'项目总览'}] : []),
-    ...a.index.missions.map(m=>({value:m.id,label:m.spec.goal}))
+    ...a.index.missions.map(m=>({value:m.id,label:goalOptionLabel(a.index.missions, m, 28)}))
   ];
   const newGoal = 'new-mission';
   const compactActions = showGoal && active && !a.preview;
@@ -128,7 +129,8 @@ export function WorkspaceHeader(p:Props) {
         <ActionMenu.Portal><ActionMenu.Positioner side="right" sideOffset={8} align="start" className="z-[80]">
           <ActionMenu.Popup className="lt-popup w-[min(320px,80vw)]">
             {a.index.missions.map(m=><ActionMenu.Item key={m.id} onClick={()=>p.onGoal(m.id)} className="lt-option">
-              <span className="min-w-0 flex-1 break-words">{m.spec.goal}</span>
+              <span className="shrink-0 rounded bg-hover-2 px-1.5 py-0.5 font-mono text-[11px] text-ink-2">{goalCodes.get(m.id)}</span>
+              <span className="min-w-0 flex-1 truncate">{shortGoalTitle(m.spec.goal, 26).title}</span>
               {m.id===a.activeMissionId&&<Check size={15} className="shrink-0"/>}
             </ActionMenu.Item>)}
             {!a.preview&&<ActionMenu.Item onClick={p.onExplore} className="lt-option"><Plus size={15}/>新建目标</ActionMenu.Item>}
@@ -141,11 +143,14 @@ export function WorkspaceHeader(p:Props) {
         </div>
         {a.index.missions.map(goal=>{
           const current=goal.id===a.activeMissionId&&p.view==='briefing';
-          return <button key={goal.id} title={goal.spec.goal} aria-label={goal.spec.goal}
+          const short = shortGoalTitle(goal.spec.goal, 22).title;
+          const code = goalCodes.get(goal.id);
+          return <button key={goal.id} title={short} aria-label={`${code ?? ''} ${short}`.trim()}
             aria-current={current?'page':undefined} className="lt-nav"
             onClick={()=>choose(()=>{setDrawer(false);p.onGoal(goal.id)})}>
-            <Target size={15} className="shrink-0 text-ink-3"/>
-            <span className="truncate text-start text-copy-13">{goal.spec.goal}</span>
+            {code ? <span className="shrink-0 rounded bg-hover-2 px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-2">{code}</span>
+              : <Target size={15} className="shrink-0 text-ink-3"/>}
+            <span className="truncate text-start text-copy-13">{short}</span>
           </button>
         })}
       </>}

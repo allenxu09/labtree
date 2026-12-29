@@ -387,7 +387,7 @@ export function ArtifactViewer({
               alt={blind ? '盲评候选渲染图' : artifact.body.label || artifact.body.name}
               draggable={false}
               className={cn("block w-full object-contain", comparison && "h-[clamp(170px,33dvh,320px)] max-md:h-[20dvh]")}
-              style={{ maxHeight: compact ? 200 : 380 }}
+              style={{ maxHeight: compact ? 220 : '72dvh' }}
             />
             {annotations
               .filter((a) => a.location.type === 'rect' && a.location.width && a.location.height)

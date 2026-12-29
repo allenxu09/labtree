@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { linkedIdeas, probePlan, type ProbeSelection } from '../../autonomy/probe';
 import type { AutonomyCommand, MissionSnapshot, Outcome, ReviewKind } from '../../autonomy/types';
-import { formatUnixTime } from '../../autonomy/lineage';
+import { compactRunLabel, formatUnixTime } from '../../autonomy/lineage';
 import { Button } from '../ui/button';
 import { SelectField } from '../ui/controls';
 import { control, providerName } from './ActionForm';
@@ -37,12 +37,13 @@ export function EvidenceReview({snapshot,save,onProbe}:{
   const reply=(id:string)=>{reset();respond(id);setKind('challenge')};
   return <details className="min-w-0 py-3 text-copy-13">
     <summary className="cursor-pointer font-medium">观点与复核 · {entries.length}</summary>
-    <div className="divide-y divide-line-soft">{entries.map(e=>{
+    <div className="divide-y divide-line-soft">{entries.map((e, idx)=>{
       const subject=snapshot.events.find(other=>other.id===e.body.target);
       const ideas=linkedIdeas(snapshot,e);
       const provider=snapshot.tasks.find(t=>t.id===e.source)?.provider;
       return <div key={e.id} className="space-y-1.5 py-3">
-        <div className="flex flex-wrap gap-2 text-xs text-ink-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-ink-2">
+          <span className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-ink-2">#{idx + 1}</span>
           <span>{provider?providerName[provider]:e.source==='human'?'你':e.source}</span>
           <span>{kinds[e.body.kind as ReviewKind]}</span>
           {e.review&&<span className="text-orange" title={e.review.join('，')}>待复核</span>}
@@ -76,7 +77,7 @@ export function EvidenceReview({snapshot,save,onProbe}:{
         <SelectField label="回应方式" value={kind} onChange={setKind} options={(Object.keys(kinds) as ReviewKind[]).filter(v=>v!=='claim').map(value=>({value,label:kinds[value]}))}/>
       </>}
       {!previous && snapshot.ideas.length>0 && <SelectField label="关联想法" value={idea} onChange={link}
-        options={[{value:'',label:'关联想法（可选）'},...snapshot.ideas.map(i=>({value:i.id,label:i.body.text}))]}/>}
+        options={[{value:'',label:'关联想法（可选）'},...snapshot.ideas.map((i, idx)=>({value:i.id,label:`#${idx+1} · ${compactRunLabel(i.body.text, 24)}`}))]}/>}
       <textarea className={control} value={text} onChange={e=>write(e.target.value)} placeholder={previous?'理由和可验证的分歧':'记录一个可检验的观点'} rows={2}/>
       <input className={control} aria-label="观点预测" value={prediction} onChange={e=>predict(e.target.value)} placeholder="可区分的预测（可选）"/>
       <input className={control} aria-label="观点检验" value={probe} onChange={e=>propose(e.target.value)} placeholder="怎样低成本检验（可选）"/>
@@ -155,12 +156,12 @@ export function CompareIdeas({snapshot,save,request,onReference}:{
       }
     }}>
       {claims.length>0 && <SelectField label="对应分歧" value={target} onChange={respond} options={[
-        {value:'',label:'对应分歧（可选）'},...claims.map(e=>({value:e.id,label:e.body.text}))]}/>}
-      <div className="max-h-48 overflow-y-auto">{snapshot.ideas.map(i=><label key={i.id} className="flex min-h-8 items-center gap-2">
+        {value:'',label:'对应分歧（可选）'},...claims.map((e, idx)=>({value:e.id,label:`#${idx+1} · ${compactRunLabel(e.body.text, 24)}`}))]}/>}
+      <div className="max-h-48 overflow-y-auto">{snapshot.ideas.map((i, idx)=><label key={i.id} className="flex min-h-8 items-center gap-2">
         <input type="checkbox" checked={ids.includes(i.id)} onChange={()=>{
           select(ids.includes(i.id)?ids.filter(id=>id!==i.id):[...ids,i.id]);report('');notify('');
         }}/>
-        <span className="line-clamp-2" title={i.body.text}>{i.body.text}</span>
+        <span className="truncate" title={i.body.text}>#{idx + 1} · {compactRunLabel(i.body.text, 24)}</span>
       </label>)}</div>
       {ids.length===0 && <p className="text-ink-2">选择一个或多个想法。同一份观察可以检验不同预测。</p>}
       {ids.length>0 && <>

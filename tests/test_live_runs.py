@@ -302,3 +302,49 @@ print("diagnostic", file=sys.stderr)
                    "origin": None, "request": Dispatch(kind="agent", instruction="iterate").model_dump_json()}
             lead_prompt = agents.prompt(self.store, db, job)
             self.assertIn('"mode":"autonomous"', lead_prompt)
+
+    def test_read_run_extracts_progress_curves_image_meta_and_preserves_images(self):
+        with database(self.store) as db:
+            mid = service.project_chat(self.store, db)
+            run = service.queue(self.store, db, mid, Dispatch(
+                kind="run", node="v1", target="local", instruction="Eval", output_dir="runs/v7",
+            ), "local", local_args=["eval"])
+            db.execute("UPDATE tasks SET state='running', started=? WHERE id=?", (time.time(), run))
+        out = self.store.root / "runs/v7"
+        (out / "renders").mkdir(parents=True)
+        (out / "cases").mkdir(parents=True)
+        (out / "forks").mkdir(parents=True)
+        # Older render PNG should not be evicted by 75 newer non-image files
+        png = out / "renders" / "CMP28-01_v7_stage1.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n")
+        (out / "cases" / "CMP28-01_v7_stage1.json").write_text(json.dumps({
+            "case": {"id": "CMP28-01", "family": "helicopter", "split": "unseen", "prompt": "A rescue helicopter"},
+            "row": {"parts": 42, "stop_reason": "eos"},
+        }))
+        (out / "progress.json").write_text(json.dumps({
+            "status": "running", "eta": "120s",
+            "waves": [{"name": "stage1", "status": "done"}, {"name": "eval", "status": "running"}],
+            "workers": [{"name": "gpu0", "eval_step": 10, "total": 20, "detail": "CMP28-01"}],
+        }))
+        (out / "stage1-lora.json").write_text(json.dumps([
+            {"step": 1, "loss": 0.5, "peak_bytes": 1000},
+            {"step": 2, "loss": 0.4, "peak_bytes": 1000},
+            {"step": 3, "loss": 0.3, "peak_bytes": 1000},
+        ]))
+        for i in range(75):
+            (out / "forks" / f"{i:03d}.json").write_text("{}")
+
+        info = self.project_client().get(f"/api/autonomy/missions/{mid}/runs/{run}/live").json()
+        self.assertEqual(info["image_count"], 1)
+        self.assertTrue(any(f["path"] == "out:renders/CMP28-01_v7_stage1.png" for f in info["files"]))
+        self.assertEqual(info["progress"]["status"], "running")
+        self.assertEqual(len(info["progress"]["waves"]), 2)
+        self.assertEqual(len(info["curves"]), 1)
+        self.assertEqual(info["curves"][0]["name"], "stage1-lora")
+        self.assertEqual(info["curves"][0]["metrics"], ["loss"])
+        meta = info["image_meta"]["out:renders/CMP28-01_v7_stage1.png"]
+        self.assertEqual(meta["case_id"], "CMP28-01")
+        self.assertEqual(meta["family"], "helicopter")
+        self.assertEqual(meta["split"], "unseen")
+        self.assertIn("rescue helicopter", meta["prompt"])
+        self.assertIn("parts: 42", meta["badges"])

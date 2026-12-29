@@ -5,7 +5,7 @@ import { runtimeTotals } from '../../autonomy/usage';
 import { taskActivity, taskInstruction, taskResult, rejectionReason } from '../../autonomy/activity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRightLeft, ChevronRight, Eye, History, MessageSquare, Search } from 'lucide-react';
-import { formatDuration, formatUnixTime, LIVE_TASK_STATES, TASK_STATE_META } from '../../autonomy/lineage';
+import { compactRunLabel, formatDuration, formatUnixTime, LIVE_TASK_STATES, TASK_STATE_META } from '../../autonomy/lineage';
 import type { ControlAction, MissionSnapshot, TaskContextResponse, TaskRow, TaskState } from '../../autonomy/types';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/button';
@@ -218,10 +218,12 @@ export function TaskView(props: TaskViewProps) {
           </div>
         ) : (
           <ul className="divide-y divide-line">
-            {visible.map((task) => {
+            {visible.map((task, idx) => {
               const meta = TASK_STATE_META[task.state];
               const open = expanded === task.id;
               const { title: label, role, rejected } = activity.get(task.id)!;
+              const shortLabel = compactRunLabel(label, 28);
+              const taskNo = visible.length - idx;
               return (
                 <li key={task.id}>
                   <button ref={open ? selected : undefined} type="button" aria-expanded={open}
@@ -231,10 +233,11 @@ export function TaskView(props: TaskViewProps) {
                       <span aria-hidden className={cn('size-2 shrink-0 rounded-full', dot[meta.tone])} />{meta.label}
                     </span>
                     <span className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-ink-2">#{taskNo}</span>
                       <span title={role} className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-xs text-ink-2">
                         {{lead:'Lead 决策', agent:'子 Agent', run:'实验运行'}[task.kind]}
                       </span>
-                      <span className="truncate font-medium" title={label}>{label}</span>
+                      <span className="truncate font-medium" title={label}>{shortLabel}</span>
                       {!!rejected.length && <span className="shrink-0 text-copy-13 text-orange">{rejected.length} 项被拒</span>}
                     </span>
                     <span className="hidden truncate font-mono text-copy-13 text-ink-2 lg:block">{task.node || '—'}</span>

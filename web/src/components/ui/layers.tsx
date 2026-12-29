@@ -33,14 +33,14 @@ export function ActionMenu({ label, items }: {
   </Menu.Root>;
 }
 
-export function Surface({ title, open, onClose, children, actions, initialFocus, sheet = false, full = false }: {
+export function Surface({ title, open, onClose, children, actions, initialFocus, sheet = false, wide = false, full = false }: {
   initialFocus?: RefObject<HTMLElement>;
-  title: ReactNode; open: boolean; onClose: () => void; children: ReactNode; actions?: ReactNode; sheet?: boolean; full?: boolean;
+  title: ReactNode; open: boolean; onClose: () => void; children: ReactNode; actions?: ReactNode; sheet?: boolean; wide?: boolean; full?: boolean;
 }) {
   return <Dialog.Root open={open} onOpenChange={value=>{ if (!value) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Backdrop className="lt-backdrop"/>
-      <Dialog.Popup initialFocus={initialFocus} className={cn('lt-layer', sheet ? 'lt-sheet' : 'lt-modal', full && 'lt-full')}>
+      <Dialog.Popup initialFocus={initialFocus} className={cn('lt-layer', sheet ? (wide ? 'lt-sheet lt-sheet-wide' : 'lt-sheet') : 'lt-modal', full && 'lt-full')}>
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
           <Dialog.Title className="mr-auto truncate text-sm font-medium">{title}</Dialog.Title>
           {actions}

@@ -342,6 +342,206 @@ def _tail(path, limit):
         return ""
 
 
+def _read_json_bounded(path: Path, limit: int = 256 * 1024):
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        raw = path.read_bytes().decode("utf-8", errors="replace").strip()
+        if not raw:
+            return None
+        if path.suffix.lower() == ".jsonl":
+            items = []
+            for line in raw.splitlines()[:400]:
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    items.append(obj)
+            return items or None
+        return json.loads(raw)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+_CURVE_X_KEYS = ("step", "global_step", "epoch", "iter", "iteration", "round")
+_CURVE_SKIP_Y = {"step", "global_step", "epoch", "iter", "iteration", "round", "timestamp", "time", "created", "updated_at"}
+_CURVE_SKIP_FILES = ("progress.json", "probe_status.json")
+
+
+def _extract_progress(roots):
+    for root in roots.values():
+        for name in ("progress.json", "probe_status.json"):
+            data = _read_json_bounded(root / name, 64 * 1024)
+            if not isinstance(data, dict):
+                continue
+            if any(k in data for k in ("waves", "workers", "status", "eval_step", "step", "eta")):
+                out = {}
+                for key in ("status", "eta", "updated_at", "node_id", "detail", "step", "total"):
+                    if key in data and isinstance(data[key], (str, int, float, bool)):
+                        out[key] = data[key]
+                if isinstance(data.get("waves"), list):
+                    out["waves"] = [
+                        {"name": str(w.get("name", ""))[:80], "status": str(w.get("status", ""))[:40]}
+                        for w in data["waves"][:16]
+                        if isinstance(w, dict) and w.get("name")
+                    ]
+                if isinstance(data.get("workers"), list):
+                    workers = []
+                    for w in data["workers"][:8]:
+                        if not isinstance(w, dict):
+                            continue
+                        item = {}
+                        for key in ("name", "regime", "detail", "status"):
+                            if isinstance(w.get(key), str):
+                                item[key] = w[key][:120]
+                        for key in ("eval_step", "step", "total", "progress"):
+                            if isinstance(w.get(key), (int, float)):
+                                item[key] = w[key]
+                        if item:
+                            workers.append(item)
+                    if workers:
+                        out["workers"] = workers
+                if out:
+                    return out
+    return None
+
+
+def _extract_curves(roots):
+    curves = []
+    for scope, root in roots.items():
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for path in entries:
+            if len(curves) >= 6:
+                return curves
+            lower = path.name.lower()
+            if not _visible(path.name) or lower in _CURVE_SKIP_FILES:
+                continue
+            if path.suffix.lower() not in (".json", ".jsonl"):
+                continue
+            if any(tag in lower for tag in ("config", "manifest", ".done.", "preferences", "traces")):
+                continue
+            data = _read_json_bounded(path, 256 * 1024)
+            if not isinstance(data, list) or len(data) < 3 or not all(isinstance(r, dict) for r in data[:5]):
+                continue
+            sample = [r for r in data if isinstance(r, dict)]
+            x_key = next((k for k in _CURVE_X_KEYS if isinstance(sample[0].get(k), (int, float))), None)
+            if not x_key:
+                continue
+            y_keys = [
+                k for k, v in sample[0].items()
+                if k not in _CURVE_SKIP_Y and isinstance(v, (int, float)) and not isinstance(v, bool)
+            ]
+            # Prefer loss / accuracy / reward / score style metrics over memory counters
+            preferred = [k for k in y_keys if not k.endswith("_bytes")]
+            metrics = (preferred or y_keys)[:4]
+            if not metrics:
+                continue
+            stride = max(1, len(sample) // 120)
+            pts = []
+            for idx in range(0, len(sample), stride):
+                row = sample[idx]
+                xv = row.get(x_key)
+                if not isinstance(xv, (int, float)):
+                    continue
+                pt = {x_key: xv}
+                for m in metrics:
+                    mv = row.get(m)
+                    if isinstance(mv, (int, float)) and not isinstance(mv, bool):
+                        pt[m] = round(mv, 6) if isinstance(mv, float) else mv
+                pts.append(pt)
+            if sample and pts and pts[-1].get(x_key) != sample[-1].get(x_key):
+                last = sample[-1]
+                if isinstance(last.get(x_key), (int, float)):
+                    pt = {x_key: last[x_key]}
+                    for m in metrics:
+                        mv = last.get(m)
+                        if isinstance(mv, (int, float)) and not isinstance(mv, bool):
+                            pt[m] = round(mv, 6) if isinstance(mv, float) else mv
+                    pts.append(pt)
+            if len(pts) >= 3:
+                curves.append({
+                    "name": path.stem,
+                    "path": f"{scope}:{path.name}",
+                    "x_key": x_key,
+                    "metrics": metrics,
+                    "points": pts,
+                })
+    return curves
+
+
+def _compact_meta(data: dict):
+    case = data.get("case") if isinstance(data.get("case"), dict) else {}
+    row = data.get("row") if isinstance(data.get("row"), dict) else {}
+    metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
+    meta = {}
+    for dest, sources in (
+        ("case_id", (case.get("id"), data.get("case_id"), data.get("id"))),
+        ("family", (case.get("family"), case.get("category"), data.get("family"), data.get("category"))),
+        ("split", (case.get("split"), data.get("split"))),
+        ("prompt", (case.get("prompt"), data.get("prompt"), data.get("title"), data.get("caption"), data.get("description"))),
+    ):
+        val = next((v for v in sources if isinstance(v, str) and v.strip()), None)
+        if val:
+            meta[dest] = " ".join(val.split())[:240]
+    badges = []
+    badge_sources = [
+        ("parts", row.get("parts") if "parts" in row else data.get("parts")),
+        ("bricks", row.get("bricks") if "bricks" in row else data.get("bricks")),
+        ("stop", row.get("stop_reason") if "stop_reason" in row else data.get("stop_reason")),
+        ("valid", row.get("valid") if "valid" in row else data.get("valid")),
+        ("passes", row.get("passes") if "passes" in row else data.get("passes")),
+        ("score", metrics.get("score") if "score" in metrics else row.get("score", data.get("score"))),
+        ("loss", metrics.get("loss") if "loss" in metrics else row.get("loss", data.get("loss"))),
+        ("accuracy", metrics.get("accuracy") if "accuracy" in metrics else data.get("accuracy")),
+    ]
+    for label, val in badge_sources:
+        if val is None or isinstance(val, (dict, list)):
+            continue
+        if isinstance(val, bool):
+            badges.append(f"{label}: {'yes' if val else 'no'}")
+        elif isinstance(val, float):
+            badges.append(f"{label}: {val:.3g}")
+        else:
+            text = str(val).strip()
+            if text and len(text) <= 40:
+                badges.append(f"{label}: {text}")
+        if len(badges) >= 5:
+            break
+    if badges:
+        meta["badges"] = badges
+    return meta or None
+
+
+def _extract_image_meta(roots, images):
+    meta = {}
+    for item in images[:160]:
+        scope, _, rel = item["path"].partition(":")
+        root = roots.get(scope)
+        if not root:
+            continue
+        rel_path = Path(rel)
+        stem = rel_path.stem
+        candidates = (
+            root / "cases" / f"{stem}.json",
+            root / rel_path.parent / f"{stem}.json",
+            root / "meta" / f"{stem}.json",
+        )
+        for cand in candidates:
+            if cand.is_file():
+                data = _read_json_bounded(cand, 64 * 1024)
+                if isinstance(data, dict):
+                    compact = _compact_meta(data)
+                    if compact:
+                        meta[item["path"]] = compact
+                break
+    return meta
+
+
 def read_run(store, job, *, max_bytes=16384):
     if job["kind"] != "run":
         raise ValueError("Expected an experiment run")
@@ -349,12 +549,34 @@ def read_run(store, job, *, max_bytes=16384):
     stdout = _tail(folder / "stdout", max_bytes)
     stderr = _tail(folder / "stderr", max_bytes)
     lines = [line.strip()[:180] for line in (stdout.strip() or stderr).splitlines() if line.strip()]
-    files = nlargest(60, _files(store, job), key=lambda item: item["mtime"])
-    return {
+    roots = _roots(store, job)
+    all_images = []
+    all_others = []
+    for item in _files(store, job):
+        if item["kind"] == "image":
+            all_images.append(item)
+        else:
+            all_others.append(item)
+    top_images = nlargest(240, all_images, key=lambda item: item["mtime"])
+    top_others = nlargest(
+        80,
+        all_others,
+        key=lambda item: (0 if "/" not in item["relpath"] else -1, item["mtime"]),
+    )
+    files = sorted(top_images + top_others, key=lambda item: item["mtime"], reverse=True)
+    result = {
         "task": job["id"], "state": job["state"], "node": job["node"], "started": job["started"],
         "ended": job["ended"], "exit_code": job["exit_code"], "stdout": stdout, "stderr": stderr,
-        "lines": lines[-5:], "files": files, "image_count": sum(f["kind"] == "image" for f in files),
+        "lines": lines[-5:], "files": files, "image_count": len(all_images),
+        "total_file_count": len(all_images) + len(all_others),
     }
+    if progress := _extract_progress(roots):
+        result["progress"] = progress
+    if curves := _extract_curves(roots):
+        result["curves"] = curves
+    if image_meta := _extract_image_meta(roots, top_images):
+        result["image_meta"] = image_meta
+    return result
 
 
 def active_runs_summary(store, db, mid):

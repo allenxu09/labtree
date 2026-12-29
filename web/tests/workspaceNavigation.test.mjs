@@ -25,6 +25,7 @@ test('operational pages reflect available evidence and resources', () => {
   const nav = (snapshot, project = state) => workspaceNavigation(index, snapshot, project, null).more;
   assert.deepEqual(nav({ ...empty, events: [{ kind: 'protocol' }] }), ['logs', 'evaluations']);
   assert.deepEqual(nav({ ...empty, events: [{ kind: 'artifact' }] }), ['logs', 'artifacts']);
+  assert.deepEqual(nav({ ...empty, tasks: [{ kind: 'run', state: 'done', devices: [] }] }), ['tasks', 'logs', 'compute', 'artifacts']);
   assert.deepEqual(nav({ ...empty, tasks: [{ kind: 'lead', state: 'done', devices: [] }] }), ['tasks', 'logs']);
   assert.deepEqual(nav(empty, { config: { gpu_probe: {} } }), ['compute']);
   const bundle = createDemoBundle();

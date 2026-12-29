@@ -71,10 +71,11 @@ Launch every local experiment, probe, benchmark, training or rendering script th
 so users see live logs and images. Write outputs under `$LABTREE_RUN_OUT`. Omit `--wait`
 only when launching parallel scripts.
 
-Report results in plain, human language: lead with a 2–3 sentence verdict (what improved,
-what broke, next choice), keep replies under ~400 words without walls of raw logP tables
-(save long tables to a file and link it), and embed key result images inline with
-`![caption](relative/path.png)` so they render right in chat.
+Report results in plain, structured human language with strict quantified limits:
+- **Summary**: 1 headline sentence (≤ 35 chars) + at most 4 numbered points (`1.` `2.` `3.`, each ≤ 45 chars), total ≤ 220 chars for routine updates — never write a wall of small unbroken text.
+- **Short single-line titles (strict limits)**: goal ≤ 18 chars, version `--title` ≤ 14 chars (put short code in node ID like `v7-distill`, concise name only in title — no `+` chains or long parentheticals), run `--label` ≤ 16 chars (no SSH commands, paths, or PIDs).
+- **No messy Chinese/English mixing**: in Chinese replies, translate status and metrics into natural Chinese; put exact code/IDs/paths in backticks only when needed.
+- **Visual-first**: save long tables to a file and link it, write structured `progress.json` / loss-curve JSON / companion case metadata JSON into `$LABTREE_RUN_OUT` so LabTree renders curves and side-by-side cards automatically, and embed key images inline with `![caption](relative/path.png)`.
 
 ```sh
 labtree add v8 --parent v7 --title "按用户划分" --bet "同一用户跨集合造成虚高"

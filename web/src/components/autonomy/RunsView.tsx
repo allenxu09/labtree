@@ -1,10 +1,10 @@
 import { runObservation, type Reference } from '../../autonomy/resultObservations';
 import { gpuUsage } from '../../autonomy/compute';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AtSign, ChevronRight, CircleStop, File, FlaskConical, GitBranch, History, Inbox, ListChecks, Search, Table2 } from 'lucide-react';
+import { AtSign, ChevronRight, CircleStop, File, FlaskConical, GitBranch, History, Inbox, ListChecks, Maximize2, Minimize2, Search, Table2 } from 'lucide-react';
 import { firstMetric, metricName, metricValue, taskInstruction, taskResult } from '../../autonomy/activity';
-import type { AutonomyClient, LiveRun, LiveRunFile } from '../../autonomy/client';
-import { formatDuration, formatUnixTime, LIVE_TASK_STATES, TASK_STATE_META } from '../../autonomy/lineage';
+import type { AutonomyClient, LiveRun } from '../../autonomy/client';
+import { compactRunLabel, compactVersion, formatDuration, formatUnixTime, humanizeRunSummary, LIVE_TASK_STATES, TASK_STATE_META } from '../../autonomy/lineage';
 import { matchingRuns, runElapsed, runIndex, runStatus, runSteps, type RunRecord } from '../../autonomy/runs';
 import type { AutonomyNode, MissionSnapshot, ScoreBody, TaskRow, TaskState } from '../../autonomy/types';
 import { cn } from '../../lib/utils';
@@ -13,6 +13,7 @@ import { Button } from '../ui/button';
 import { EmptyState, Input, SelectField } from '../ui/controls';
 import { Surface } from '../ui/layers';
 import { StatusPill } from '../ui/primitives';
+import { LiveRunBoard } from './LiveRunBoard';
 
 interface Props {
   snapshot: MissionSnapshot;
@@ -31,13 +32,28 @@ interface Props {
   onReference: Reference;
 }
 
-const columns = 'grid grid-cols-[minmax(0,1fr)_auto_14px] @xl:grid-cols-[minmax(0,1fr)_108px_28%_14px] @4xl:grid-cols-[minmax(0,1.4fr)_108px_minmax(0,1fr)_minmax(0,1fr)_108px_14px] items-center gap-3 px-3 @xl:px-4';
+const columns = 'grid grid-cols-[minmax(0,1fr)_auto_14px] @xl:grid-cols-[minmax(0,1.1fr)_96px_minmax(0,1fr)_14px] @4xl:grid-cols-[minmax(0,1.25fr)_96px_minmax(0,1.1fr)_156px_112px_14px] items-center gap-3 px-3 @xl:px-4';
 const link = 'text-left text-accent-ink underline-offset-2 hover:underline';
 const sourceNames: Record<string, string> = { human: '人工', program: '自动评测', evaluator: '评测器', agent: 'Agent' };
 const scoreSource = (score: ScoreBody) => score.origin ? sourceNames[score.origin] ?? score.origin : '来源未记录';
-const versionName = (run: RunRecord) => run.version?.title || run.task.node || '未关联方案';
-const commandName = (run: RunRecord) => String(run.params.benchmark || run.task.request.command || taskInstruction(run.task) || '未记录命令') +
-  (run.params.seed == null ? '' : ' · seed ' + run.params.seed);
+const versionInfo = (run: RunRecord) => {
+  const rawTitle = run.version?.title || run.task.node || '未关联方案';
+  const id = run.version?.id || run.task.node || '';
+  return compactVersion(rawTitle, id);
+};
+const versionName = (run: RunRecord) => {
+  const info = versionInfo(run);
+  return info.code && info.code !== info.name ? `${info.code} · ${info.name}` : info.name;
+};
+const commandName = (run: RunRecord) => {
+  const raw = String(run.params.benchmark || run.task.request.command || taskInstruction(run.task) || '未记录命令');
+  return compactRunLabel(raw, 24) + (run.params.seed == null ? '' : ' · seed ' + run.params.seed);
+};
+const targetLabel = (run: RunRecord) => {
+  if (run.group?.body.name) return compactRunLabel(run.group.body.name, 18);
+  const raw = String(run.task.request.target || 'local');
+  return raw === 'local' ? '本机' : raw;
+};
 
 function duration(task: TaskRow, now: number) {
   if (task.started == null) return '—';
@@ -53,14 +69,14 @@ function RunStatus({ state }: { state: TaskState }) {
 function RunSummary({ run }: { run: RunRecord }) {
   const { task, scores } = run;
   const score = scores[0]?.body;
-  const summary = score ? firstMetric(score) || score.text : task.state === 'done' ? '未登记评测' : task.summary || '—';
+  const summary = score ? firstMetric(score) || compactRunLabel(score.text, 20) : humanizeRunSummary(task.summary, task.state);
   return <span className="block min-w-0">
-    <span className="block truncate" title={summary}>{summary}</span>
-    <span className="block truncate text-xs text-ink-3">
-      {score && scoreSource(score)}
-      {score?.passes === false && <span className="text-orange"> · 未过门槛</span>}
+    <span className={cn('block truncate', task.state === 'failed' && !score && 'text-red', task.state === 'running' && !score && 'text-ink-2')} title={task.summary || summary}>{summary}</span>
+    {score && <span className="block truncate text-xs text-ink-3">
+      {scoreSource(score)}
+      {score.passes === false && <span className="text-orange"> · 未过门槛</span>}
       {scores.length > 1 && ` · 共 ${scores.length} 条`}
-    </span>
+    </span>}
   </span>;
 }
 
@@ -70,6 +86,7 @@ export function RunsView(props: Props) {
   const [state, setState] = useState('*');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(50);
+  const [full, setFull] = useState(false);
   const data = useMemo(() => runIndex(snapshot, nodes), [snapshot, nodes]);
   const [now, setNow] = useState(() => Date.now() / 1000);
   const ticking = data.ordered.some(({ task }) => task.started != null && task.ended == null);
@@ -82,11 +99,17 @@ export function RunsView(props: Props) {
   }, [ticking]);
   const active = initialRun ? data.runs.get(initialRun) : undefined;
   const matches = useMemo(() => matchingRuns(data.ordered, version, state, query), [data, version, state, query]);
-  const versions = new Map(nodes.map(n => [n.id, n.title]));
+  const versions = new Map(nodes.map(n => {
+    const cap = compactVersion(n.title, n.id);
+    return [n.id, cap.tag ? `${cap.tag} · ${cap.name}` : cap.name] as const;
+  }));
   const states = new Set<TaskState>();
   for (const run of data.ordered) {
     const id = run.task.node ?? '';
-    if (!versions.has(id)) versions.set(id, versionName(run));
+    if (!versions.has(id)) {
+      const cap = versionInfo(run);
+      versions.set(id, cap.tag ? `${cap.tag} · ${cap.name}` : cap.name);
+    }
     states.add(run.task.state);
   }
   const offline = !isDemo && !workerRunning && states.has('queued');
@@ -117,23 +140,33 @@ export function RunsView(props: Props) {
     <div className="overflow-hidden rounded-control border border-line bg-surface">
       {matches.length ? <>
         <div aria-hidden className={cn(columns, 'min-h-9 border-b border-line bg-inset text-ink-2')}>
-          <span>方案版本 / 运行</span><span>状态</span>
-          <span className="hidden @4xl:block">命令 / 实验组</span>
-          <span className="hidden @xl:block">结果 / 最近评测</span>
-          <span className="hidden text-right @4xl:block">创建时间 / 用时</span>
+          <span>编号 / 方案版本</span><span>状态</span>
+          <span className="hidden @4xl:block">运行内容</span>
+          <span className="hidden @xl:block">结果</span>
+          <span className="hidden text-right @4xl:block">时间 / 用时</span>
         </div>
         <ul className="divide-y divide-line">
-          {matches.slice(0, limit).map(run => {
-            const { task, files, group } = run;
+          {matches.slice(0, limit).map((run, idx) => {
+            const { task, files } = run;
             const attempt = run.attempts.indexOf(task);
+            const cap = versionInfo(run);
+            const runNo = matches.length - idx;
+            const outDir = typeof task.request.output_dir === 'string' ? task.request.output_dir.split('/').filter(Boolean).slice(-1)[0] : '';
             return <li key={task.id}>
               <button type="button" aria-haspopup="dialog" aria-expanded={initialRun === task.id}
                 className={cn(columns, 'w-full py-2.5 text-left hover:bg-inset focus-visible:-outline-offset-2 aria-expanded:bg-accent-tint')}
                 onClick={() => onSelectRun(task.id)}>
-                <span className="grid min-w-0 gap-0.5">
-                  <span className="truncate font-medium" title={versionName(run)}>{versionName(run)}</span>
-                  <span className="flex min-w-0 items-center gap-2 text-xs text-ink-3">
-                    <code className="truncate">{task.id}</code>
+                <span className="grid min-w-0 gap-1">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-ink-2">
+                      #{runNo}
+                    </span>
+                    <span className="truncate font-medium text-ink" title={run.version?.title || cap.fullName}>{cap.name}</span>
+                  </span>
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-3">
+                    {cap.code && <code className="rounded bg-hover px-1.5 py-0.2 font-mono text-[11px] text-ink-2">{cap.code}</code>}
+                    <code className="font-mono text-[11px]">{task.id.slice(0, 10)}</code>
+                    {outDir && <span className="truncate">{outDir}</span>}
                     {attempt > 0 && <span className="shrink-0">续跑 {attempt}</span>}
                     {!!files.length && <span className="flex items-center gap-1" aria-label={`${files.length} 个成果`}><File size={12}/>{files.length}</span>}
                   </span>
@@ -145,8 +178,8 @@ export function RunsView(props: Props) {
                   {task.started != null && task.ended == null && <span className="text-xs text-ink-2 @4xl:hidden">{duration(task, now)}</span>}
                 </span>
                 <span className="hidden min-w-0 @4xl:block">
-                  <span className="block truncate" title={commandName(run)}>{commandName(run)}</span>
-                  <span className="block truncate text-xs text-ink-3">{group?.body.name || String(task.request.target || '单次运行')}</span>
+                  <span className="block truncate font-medium text-ink" title={taskInstruction(task) || commandName(run)}>{commandName(run)}</span>
+                  <span className="block truncate text-xs text-ink-3">{targetLabel(run)}</span>
                 </span>
                 <span className="hidden min-w-0 @xl:block"><RunSummary run={run}/></span>
                 <span className="hidden text-right text-ink-2 @4xl:block">
@@ -164,7 +197,10 @@ export function RunsView(props: Props) {
     </div>
     {matches.length > limit && <Button variant="outline" className="mt-3" onClick={() => setLimit(limit + 50)}>显示更多</Button>}
 
-    <Surface sheet title="运行详情" open={initialRun != null} onClose={() => onSelectRun(null)}>
+    <Surface sheet wide full={full} title="运行详情" open={initialRun != null} onClose={() => onSelectRun(null)}
+      actions={<Button aria-label={full ? '退出全屏' : '全屏查看'} size="icon" variant="ghost" onClick={() => setFull(v => !v)}>
+        {full ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
+      </Button>}>
       {active ? <RunDetails key={active.task.id} run={active} data={data} actions={props} now={now}/> :
         <EmptyState icon={<Inbox size={18}/>} action={<Button variant="outline" onClick={() => onSelectRun(null)}>返回运行列表</Button>}>
           当前目标中找不到这条运行记录。
@@ -207,20 +243,30 @@ function RunDetails({ run, data, actions, now }: { run: RunRecord; data: ReturnT
       {version ? <button className={cn(link, 'inline-flex items-center gap-1.5 text-sm font-medium')} onClick={() => onNode(version.id)}>
         <GitBranch size={15}/>{version.title}
       </button> : <p>{versionName(run)}</p>}
-      {group ? <p className="text-ink-2">{commandName(run)} · {group.body.name}</p> : taskInstruction(task) && <p className="max-h-40 overflow-auto whitespace-pre-wrap text-ink-2">{taskInstruction(task)}</p>}
+      {group ? <p className="text-ink-2">{commandName(run)} · {group.body.name}</p> : taskInstruction(task) && (
+        taskInstruction(task).length > 180 ? (
+          <details className="text-ink-2">
+            <summary className="cursor-pointer hover:text-ink">
+              <span className="line-clamp-1 inline">{taskInstruction(task).slice(0, 140)}…</span>
+            </summary>
+            <p className="mt-1.5 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-inset p-2.5 text-xs">{taskInstruction(task)}</p>
+          </details>
+        ) : <p className="text-ink-2">{taskInstruction(task)}</p>
+      )}
       {task.summary && !(task.state==='done' && scores.length && task.summary.startsWith('Measured ')) && <p className={cn('max-h-48 overflow-auto whitespace-pre-wrap',
         task.state === 'failed' && 'text-red', task.state === 'unknown' && 'text-orange')}>{taskResult(task)}</p>}
       {task.state === 'unknown' && <p className="text-orange">请先核实原作业是否退出，避免重复启动。</p>}
       <div className="flex flex-wrap gap-2 pt-1">
         <Button size="sm" onClick={() => { onSelectRun(null); onReference([task.id], ask, runObservation(run)); }}><AtSign size={14}/>引用到 Lead</Button>
         <Button size="sm" variant="outline" onClick={() => onTask(task.id)}><ListChecks size={14}/>任务详情</Button>
-        <Button size="sm" variant="outline" disabled={!files.length} onClick={() => onArtifacts(task.id)}><File size={14}/>成果 {files.length}</Button>
+        {!!files.length && <Button size="sm" variant="outline" onClick={() => onArtifacts(task.id)}><File size={14}/>登记成果 {files.length}</Button>}
       </div>
       {!!files.length && <button className={cn(link, 'line-clamp-2 text-xs')} onClick={() => onArtifacts(task.id)}>
         {files.map(f => f.body.label || f.body.name).join('、')}
       </button>}
     </div>
 
+    {!isDemo && client && !client.preview && <LiveRunBoard task={task} client={client}/>}
     {!isDemo && client && !client.preview && <LiveOutput task={task} client={client}/>}
 
     {attempts.length > 1 && <section className="border-t border-line pt-4">
@@ -267,7 +313,7 @@ function RunDetails({ run, data, actions, now }: { run: RunRecord; data: ReturnT
         {group && <><dt>实验组</dt><dd>{group.body.name}<code className="block text-xs text-ink-3">{group.id}</code></dd></>}
         <dt>来源</dt><dd>{task.origin === 'human' ? '用户' : task.origin ? taskLink(task.origin) : '未记录'}</dd>
         <dt>执行命令</dt><dd className="font-mono">{String(request.command || '未记录')}</dd>
-        <dt>运行机器</dt><dd>{String(request.target || '未记录')}</dd>
+        <dt>运行机器</dt><dd>{request.target === 'local' ? '本机' : String(request.target || '未记录')}</dd>
         <dt>设备</dt><dd>{task.devices.length ? 'GPU ' + task.devices.join('、') :
           Number(request.gpus) > 0 ? `申请 ${request.gpus} 张 GPU` : 'CPU'}</dd>
         {!!task.devices.length&&<><dt>GPU 费用估算</dt><dd>{spend.cost==null?'未知':'$'+spend.cost.toFixed(4)+' · 每卡时 $'+task.usage.gpu_hourly_usd}</dd></>}
@@ -339,94 +385,25 @@ function LiveOutput({ task, client }: LiveProps) {
     if (el && following.current) el.scrollTop = el.scrollHeight;
   }, [data?.stdout, data?.stderr]);
 
-  const images = data?.files.filter(f => f.kind === 'image') ?? [];
-  const others = data?.files.filter(f => f.kind !== 'image') ?? [];
-  return <>
-    <section className="space-y-2 border-t border-line pt-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-heading-14">实时输出</h3>
-        {error && <span role="status" className="text-xs text-orange">暂时无法读取输出</span>}
+  return (
+    <details open={running} className="rounded-lg border border-line bg-surface">
+      <summary className="flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-heading-14">
+        <span>实时终端输出</span>
+        {error && <span role="status" className="text-xs font-normal text-orange">暂时无法读取输出</span>}
+      </summary>
+      <div className="border-t border-line p-3">
+        <div ref={terminal} tabIndex={0} role="region" aria-label="运行日志"
+          onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
+          className="max-h-64 overflow-auto overscroll-contain rounded-control border border-line bg-inset p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap">
+          {data?.stdout}
+          {data?.stderr && <div className={cn('text-red', data.stdout && 'mt-2 border-t border-line pt-2')}>
+            <span className="block text-[11px] text-ink-3">stderr</span>{data.stderr}
+          </div>}
+          {!data?.stdout && !data?.stderr && !error && <span className="text-ink-3">
+            {running || state === 'queued' ? '等待输出…' : data ? '暂无输出' : '读取中…'}
+          </span>}
+        </div>
       </div>
-      <div ref={terminal} tabIndex={0} role="region" aria-label="运行日志"
-        onScroll={({ currentTarget: el }) => { following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
-        className="max-h-72 overflow-auto overscroll-contain rounded-control border border-line bg-inset p-2.5 font-mono text-xs leading-5 whitespace-pre-wrap">
-        {data?.stdout}
-        {data?.stderr && <div className={cn('text-red', data.stdout && 'mt-2 border-t border-line pt-2')}>
-          <span className="block text-[11px] text-ink-3">stderr</span>{data.stderr}
-        </div>}
-        {!data?.stdout && !data?.stderr && !error && <span className="text-ink-3">
-          {running || state === 'queued' ? '等待输出…' : data ? '暂无输出' : '读取中…'}
-        </span>}
-      </div>
-    </section>
-    {!!data?.files.length && <section className="space-y-2">
-      <h3 className="text-heading-14">实时产物 · {data.files.length}</h3>
-      {!!images.length && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        {images.map(file => <RunFilePreview key={file.path} file={file} task={task} client={client}/>)}
-      </div>}
-      {!!others.length && <ul className="divide-y divide-line-soft text-xs">
-        {others.map(file => <li key={file.path}><RunFilePreview file={file} task={task} client={client}/></li>)}
-      </ul>}
-    </section>}
-  </>;
-}
-
-function RunFilePreview({ task, client, file }: LiveProps & { file: LiveRunFile }) {
-  const [content, setContent] = useState<string | null>();
-  const [open, setOpen] = useState(false);
-  const { mission, id } = task;
-  const { path, mtime, name, size, kind } = file;
-  const image = kind === 'image';
-  const readable = (kind === 'text' || kind === 'json') && size <= 1024 ** 2;
-  const load = image || (readable && open);
-  useEffect(() => {
-    if (!load) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    client.runFileBlob(mission, id, path, signal).then(async blob => {
-      if (image) {
-        if (!signal.aborted) setContent(URL.createObjectURL(blob));
-      } else {
-        const text = await blob.text();
-        if (!signal.aborted) setContent(text);
-      }
-    }).catch(() => {
-      if (!signal.aborted) setContent(null);
-    });
-    return () => controller.abort();
-  }, [client, mission, id, path, mtime, load, image]);
-
-  useEffect(() => () => { if (image && content) URL.revokeObjectURL(content); }, [image, content]);
-
-  const placeholder = content === null ? '无法预览' : '读取中…';
-  if (!image) return <>
-    <button type="button" disabled={!readable} aria-expanded={readable ? open : undefined} title={path}
-      onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 py-1.5 text-left enabled:hover:text-accent-ink">
-      <File size={14} className="shrink-0 text-ink-3"/>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{name}</span>
-        {file.relpath !== name && <span className="block truncate text-ink-3">{file.relpath}</span>}
-      </span>
-      <span className="shrink-0 text-ink-2">{size < 1024 ? size + ' B' :
-        size < 1024 ** 2 ? (size / 1024).toFixed(1) + ' KB' : (size / 1024 ** 2).toFixed(1) + ' MB'}</span>
-      {readable && <ChevronRight size={12} className={open ? 'rotate-90' : ''}/>}
-    </button>
-    {open && readable && <pre className="mb-2 max-h-48 overflow-auto rounded bg-inset p-2 whitespace-pre-wrap">{content ?? placeholder}</pre>}
-  </>;
-
-  const url = content;
-  return <>
-    <button type="button" disabled={!url} onClick={() => setOpen(true)} title={file.relpath} aria-haspopup="dialog"
-      className="min-w-0 overflow-hidden rounded-control border border-line text-left enabled:cursor-zoom-in enabled:hover:border-ink-3">
-      <span className="grid aspect-[4/3] place-items-center overflow-hidden bg-inset text-xs text-ink-3">
-        {url ? <img src={url} alt="" className="size-full min-h-0 object-contain"/> : placeholder}
-      </span>
-      <span className="block truncate px-2 py-1 text-xs text-ink-2">{name}</span>
-    </button>
-    {open && <Surface full open title={name} onClose={() => setOpen(false)}>
-      <div className="mx-auto flex min-h-0 justify-center">
-        {url ? <img src={url} alt={name} className="max-h-[80dvh] object-contain"/> : '无法预览'}
-      </div>
-    </Surface>}
-  </>;
+    </details>
+  );
 }

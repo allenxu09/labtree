@@ -62,6 +62,9 @@
 .lt-select-popup .lt-option {
   padding: 7px 10px; gap: 9px; min-height: 34px; line-height: 20px; border-radius: 6px;
 }
+.lt-select-popup .lt-option > span:first-of-type {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .lt-select-popup .lt-option[data-selected] { font-weight: 500; }
 .lt-select-popup .lt-option[data-highlighted] .lt-select-count { background: var(--surface); }
 .lt-select-popup .lt-option[data-disabled] { color: var(--ink-3); cursor: not-allowed; }
@@ -79,6 +82,7 @@
 }
 .lt-modal { width: min(440px,calc(100vw - 32px)); max-height: 88dvh; border-radius: 12px; left: 50%; top: 50%; translate: -50% -50%; }
 .lt-sheet { inset: 0 0 0 auto; width: min(448px,100vw); }
+.lt-sheet-wide { width: min(1040px, 94vw); }
 .lt-full { width: 100vw; }
 .lt-modal:is([data-starting-style],[data-ending-style]),
 :is(.lt-hint,.lt-popup):is([data-starting-style],[data-ending-style]) { opacity: 0; transform: translateY(3px) scale(.98); }
@@ -114,7 +118,7 @@
 }
 .no-motion .lt-skeleton { animation:none; }
 .lt-page-link[aria-current] { background: transparent; }
-.lt-full > :last-child:not(.lt-chat) { max-width: 860px; }
+.lt-full > :last-child:not(.lt-chat) { max-width: 1440px; }
 @media(max-width:640px) {
   .lt-sheet:not(.lt-full):has(textarea) { height: 92dvh; }
 }

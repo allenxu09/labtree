@@ -13,6 +13,8 @@ import { Button } from '../ui/button';
 import { EmptyState, Input, SelectField } from '../ui/controls';
 import { Surface } from '../ui/layers';
 import { ArtifactViewer } from './ArtifactViewer';
+import { LiveRunBoard } from './LiveRunBoard';
+import { pickDistinctOutputRuns, runOutputLabel } from '../../autonomy/liveArtifacts';
 
 interface ArtifactsViewProps {
   snapshot: MissionSnapshot;
@@ -46,7 +48,13 @@ export function ArtifactsView({ snapshot, nodes, client, isDemo, initialRun: run
   const [selected, setSelected] = useState('');
   const [other, setOther] = useState('');
   const [full, setFull] = useState(false);
+  const [liveRunId, setLiveRunId] = useState(run ?? '');
   const panel = useRef<HTMLDivElement>(null);
+  const visualRuns = useMemo(() => pickDistinctOutputRuns(snapshot.tasks), [snapshot.tasks]);
+  const activeVisualRun = (run ? snapshot.tasks.find(t => t.kind === 'run' && t.id === run) : undefined)
+    ?? visualRuns.find(r => r.id === liveRunId)
+    ?? visualRuns[0]
+    ?? null;
   const active = revisions.get(selected);
   const versions = active ? series.get(active.series)! : [];
   const canView = isDemo ? active?.event.body.demo_content != null : !!client;
@@ -74,11 +82,18 @@ export function ArtifactsView({ snapshot, nodes, client, isDemo, initialRun: run
     });
   }
 
-  return <section aria-label="成果" className="@container min-w-0 px-4 pt-5 pb-8 sm:px-6">
+  return <section aria-label="成果" className="@container mx-auto max-w-[1440px] min-w-0 space-y-6 px-4 pt-5 pb-8 sm:px-6">
+    <div>
     <div className="mb-4 flex flex-wrap items-center gap-2">
       <h1 className="text-heading-18">成果</h1>
       <span role="status" className="mr-auto text-copy-13 tabular-nums text-ink-2">
-        {run || query.trim() || node !== '*' ? '匹配 ' + matches.length + ' 项' : series.size + ' 项 · ' + revisions.size + ' 个文件版本'}
+        {run || query.trim() || node !== '*'
+          ? '匹配 ' + matches.length + ' 项'
+          : series.size > 0
+            ? series.size + ' 项 · ' + revisions.size + ' 个文件版本'
+            : activeVisualRun
+              ? visualRuns.length + ' 个运行产物目录'
+              : '0 项 · 0 个文件版本'}
       </span>
       {run && <Button variant="secondary" size="sm" onClick={() => setRun(null)} aria-label="清除来源运行筛选">
         仅看此次运行{runTask && ' · ' + formatUnixTime(runTask.started ?? runTask.created)}<X size={13}/>
@@ -93,7 +108,7 @@ export function ArtifactsView({ snapshot, nodes, client, isDemo, initialRun: run
           options={[{ value: '*', label: '全部方案' }, ...sources.map(id => ({ value: id ?? '', label: nodeName(id) }))]}/>
       </>}
     </div>
-    <div className="overflow-hidden rounded-control border border-line bg-surface">
+    {(matches.length > 0 || series.size > 0 || !activeVisualRun) && <div className="overflow-hidden rounded-control border border-line bg-surface">
       {matches.length ? <>
         <div aria-hidden className={cn(columns, 'min-h-9 border-b border-line bg-inset text-copy-13 text-ink-2')}>
           <span>文件</span><span className="hidden @xl:block">来源方案</span>
@@ -130,9 +145,38 @@ export function ArtifactsView({ snapshot, nodes, client, isDemo, initialRun: run
       }>没有符合条件的成果</EmptyState> : <EmptyState icon={<Inbox size={20}/>}>
         当前目标暂无成果。任务完成后，登记的文件会显示在这里。
       </EmptyState>}
+    </div>}
     </div>
 
-    <Surface sheet full={full} title={active ? nameOf(active) : '成果详情'} open={!!active} onClose={() => openVersion('')}
+    {activeVisualRun && client && !isDemo && !client.preview && (
+      <section aria-label="实验运行产物" className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-heading-16">实验运行产出画廊</h2>
+          {visualRuns.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visualRuns.slice(0, 8).map(r => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setLiveRunId(r.id)}
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                    activeVisualRun.id === r.id
+                      ? 'border-ink bg-ink text-surface'
+                      : 'border-line bg-surface text-ink-2 hover:bg-hover hover:text-ink',
+                  )}
+                >
+                  {runOutputLabel(r)}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <LiveRunBoard key={activeVisualRun.id} task={activeVisualRun} client={client} onOpenRun={onRun} />
+      </section>
+    )}
+
+    <Surface sheet wide full={full} title={active ? nameOf(active) : '成果详情'} open={!!active} onClose={() => openVersion('')}
       actions={<Button aria-label={full ? '退出全屏' : '全屏预览'} size="icon" variant="ghost" onClick={() => setFull(v => !v)}>
         {full ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
       </Button>}>

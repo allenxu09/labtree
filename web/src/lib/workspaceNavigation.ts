@@ -20,7 +20,7 @@ export function workspaceNavigation(index: AutonomyIndexResponse, snapshot: Miss
         tasks.some(t => t.kind === 'run' || t.devices.length || isPendingTask(t))) more.push('compute');
     if (index.preview_plan?.mission === snapshot.mission.id ||
         events.some(e => ['protocol', 'checkpoint', 'score', 'batch'].includes(e.kind))) more.push('evaluations');
-    if (events.some(e => e.kind === 'artifact')) more.push('artifacts');
+    if (events.some(e => e.kind === 'artifact') || tasks.some(t => t.kind === 'run')) more.push('artifacts');
   }
   if (state && (state.config.paper_claims?.length || (paper && [
     paper.claims, paper.links, paper.sections, paper.pdfs, paper.artifacts, paper.figures, paper.deliverables,

@@ -426,12 +426,16 @@ def turn(store, db, mid, text, question, task, *, first=False):
         "autonomous mode, use labtree mode autonomous (or labtree explore '<goal>' --mode autonomous --background)."
     )
     chunks.append(
-        "Answer directly in the user's language in plain, human words — lead with a 2–3 sentence verdict "
-        "(what improved, what broke, what to decide next). Keep every reply and experiment summary short and "
-        "scannable (target under ~400 words; no walls of text, no LaTeX formulas, no dense logP/statistical "
-        "jargon tables in chat — save full tables to a file and link it). When reporting visual results or plots, "
-        "embed the key comparison image(s) inline with ![caption](relative/path.png) so the user can view and "
-        "click-zoom them directly in chat. " + autonomy_rule + " Respect worker_rules and limits. "
+        "Answer directly in the user's language with strict quantified limits: "
+        "lead with 1 headline sentence (<= 35 Chinese chars), then <= 4 numbered points (1. 2. 3., each <= 45 chars), "
+        "total <= 220 Chinese chars for routine updates (save full tables to a file and link it; no walls of text, "
+        "no LaTeX formulas, no raw snake_case identifiers mashed into Chinese prose). "
+        "Strict single-line title limits: goal <= 18 chars, version --title <= 14 chars (keep version code in node ID "
+        "like v7-distill, concise name only in title — no '+' chains or long parentheticals), run --label <= 16 chars "
+        "(no SSH commands, paths, or PIDs). "
+        "When reporting visual results or plots, embed key comparison images inline with ![caption](relative/path.png) "
+        "and write structured progress.json / loss-curve JSON / per-case metadata JSON so LabTree renders charts "
+        "and side-by-side comparison cards automatically. " + autonomy_rule + " Respect worker_rules and limits. "
         "Launch every authorized local experiment, probe, benchmark, training or rendering script through the "
         "bound CLI so users see live logs and rendered images. "
         'Use labtree run --version <node> --label "<short title>" --out <output_dir> --inplace --wait -- <command...> '

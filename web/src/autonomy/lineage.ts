@@ -432,18 +432,110 @@ export function recordTime(node: Pick<AutonomyNode,'curve_summary'|'updated_at'>
 export function shortGoalTitle(goal: string, max = 42): { title: string; hasDetail: boolean } {
   const full = goal.trim();
   let title = full.split(/[\r\n]/, 1)[0].trimEnd();
+  // Strip verbose parenthetical notes (e.g. "(ssh -p ...)" or "（Astra 交互式...）") when they blow up the title
+  const stripped = title.replace(/\s*[（(][^）)]{10,}[）)]/g, '').trim();
+  if (stripped.length >= 6) title = stripped;
   const chars = Array.from(title);
   if (chars.length > max) {
-    const cut = chars.findIndex((c, i) => i >= 10 && i <= max && '：:。；;（('.includes(c));
-    title = cut < 0 ? chars.slice(0, max).join('') + '…' : chars.slice(0, cut).join('').trimEnd();
+    const cut = chars.findIndex((c, i) => i >= 8 && i <= max && '：:。；;，,（('.includes(c));
+    title = cut < 0 ? chars.slice(0, max).join('').trimEnd() + '…' : chars.slice(0, cut).join('').trimEnd();
   }
-  return { title, hasDetail: title !== full };
+  title = title.replace(/[：:，,；;\s]+$/, '');
+  return { title: title || full.slice(0, max), hasDetail: title !== full };
+}
+
+export function goalCodeMap(missions: { id: string; created: number }[]): Map<string, string> {
+  const ordered = [...missions].sort((a, b) => a.created - b.created);
+  return new Map(ordered.map((m, i) => [m.id, `G${i + 1}`]));
+}
+
+export function goalOptionLabel(
+  missions: { id: string; created: number }[],
+  mission: { id: string; spec: { goal: string } },
+  max = 28,
+): string {
+  const code = goalCodeMap(missions).get(mission.id);
+  const { title } = shortGoalTitle(mission.spec.goal, max);
+  return code ? `${code} · ${title}` : title;
+}
+
+export function parseStructuredPoints(text: string): { lead: string; items: { num: string; text: string }[] } {
+  const cleaned = text.trim();
+  if (!cleaned) return { lead: '', items: [] };
+  // Split inline or multi-line numbered markers: "1) ", "2) ", "(1) ", "（1）", or line-start "1. "
+  const marker = /(?:^|[\r\n]+|(?<=[：:。；;]))\s*(?:[（(](\d{1,2})[）)]|(\d{1,2})[)）.]\s+)/g;
+  const matches = [...cleaned.matchAll(marker)];
+  if (matches.length < 2) {
+    return { lead: cleaned, items: [] };
+  }
+  const lead = cleaned.slice(0, matches[0].index ?? 0).replace(/[：:\s]+$/, '').trim();
+  const items: { num: string; text: string }[] = [];
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const start = (m.index ?? 0) + m[0].length;
+    const end = i + 1 < matches.length ? (matches[i + 1].index ?? cleaned.length) : cleaned.length;
+    const rawNum = m[1] || m[2] || String(i + 1);
+    const body = cleaned.slice(start, end).trim().replace(/[；;]+$/, '');
+    if (body) items.push({ num: rawNum.padStart(2, '0'), text: body });
+  }
+  return { lead, items };
 }
 
 export function versionCaption(title: string) {
   const match = title.match(/^(v\d+[a-z]?)\s*[·:：-]\s*(.+)$/i);
   const name = match?.[2] ?? title;
   return { tag: match?.[1], name: name.replace(/\s*\(\d{4}\.\d{4,}\)/g, '') };
+}
+
+export function compactVersion(title: string, id?: string): { tag?: string; code: string; name: string; fullName: string } {
+  const cleaned = title.replace(/\s*\(\d{4}\.\d{4,}\)/g, '').trim();
+  // Match "v7 · xxx", "v7: xxx", "v7 整合蒸馏版 · 12 类...", "v7 造样分片 S6 · ..."
+  const explicit = cleaned.match(/^(v\d+[a-z]?)\s*[·:：-]\s*(.+)$/i);
+  const spaced = !explicit ? cleaned.match(/^(v\d+[a-z]?)\s+(.+)$/i) : null;
+  const idTag = id?.match(/^(v\d+[a-z]?)(?:[-_]|$)/i)?.[1];
+  const tag = explicit?.[1] ?? spaced?.[1] ?? idTag;
+  const fullName = (explicit?.[2] ?? spaced?.[2] ?? cleaned).trim();
+  let short = fullName
+    .split(/\s+[·|]\s+/, 1)[0]
+    .replace(/\s*[（(][^）)]{6,}[）)]/g, '')
+    .split(/\s+\+\s+/, 1)[0]
+    .trim();
+  if (!short) short = fullName;
+  const chars = Array.from(short);
+  if (chars.length > 18) short = chars.slice(0, 18).join('').trimEnd() + '…';
+  const code = id || tag || '';
+  return { tag, code, name: short, fullName };
+}
+
+export function compactRunLabel(raw: string, max = 22): string {
+  const first = raw.trim().split(/[\r\n]/, 1)[0].trim();
+  if (!first) return '未命名运行';
+  const cleaned = first
+    .replace(/\s*[（(][^）)]{6,}[）)]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(cleaned);
+  if (chars.length <= max) return cleaned;
+  const cut = chars.findIndex((c, i) => i >= 8 && i <= max && '：:，,。；;（('.includes(c));
+  return cut > 0 ? chars.slice(0, cut).join('').trimEnd() : chars.slice(0, max).join('').trimEnd() + '…';
+}
+
+export function humanizeRunSummary(summary: string | null | undefined, state: TaskState): string {
+  const raw = (summary ?? '').trim();
+  if (!raw) {
+    if (state === 'running' || state === 'starting') return '运行中…';
+    if (state === 'done') return '已完成';
+    if (state === 'queued') return '排队等待';
+    return '—';
+  }
+  if (/^timeout$/i.test(raw)) return '运行超时';
+  const exitMatch = raw.match(/Job exited with (\d+)/i);
+  if (exitMatch) return `异常退出 (码 ${exitMatch[1]})`;
+  const completedMatch = raw.match(/^Completed,\s*(\d+)\s*outputs?$/i);
+  if (completedMatch) return Number(completedMatch[1]) > 0 ? `已完成 · ${completedMatch[1]} 项产物` : '已完成';
+  if (/^cancelled$/i.test(raw)) return '已取消';
+  if (/^interrupted$/i.test(raw)) return '已中断';
+  return compactRunLabel(raw, 24);
 }
 
 // Old replies can refer to versions no longer present in this project. Never replace

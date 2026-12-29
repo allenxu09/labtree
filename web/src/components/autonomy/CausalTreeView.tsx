@@ -25,6 +25,9 @@ import {
 } from 'lucide-react';
 import type { AutonomyClient } from '../../autonomy/client';
 import {
+  compactRunLabel,
+  compactVersion,
+  humanizeRunSummary,
   nodesForGoal,
   computeFeedbackImpact,
   formatUnixTime,
@@ -103,6 +106,7 @@ function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
   const change = node.bet || node.verdict;
   const contributions = Object.keys(node.contributions ?? {}).filter(id=>id!==node.parent && id!==node.id).length;
   const rebuttals = notes.filter(n=>n.rebuttal).length;
+  const cap = compactVersion(node.title, node.id);
 
   return (
     <div style={{width:CARD_WIDTH}} className={cn(
@@ -115,10 +119,10 @@ function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
       <Handle type="target" position={Position.Top} className="!size-2 !border-line-strong !bg-surface" />
       <Handle type="source" position={Position.Bottom} className="!size-2 !border-line-strong !bg-surface" />
       <div className="flex items-center justify-between gap-2">
-        <span title={node.id} className="truncate font-mono text-xs text-ink-2">{node.id}</span>
+        <span title={node.id} className="truncate rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-2">{node.id}</span>
         <StatusPill className="shrink-0 text-xs" tone={status.tone}>{status.label}</StatusPill>
       </div>
-      <div title={node.title} className="mt-2 line-clamp-2 break-words text-sm font-semibold leading-5 text-ink">{node.title}</div>
+      <div title={node.title} className="mt-2 truncate text-sm font-semibold leading-5 text-ink">{cap.name}</div>
       {change && <p title={change} className="mt-1 truncate text-[13px] leading-5 text-ink-2">{change}</p>}
       <div className="mt-2 border-t border-line-soft pt-2">
         {metric ? <MetricRow metric={metric}/> :
@@ -567,12 +571,22 @@ export function CausalTreeView({
                   <div className="flex flex-col gap-3 pb-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <code className="block truncate text-xs text-ink-2">{selectedSummary.node.id}</code>
-                        <h3 className="mt-1 break-words text-heading-14 text-ink">{selectedSummary.node.title}</h3>
+                        <code className="inline-block rounded bg-inset px-1.5 py-0.5 text-xs text-ink-2">{selectedSummary.node.id}</code>
+                        <h3 className="mt-1.5 break-words text-heading-14 text-ink" title={selectedSummary.node.title}>
+                          {compactVersion(selectedSummary.node.title, selectedSummary.node.id).name}
+                        </h3>
                       </div>
                       <StatusPill className="shrink-0" tone={selectedSummary.status.tone}>{selectedSummary.status.label}</StatusPill>
                     </div>
                     <div className="flex flex-wrap gap-2 empty:hidden">
+                      {onRun && selectedSummary.tasks.some(t => t.kind === 'run') && (
+                        <Button size="sm" onClick={() => {
+                          const latestRun = [...selectedSummary.tasks].reverse().find(t => t.kind === 'run');
+                          if (latestRun) onRun(latestRun.id);
+                        }}>
+                          看产物与进度
+                        </Button>
+                      )}
                       {onResearch && <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'charts')}>
                         <ChartLine size={14}/>看曲线
                       </Button>}
@@ -581,10 +595,19 @@ export function CausalTreeView({
                         <MessageSquarePlus size={14}/>带入对话
                       </Button>}
                     </div>
-                    {selectedSummary.node.bet && <div>
-                      <h4 className="mb-1 text-[13px] font-medium">实验假设</h4>
-                      <MarkdownView text={selectedSummary.node.bet}/>
-                    </div>}
+                    {selectedSummary.node.bet && (
+                      selectedSummary.node.bet.length > 90 ? (
+                        <details className="rounded-md bg-inset p-2.5 text-copy-13">
+                          <summary className="cursor-pointer font-medium text-ink">
+                            实验假设 · <span className="font-normal text-ink-2">{compactRunLabel(selectedSummary.node.bet, 28)}</span>
+                          </summary>
+                          <div className="mt-2"><MarkdownView text={selectedSummary.node.bet}/></div>
+                        </details>
+                      ) : <div>
+                        <h4 className="mb-1 text-xs font-medium text-ink-3">实验假设</h4>
+                        <MarkdownView text={selectedSummary.node.bet}/>
+                      </div>
+                    )}
                     {(selectedParent || selectedSummary.metric) && <div className="space-y-2 rounded-md border border-line bg-page p-3">
                       {selectedParent && <button title={selectedParent.title} className="block max-w-full truncate text-[13px] text-ink-2 hover:underline" onClick={() => {
                         if(!scopedNodes.includes(selectedParent))setMissionOnly(false);
@@ -608,18 +631,33 @@ export function CausalTreeView({
                         </div>)}
                       </details>}
                     </div>}
-                    {selectedSummary.node.verdict && <div>
-                      <h4 className="mb-1 text-[13px] font-medium">实验结论</h4>
-                      <MarkdownView text={selectedSummary.node.verdict}/>
-                    </div>}
-                    {Object.keys(selectedSummary.node.contributions || {}).length > 0 && (
-                      <div className="flex flex-col gap-1 text-accent-ink">
-                        {Object.entries(selectedSummary.node.contributions || {}).map(([src, desc]) => (
-                          <span key={src}>
-                            贡献来源 <code className="font-mono">{src}</code>：{desc}
-                          </span>
-                        ))}
+                    {selectedSummary.node.verdict && (
+                      selectedSummary.node.verdict.length > 90 ? (
+                        <details className="rounded-md bg-inset p-2.5 text-copy-13">
+                          <summary className="cursor-pointer font-medium text-ink">
+                            实验结论 · <span className="font-normal text-ink-2">{compactRunLabel(selectedSummary.node.verdict, 28)}</span>
+                          </summary>
+                          <div className="mt-2"><MarkdownView text={selectedSummary.node.verdict}/></div>
+                        </details>
+                      ) : <div>
+                        <h4 className="mb-1 text-xs font-medium text-ink-3">实验结论</h4>
+                        <MarkdownView text={selectedSummary.node.verdict}/>
                       </div>
+                    )}
+                    {Object.keys(selectedSummary.node.contributions || {}).length > 0 && (
+                      <details className="rounded-md bg-inset p-2.5 text-xs text-ink-2">
+                        <summary className="cursor-pointer font-medium text-accent-ink">
+                          融合 {Object.keys(selectedSummary.node.contributions || {}).length} 个上游版本
+                        </summary>
+                        <div className="mt-2 flex flex-col gap-1.5">
+                          {Object.entries(selectedSummary.node.contributions || {}).map(([src, desc]) => (
+                            <div key={src} className="flex items-start gap-1.5">
+                              <code className="shrink-0 rounded bg-surface px-1 py-0.5 font-mono text-[11px] text-ink">{src}</code>
+                              <span className="min-w-0 flex-1">{compactRunLabel(desc, 36)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
                     )}
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {onResearch && imported && <Button variant="outline" size="sm" onClick={()=>onResearch(selectedSummary.node.id,'overview')}>实验记录</Button>}
@@ -660,18 +698,25 @@ export function CausalTreeView({
                   {selectedSummary.tasks.length>0 && <div className="flex flex-col gap-2 py-4">
                     <div className="font-medium text-ink">运行记录 ({selectedSummary.tasks.length})</div>
                     <div className="divide-y divide-line-soft">
-                        {selectedSummary.tasks.map((t) => (
+                        {[...selectedSummary.tasks].reverse().map((t, idx) => (
                           <button key={t.id} type="button"
-                            className="flex w-full flex-col gap-0.5 py-2 text-left hover:bg-inset"
+                            className="flex w-full flex-col gap-1 py-2 text-left text-xs hover:bg-inset"
                             onClick={() => t.kind === 'run' && onRun ? onRun(t.id) : onTask(t.id)}>
-                            <span className="flex items-center justify-between gap-2">
-                              <span className="font-mono text-ink">{t.id}</span>
+                            <span className="flex items-center gap-2">
+                              <span className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink-2">
+                                #{selectedSummary.tasks.length - idx}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                                {compactRunLabel(taskInstruction(t) || t.id, 20)}
+                              </span>
                               <StatusPill tone={TASK_STATE_META[t.state].tone}>
                                 {TASK_STATE_META[t.state].label}
                               </StatusPill>
                             </span>
-                            <span className="text-ink-2">{taskResult(t) || taskInstruction(t) || '—'}</span>
-                            <span className="font-mono text-ink-3">{formatUnixTime(t.ended || t.started || t.created)}</span>
+                            <span className="flex items-center justify-between gap-2 text-ink-3">
+                              <span className="truncate">{t.kind === 'run' ? humanizeRunSummary(t.summary, t.state) : compactRunLabel(taskResult(t) || '—', 24)}</span>
+                              <span className="shrink-0 font-mono tabular-nums">{formatUnixTime(t.ended || t.started || t.created)}</span>
+                            </span>
                           </button>
                         ))}
                       </div>
