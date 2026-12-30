@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronRight, Pause, Play, Square } from 'lucide-react';
 import { firstMetric, goalStream, taskInstruction, taskResult } from '../../autonomy/activity';
 import type { AutonomyClient } from '../../autonomy/client';
-import { buildNodeSummaries, compactVersion, formatUnixTime, isPendingTask, MISSION_STATE_META, parseStructuredPoints, runProgress, shortGoalTitle, TASK_STATE_META } from '../../autonomy/lineage';
+import { buildNodeSummaries, compactVersion, formatUnixTime, groupMajorVersions, isPendingTask, MISSION_STATE_META, parseStructuredPoints, runProgress, shortGoalTitle, TASK_STATE_META } from '../../autonomy/lineage';
 import type { AutonomyCommand, AutonomyNode, ControlAction, DecisionBody, JournalEvent, MissionSnapshot, TaskContextResponse } from '../../autonomy/types';
 import type { Conversations } from '../../autonomy/useConversations';
 import { cn } from '../../lib/utils';
@@ -300,32 +300,65 @@ export function PulseView({
       onControl={preview ? undefined : onControl} onSendMessage={send}/>}
 
     <section aria-label="关联版本">
-      <header className="mb-2 flex items-center justify-between gap-2">
-        <h2 className="text-heading-14">关联版本 · {routes.length}</h2>
-        {onEvaluations && <Button size="sm" variant="ghost" onClick={onEvaluations}>评测矩阵<ChevronRight size={14}/></Button>}
-      </header>
-      <div className="divide-y divide-line rounded-lg border border-line bg-surface text-copy-13">
-        {!routes.length && <p className="p-4 text-ink-2">暂无关联版本</p>}
-        {routes.map(({node, status, scores, artifacts}, idx) => {
+      {(() => {
+        const routeById = new Map(routes.map(r => [r.node.id, r]));
+        const groups = groupMajorVersions(routes.map(r => r.node));
+        const renderRouteRow = (node: AutonomyNode, idx: number, nested = false) => {
+          const entry = routeById.get(node.id);
+          if (!entry) return null;
+          const { status, scores, artifacts } = entry;
           const score = scores.at(-1)?.body;
           const cap = compactVersion(node.title, node.id);
           const evidence = [firstMetric(score), score?.text || node.verdict || artifacts.at(-1)?.body.name, runProgress(node)].filter(Boolean).join(' · ');
-          return <div key={node.id} className="flex items-center gap-3 px-4 py-3">
-            <span className="w-8 shrink-0 rounded bg-inset py-0.5 text-center font-mono text-[11px] font-medium tabular-nums text-ink-2">
-              {cap.tag || String(idx + 1).padStart(2, '0')}
-            </span>
+          const hasCurves = Boolean(node.metrics_source || (node.curve_summary?.runs ?? 0) > 0);
+          return <div key={node.id} className={cn('flex items-center gap-3 px-4 py-3', nested && 'bg-page/60 py-2 pl-10 text-xs')}>
+            {!nested && (
+              <span className="w-8 shrink-0 rounded bg-inset py-0.5 text-center font-mono text-[11px] font-medium tabular-nums text-ink-2">
+                {cap.tag || String(idx + 1).padStart(2, '0')}
+              </span>
+            )}
             <button className="grid min-w-0 flex-1 gap-0.5 text-left hover:underline" onClick={() => onJumpToNode(node.id)}>
               <span className="flex min-w-0 items-center gap-2">
-                <span className="truncate font-medium text-ink" title={node.title}>{cap.name}</span>
+                <span className={cn('truncate text-ink', !nested && 'font-medium')} title={node.title}>{cap.name}</span>
                 <code className="hidden shrink-0 rounded bg-hover px-1.5 py-0.2 font-mono text-[11px] text-ink-3 sm:inline">{cap.code}</code>
               </span>
               {evidence && <span className="line-clamp-1 break-words text-xs text-ink-2">{evidence}</span>}
             </button>
-            {onViewExperiments && node.metrics_source && <Button size="sm" variant="ghost" onClick={() => onViewExperiments(node.id,'charts')}>曲线</Button>}
+            {onViewExperiments && hasCurves && <Button size="sm" variant="ghost" onClick={() => onViewExperiments(node.id,'charts')}>曲线</Button>}
             <StatusPill tone={status.tone}>{status.label}</StatusPill>
           </div>;
-        })}
-      </div>
+        };
+        return <>
+          <header className="mb-2 flex items-center justify-between gap-2">
+            <h2 className="text-heading-14">
+              关联版本 · {groups.length} 大版本
+              {routes.length > groups.length && (
+                <span className="ml-2 text-xs font-normal text-ink-3">共 {routes.length} 节点</span>
+              )}
+            </h2>
+            {onEvaluations && <Button size="sm" variant="ghost" onClick={onEvaluations}>评测矩阵<ChevronRight size={14}/></Button>}
+          </header>
+          <div className="divide-y divide-line rounded-lg border border-line bg-surface text-copy-13">
+            {!routes.length && <p className="p-4 text-ink-2">暂无关联版本</p>}
+            {groups.map(({ key, primary, children }, idx) => (
+              <div key={key}>
+                {renderRouteRow(primary, idx, false)}
+                {children.length > 0 && (
+                  <details className="group/sub border-t border-line-soft">
+                    <summary className="flex cursor-pointer list-none items-center gap-1.5 bg-page/40 px-4 py-1.5 pl-14 text-xs text-ink-3 hover:text-ink [&::-webkit-details-marker]:hidden">
+                      <ChevronRight size={12} className="shrink-0 transition-transform group-open/sub:rotate-90" />
+                      <span>{key} 子分支 · {children.length} 个（分片 / 引擎 / 审计）</span>
+                    </summary>
+                    <div className="divide-y divide-line-soft border-t border-line-soft">
+                      {children.map((child, ci) => renderRouteRow(child, ci, true))}
+                    </div>
+                  </details>
+                )}
+              </div>
+            ))}
+          </div>
+        </>;
+      })()}
     </section>
     {report !== null && <BriefDialog title="完整报告" wide close={() => setReport(null)}>
       {report ? <MarkdownView text={report}/> : <p role="status">正在生成报告…</p>}

@@ -25,8 +25,15 @@ function links(goal: MissionRow) {
 
 function linkedLabel(versions: AutonomyNode[]) {
   if (!versions.length) return '未关联版本';
-  const tags = versions.map(n=>versionCaption(n.title).tag);
-  return versions.length<=3 && tags.every(Boolean) ? '关联 '+tags.join('、') : '关联 '+versions.length+' 个版本';
+  const groups = groupMajorVersions(versions);
+  const keys = groups.map(g => g.key);
+  if (groups.length <= 3 && keys.every(k => /^v\d+/i.test(k))) {
+    const suffix = versions.length > groups.length ? `（${versions.length} 节点）` : '';
+    return '关联 ' + keys.join('、') + suffix;
+  }
+  return versions.length > groups.length
+    ? `关联 ${groups.length} 大版本（${versions.length} 节点）`
+    : `关联 ${versions.length} 个版本`;
 }
 
 function ChangeBadge({node}: {node: AutonomyNode}) {

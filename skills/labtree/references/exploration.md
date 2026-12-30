@@ -77,6 +77,16 @@ does not establish that a proposal passed. Recheck when the basis changes.
 These rules describe the action format. Choose the hypotheses and the order of
 experiments from the evidence.
 
+- **Fork scope (strict):** ONLY `fork` a new node for a distinct, evaluatable
+  major version or independent experimental hypothesis that will run training or
+  evaluation and produce measurable metrics or a `verdict` (typically 1–2 major
+  nodes per milestone). **Never** fork separate nodes for parallel data/render
+  shards (`s1..s12`), read-only code audits (`audit`/`check`), intermediate
+  engine/code prep (`engine`), or empty kickoff containers. Run read-only audits
+  concurrently with `edit: false` under the active major node, apply engine
+  edits directly on the target major node, and parallelize data-generation
+  shards inside one batched/parallel script or worker pool instead of forking N
+  nodes.
 - `idea.sources` holds only known event IDs. Leave it empty for an independent
   idea with no cited events. Put descriptions in `text`, `prediction` or `probe`.
 - Use `fork.idea` for the proposal ID. Choose a new `node`. Put an existing node

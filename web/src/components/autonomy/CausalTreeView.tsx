@@ -25,10 +25,10 @@ import {
 } from 'lucide-react';
 import type { AutonomyClient } from '../../autonomy/client';
 import {
+  collapseSubNodesForGraph,
   compactRunLabel,
   compactVersion,
   humanizeRunSummary,
-  isSubShardNode,
   nodesForGoal,
   computeFeedbackImpact,
   formatUnixTime,
@@ -78,6 +78,7 @@ interface CausalTreeViewProps {
 interface TreeNodeData extends Record<string, unknown> {
   summary: Iteration;
   onRun?: (id: string) => void;
+  collapsedCount?: number;
   selected: boolean;
   dimmed: boolean;
   causalHighlighted: boolean;
@@ -137,6 +138,7 @@ function CausalNodeCard({ data }: NodeProps<Node<TreeNodeData>>) {
           运行中 · {taskInstruction(activeRun) || activeRun.id}
         </button> : runningCount > 0 && <span className="bg-green-tint text-green">{runningCount} 运行中</span>}
         {contributions > 0 && <span className="bg-accent-tint text-accent-ink">+{contributions} 融合</span>}
+        {(data.collapsedCount ?? 0) > 0 && <span className="bg-inset text-ink-2">含 {data.collapsedCount} 子分支</span>}
         {ideas.size > 0 && <span className="bg-hover">{ideas.size} 想法</span>}
         {rebuttals > 0 && <span className="bg-hover">{rebuttals} 反驳</span>}
       </div>
@@ -155,6 +157,8 @@ function layoutGraph(
     causalNodes: Set<string> | null;
     comparePick: string | null;
     onRun?: (id: string) => void;
+    collapsedCountByNode?: Map<string, number>;
+    resolveVisible?: (id: string | null | undefined) => string | null;
   },
 ): { rfNodes: Node<TreeNodeData>[]; rfEdges: Edge[] } {
   const g = new dagre.graphlib.Graph();
@@ -162,18 +166,26 @@ function layoutGraph(
   g.setGraph({ rankdir: 'TB', ranksep: 48, nodesep: 36 });
 
   const idSet = new Set(nodes.map((n) => n.id));
+  const resolve = (id: string | null | undefined) => {
+    if (!id) return null;
+    if (idSet.has(id)) return id;
+    return opts.resolveVisible ? opts.resolveVisible(id) : null;
+  };
   for (const n of nodes) {
     g.setNode(n.id, { width: CARD_WIDTH, height: 184 });
   }
 
   const rfEdges: Edge[] = [];
+  const seenEdges = new Set<string>();
   for (const n of nodes) {
-    if (n.parent && idSet.has(n.parent)) {
-      g.setEdge(n.parent, n.id);
-      const isCausal = opts.causalNodes ? opts.causalNodes.has(n.parent) && opts.causalNodes.has(n.id) : false;
+    const parentTarget = resolve(n.parent);
+    if (parentTarget && parentTarget !== n.id && !seenEdges.has(`${parentTarget}->${n.id}`)) {
+      seenEdges.add(`${parentTarget}->${n.id}`);
+      g.setEdge(parentTarget, n.id);
+      const isCausal = opts.causalNodes ? opts.causalNodes.has(parentTarget) && opts.causalNodes.has(n.id) : false;
       rfEdges.push({
-        id: `p-${n.parent}-${n.id}`,
-        source: n.parent,
+        id: `p-${parentTarget}-${n.id}`,
+        source: parentTarget,
         target: n.id,
         type: 'smoothstep',
         markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: isCausal ? 'var(--accent)' : 'var(--ink-3)' },
@@ -185,16 +197,18 @@ function layoutGraph(
       });
     }
     for (const [srcId] of Object.entries(n.contributions || {})) {
-      if (!idSet.has(srcId) || srcId === n.parent || srcId === n.id) continue;
-      g.setEdge(srcId, n.id);
-      const isCausal = opts.causalNodes ? opts.causalNodes.has(srcId) && opts.causalNodes.has(n.id) : false;
+      const resolvedSrc = resolve(srcId);
+      if (!resolvedSrc || resolvedSrc === parentTarget || resolvedSrc === n.id || seenEdges.has(`${resolvedSrc}->${n.id}`)) continue;
+      seenEdges.add(`${resolvedSrc}->${n.id}`);
+      g.setEdge(resolvedSrc, n.id);
+      const isCausal = opts.causalNodes ? opts.causalNodes.has(resolvedSrc) && opts.causalNodes.has(n.id) : false;
       rfEdges.push({
-        id: `c-${srcId}-${n.id}`,
-        source: srcId,
+        id: `c-${resolvedSrc}-${n.id}`,
+        source: resolvedSrc,
         target: n.id,
         type: 'smoothstep',
         markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: 'var(--accent)' },
-        label: opts.selectedNodeId === n.id || opts.selectedNodeId === srcId ? '融合' : undefined,
+        label: opts.selectedNodeId === n.id || opts.selectedNodeId === resolvedSrc ? '融合' : undefined,
         labelStyle: { fill:'var(--accent-ink)', fontSize:11, fontWeight:500 },
         labelBgStyle: { fill:'var(--surface)', stroke:'var(--line)' },
         labelBgPadding: [7,4],
@@ -225,6 +239,7 @@ function layoutGraph(
       data: {
         summary,
         onRun: opts.onRun,
+        collapsedCount: opts.collapsedCountByNode?.get(n.id),
         selected: opts.selectedNodeId === n.id,
         dimmed,
         causalHighlighted: isCausal,
@@ -236,14 +251,14 @@ function layoutGraph(
   return { rfNodes, rfEdges };
 }
 
-function FitOnResize() {
+function FitOnResize({ count }: { count: number }) {
   const width=useViewportStore(state=>state.width);
   const {fitView}=useReactFlow();
   useEffect(()=>{
     if(!width)return;
-    const frame=requestAnimationFrame(()=>void fitView({padding:0.08,maxZoom:1}));
+    const frame=requestAnimationFrame(()=>void fitView({padding:0.12,maxZoom:1}));
     return ()=>cancelAnimationFrame(frame);
-  },[width,fitView]);
+  },[width,count,fitView]);
   return null;
 }
 
@@ -286,16 +301,21 @@ export function CausalTreeView({
     [nodes, snapshot, lastVisitedSec],
   );
   const baseNodes = missionOnly ? scopedNodes : nodes;
-  const hiddenShardCount = useMemo(
-    () => baseNodes.filter(n => isSubShardNode(n) && n.id !== requestedNode).length,
-    [baseNodes, requestedNode],
+  const keepIds = useMemo(() => {
+    const keep = new Set<string>();
+    if (requestedNode) keep.add(requestedNode);
+    for (const n of baseNodes) {
+      const s = summaries.get(n.id);
+      if (s && (s.runningCount > 0 || s.scores.length > 0 || s.metric)) keep.add(n.id);
+    }
+    return keep;
+  }, [baseNodes, summaries, requestedNode]);
+  const collapsed = useMemo(
+    () => collapseSubNodesForGraph(baseNodes, keepIds),
+    [baseNodes, keepIds],
   );
-  const visibleNodes = useMemo(
-    () => (showShards || hiddenShardCount < 3)
-      ? baseNodes
-      : baseNodes.filter(n => !isSubShardNode(n) || n.id === requestedNode),
-    [baseNodes, showShards, hiddenShardCount, requestedNode],
-  );
+  const hiddenShardCount = collapsed.hiddenCount;
+  const visibleNodes = showShards || hiddenShardCount < 2 ? baseNodes : collapsed.visibleNodes;
   const selectedNodeId = visibleNodes.find(n=>n.id===requestedNode)?.id ?? visibleNodes.at(-1)?.id ?? scopedNodes[0]?.id ?? null;
   const parentId = selectedNodeId ? summaries.get(selectedNodeId)?.node.parent : null;
   const selectedParent = parentId ? summaries.get(parentId)?.node : null;
@@ -324,8 +344,10 @@ export function CausalTreeView({
         causalNodes: activeImpact ? activeImpact.affectedNodeIds : null,
         comparePick,
         onRun,
+        collapsedCountByNode: showShards || hiddenShardCount < 2 ? undefined : collapsed.collapsedCountByNode,
+        resolveVisible: showShards || hiddenShardCount < 2 ? undefined : collapsed.resolveVisible,
       }),
-    [visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick, onRun],
+    [visibleNodes, summaries, selectedNodeId, sinceLens, activeImpact, comparePick, onRun, showShards, hiddenShardCount, collapsed],
   );
 
   const selectedSummary = selectedNodeId ? summaries.get(selectedNodeId) ?? null : null;
@@ -414,8 +436,14 @@ export function CausalTreeView({
   return (
     <div className="@container/tree flex h-full min-h-0 flex-col bg-surface">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-page px-4 py-2.5 text-[13px] sm:px-6">
-        <h1 className="mr-auto text-sm font-medium">{process ? '运行过程' : visibleNodes.length + ' 个方案版本'}</h1>
-        {!process && hiddenShardCount >= 3 && (
+        <h1 className="mr-auto text-sm font-medium">
+          {process
+            ? '运行过程'
+            : !showShards && hiddenShardCount >= 2
+              ? `${visibleNodes.length} 个主版本（已收起 ${hiddenShardCount} 子分支）`
+              : `${visibleNodes.length} 个方案版本`}
+        </h1>
+        {!process && hiddenShardCount >= 2 && (
           <button
             type="button"
             onClick={() => setShowShards(v => !v)}
@@ -426,7 +454,7 @@ export function CausalTreeView({
                 : 'border-line bg-surface text-ink-2 hover:bg-hover hover:text-ink',
             )}
           >
-            {showShards ? '收起子分片' : `展开 ${hiddenShardCount} 个子分片`}
+            {showShards ? '仅看大版本' : `展开全部 ${baseNodes.length} 节点`}
           </button>
         )}
         {!process && canSwitchScope && <SelectField label="版本范围" value={missionOnly?'mission':'project'}
@@ -534,18 +562,18 @@ export function CausalTreeView({
             </div>
           ) : (
             <ReactFlow
-              key={missionOnly?'mission':'project'}
+              key={`${missionOnly?'mission':'project'}-${showShards?'all':'major'}`}
               nodes={rfNodes}
               edges={rfEdges}
               nodeTypes={NODE_TYPES}
               fitView
-              fitViewOptions={{ padding: 0.08, maxZoom: 1 }}
+              fitViewOptions={{ padding: 0.12, maxZoom: 1 }}
               minZoom={0.35}
               maxZoom={1.6}
               onNodeClick={(evt, node) => handleNodeClick(node.id, evt.shiftKey)}
             >
 
-              <FitOnResize/>
+              <FitOnResize count={rfNodes.length}/>
               <Controls position="top-left" showInteractive={false} />
             </ReactFlow>
           )}

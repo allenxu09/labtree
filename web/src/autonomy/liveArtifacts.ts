@@ -4,7 +4,7 @@ import type { TaskRow } from './types';
 export function pickDistinctOutputRuns(tasks: TaskRow[]): TaskRow[] {
   const runs = tasks.filter(t => t.kind === 'run');
   if (!runs.length) return [];
-  const activeRank = (t: TaskRow) => (t.state === 'running' || t.state === 'starting' ? 0 : t.state === 'done' ? 1 : 2);
+  const activeRank = (t: TaskRow) => (t.state === 'running' || t.state === 'starting' ? 0 : 1);
   const sorted = [...runs].sort((a, b) => activeRank(a) - activeRank(b) || b.created - a.created);
   const seen = new Set<string>();
   const out: TaskRow[] = [];

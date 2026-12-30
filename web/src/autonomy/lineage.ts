@@ -531,8 +531,92 @@ export function isSubShardNode(node: {
   if (node.metrics_source || (node.curve_summary?.runs ?? 0) > 0 || node.status === 'kept') {
     return false;
   }
-  return /(?:^|[-_])(s\d+|shard\d*|data[-_]\w+|studio[-_]\w+|audit|check|probe|prep)(?:$|[-_])/i.test(node.id)
-    || /造样分片|扩样|精造|代码核查|根因审计/.test(node.title);
+  return /(?:^|[-_])(s\d+|shard\d*|data[-_]\w+|studio[-_]\w+|audit|check|probe|prep|engine|infra|scaffold|setup)(?:$|[-_])/i.test(node.id)
+    || /造样分片|扩样|精造|代码核查|根因审计|蒸馏与评测引擎|支撑与偏航引擎/.test(node.title);
+}
+
+export function downstreamReferencedIds(
+  nodes: { id: string; parent?: string | null; contributions?: Record<string, string> }[],
+): Set<string> {
+  const refs = new Set<string>();
+  for (const n of nodes) {
+    if (n.parent && n.parent !== n.id) refs.add(n.parent);
+    for (const src of Object.keys(n.contributions ?? {})) {
+      if (src && src !== n.id) refs.add(src);
+    }
+  }
+  return refs;
+}
+
+export interface CollapsedGraph<T> {
+  visibleNodes: T[];
+  hiddenCount: number;
+  collapsedCountByNode: Map<string, number>;
+  resolveVisible: (id: string | null | undefined) => string | null;
+}
+
+export function collapseSubNodesForGraph<
+  T extends {
+    id: string;
+    title: string;
+    parent?: string | null;
+    status?: string;
+    metrics_source?: string | null;
+    curve_summary?: { runs?: number } | null;
+    contributions?: Record<string, string>;
+  },
+>(
+  nodes: T[],
+  keepIds: Set<string> = new Set(),
+): CollapsedGraph<T> {
+  const groups = groupMajorVersions(nodes);
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const primaryByGroup = new Map<string, T>();
+  const visibleSet = new Set<string>();
+  const collapsedCountByNode = new Map<string, number>();
+
+  for (const g of groups) {
+    primaryByGroup.set(g.key, g.primary);
+    visibleSet.add(g.primary.id);
+    let collapsed = 0;
+    for (const child of g.children) {
+      const keep =
+        keepIds.has(child.id) ||
+        Boolean(child.metrics_source || (child.curve_summary?.runs ?? 0) > 0) ||
+        (child.status != null && child.status !== 'bet');
+      if (keep) {
+        visibleSet.add(child.id);
+      } else {
+        collapsed += 1;
+      }
+    }
+    if (collapsed > 0) collapsedCountByNode.set(g.primary.id, collapsed);
+  }
+
+  const visibleNodes = nodes.filter(n => visibleSet.has(n.id));
+  const hiddenCount = nodes.length - visibleNodes.length;
+
+  const resolveVisible = (startId: string | null | undefined): string | null => {
+    let cur = startId ?? null;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      if (visibleSet.has(cur)) return cur;
+      seen.add(cur);
+      const node = byId.get(cur);
+      if (!node) return null;
+      cur = node.parent ?? null;
+    }
+    if (startId) {
+      const node = byId.get(startId);
+      if (node) {
+        const primary = primaryByGroup.get(majorVersionKey(node));
+        if (primary && visibleSet.has(primary.id)) return primary.id;
+      }
+    }
+    return null;
+  };
+
+  return { visibleNodes, hiddenCount, collapsedCountByNode, resolveVisible };
 }
 
 export function groupMajorVersions<
@@ -557,6 +641,8 @@ export function groupMajorVersions<
     let s = idx * 0.01;
     if (node.metrics_source || (node.curve_summary?.runs ?? 0) > 0) s += 50;
     if (node.status === 'kept') s += 30;
+    if (node.status === 'bet') s += 20;
+    if (node.status === 'parked' || node.status === 'dead') s -= 35;
     if (node.contributions && Object.keys(node.contributions).length > 0) s += 25;
     if (isSubShardNode(node)) s -= 100;
     return s;
@@ -727,6 +813,7 @@ export function buildNodeSummaries(
   }
 
   const finished=['completed','stopped'].includes(snapshot.mission.state);
+  const referenced = downstreamReferencedIds(nodes);
   for (const route of map.values()) {
     if (route.node.status !== 'bet' || !(route.forkEvent || route.tasks.length || route.scores.length)) continue;
     if (route.unknownCount) route.status = { label: '待核实', tone: 'orange' };
@@ -737,7 +824,11 @@ export function buildNodeSummaries(
         route.status = { label: '已评测', tone: 'accent' };
       }
     } else if (route.failedCount) route.status = { label: '运行失败', tone: 'red' };
-    else route.status = { label: finished?'未评测':'待验证', tone: 'neutral' };
+    else if (referenced.has(route.node.id) && (isSubShardNode(route.node) || route.tasks.some(t => t.state === 'done'))) {
+      route.status = { label: '已合入', tone: 'neutral' };
+    } else if (isSubShardNode(route.node) && route.tasks.some(t => t.state === 'done')) {
+      route.status = { label: '工程完成', tone: 'neutral' };
+    } else route.status = { label: finished?'未评测':'待验证', tone: 'neutral' };
   }
   return map;
 }

@@ -1,5 +1,5 @@
 import { metricName, parentValue, ratio } from './activity.ts';
-import { buildNodeSummaries, NODE_STATUS_CN, type NodeSummary } from './lineage.ts';
+import { buildNodeSummaries, downstreamReferencedIds, isSubShardNode, NODE_STATUS_CN, type NodeSummary } from './lineage.ts';
 import { linkedIdeas } from './probe.ts';
 import type { AutonomyNode, MissionSnapshot, ReviewKind, TaskRow } from './types';
 
@@ -68,6 +68,7 @@ export interface Iteration extends NodeSummary {
 
 export function buildIterations(nodes:AutonomyNode[], snapshot:MissionSnapshot|null, visited:number) {
   const summaries = buildNodeSummaries(nodes,snapshot,visited);
+  const referenced = downstreamReferencedIds(nodes);
   const tasks = new Map(snapshot?.tasks.map(t=>[t.id,t]));
   const iterations = new Map<string,Iteration>();
   for (const [id,summary] of summaries) {
@@ -83,8 +84,16 @@ export function buildIterations(nodes:AutonomyNode[], snapshot:MissionSnapshot|n
       id:d.id, label:d.topic || d.by, text:[d.takeaway,d.dissent].filter(Boolean).join(' · '), rebuttal:!!d.dissent,
     }));
     const runningCount = Math.max(summary.runningCount,node.queue?.running ?? 0);
+    const hasDoneTask = summary.tasks.some(t => t.state === 'done');
+    const isMergedHelper = referenced.has(id) && (isSubShardNode(node) || hasDoneTask);
     const status = node.status === 'bet'
-      ? runningCount || metric ? { label:'进行中',tone:'accent' as const } : { label:'待评测',tone:'neutral' as const }
+      ? runningCount || metric
+        ? { label:'进行中',tone:'accent' as const }
+        : isMergedHelper
+          ? { label:'已合入',tone:'neutral' as const }
+          : isSubShardNode(node) && hasDoneTask
+            ? { label:'工程完成',tone:'neutral' as const }
+            : { label:'待评测',tone:'neutral' as const }
       : { tone:NODE_STATUS_CN[node.status].tone, label:({kept:'保留',dead:'证伪',parked:'搁置'})[node.status] };
     iterations.set(id,{...summary,metric,ideas,notes,status,runningCount});
   }

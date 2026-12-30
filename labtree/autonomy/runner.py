@@ -182,7 +182,22 @@ def handle_turn(store, db, job, answer):
             record(db, mid, "rejected", detail, ident)
     if job["kind"] != "lead" or m["state"] != "active" or spec.mode != "autonomous":
         return
-    idle = 0 if progress else m["idle"] + 1
+    if not progress:
+        progress = bool(
+            db.execute(
+                "SELECT 1 FROM journal WHERE mission=? AND source=? "
+                "AND kind IN ('queued','assignment','fork','verdict','score','idea','decision','reply','argument','verification','regroup')",
+                (mid, ident),
+            ).fetchone()
+        )
+    has_active_work = bool(
+        db.execute(
+            "SELECT 1 FROM tasks WHERE mission=? AND kind<>'lead' "
+            "AND state IN ('queued','starting','running','stopping','killing')",
+            (mid,),
+        ).fetchone()
+    )
+    idle = 0 if (progress or has_active_work) else m["idle"] + 1
     db.execute("UPDATE missions SET idle=? WHERE id=?", (idle, mid))
     if any(not x["node"] for x in pending_blockers(db, mid)):
         return

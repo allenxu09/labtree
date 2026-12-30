@@ -4,6 +4,7 @@ import {
   groupRunImages,
   parseFallbackCurve,
   parseFallbackImageMeta,
+  pickDistinctOutputRuns,
   progressSummary,
 } from '../src/autonomy/liveArtifacts.ts';
 
@@ -114,7 +115,7 @@ test('fallback parsers extract curves, image metadata, and progress percentages'
   assert.equal(prog.totalSteps, 112);
 });
 
-import { compactRunLabel, compactVersion, goalOptionLabel, groupMajorVersions, humanizeRunSummary, isSubShardNode, parseStructuredPoints, shortGoalTitle } from '../src/autonomy/lineage.ts';
+import { collapseSubNodesForGraph, compactRunLabel, compactVersion, goalOptionLabel, groupMajorVersions, humanizeRunSummary, isSubShardNode, parseStructuredPoints, shortGoalTitle } from '../src/autonomy/lineage.ts';
 
 test('shortGoalTitle, goalOptionLabel, and parseStructuredPoints prevent wall-of-text dropdowns and paragraphs', () => {
   const longGoal = '推进 v7-astra-step-distill（Astra 交互式分步造复杂作品 + sh02 T4 两段式蒸馏闭环）：\n1) 突破 v6 局限\n2) 消除师生断层\n3) 执行两段式蒸馏';
@@ -144,19 +145,50 @@ test('shortGoalTitle, goalOptionLabel, and parseStructuredPoints prevent wall-of
   assert.equal(compactRunLabel('导出 Astra 12类复杂多部件作品四视图画廊', 24), '导出 Astra 12类复杂多部件作品四视图画廊');
 
   const vNodes = [
-    { id: 'v7-astra-step-distill', title: 'v7 · Astra 造样', status: 'bet' },
-    { id: 'v7-studio-s1', title: 'v7 造样分片 S1', status: 'bet' },
-    { id: 'v7-integrated-distill', title: 'v7 整合蒸馏版', status: 'bet', metrics_source: 'runs/v7', contributions: { 'v7-studio-s1': 'merge' } },
-    { id: 'v8-data-s1', title: '双翼机扩样', status: 'bet' },
-    { id: 'v8-engine', title: '双流支撑与偏航引擎', status: 'bet' },
-    { id: 'v8-distill', title: '百件双流整合蒸馏', status: 'bet', metrics_source: 'runs/v8-distill', contributions: { 'v8-data-s1': 'merge' } },
+    { id: 'v6-span-skeleton', title: 'v6 · 骨架规划', status: 'kept', parent: null },
+    { id: 'v7-astra-step-distill', title: 'v7 · Astra 造样', status: 'bet', parent: 'v6-span-skeleton' },
+    { id: 'v7-distill-engine', title: 'v7 蒸馏与评测引擎', status: 'bet', parent: 'v7-astra-step-distill' },
+    { id: 'v7-studio-s1', title: 'v7 造样分片 S1', status: 'bet', parent: 'v7-astra-step-distill' },
+    { id: 'v7-integrated-distill', title: 'v7 整合蒸馏版', status: 'bet', parent: 'v7-distill-engine', metrics_source: 'runs/v7', contributions: { 'v7-studio-s1': 'merge' } },
+    { id: 'v8-data-s1', title: '双翼机扩样', status: 'bet', parent: 'v7-integrated-distill' },
+    { id: 'v8-engine', title: '双流支撑与偏航引擎', status: 'bet', parent: 'v7-integrated-distill' },
+    { id: 'v8-distill', title: '百件双流整合蒸馏', status: 'bet', parent: 'v8-engine', metrics_source: 'runs/v8-distill', contributions: { 'v8-data-s1': 'merge' } },
   ];
-  assert.equal(isSubShardNode(vNodes[1]), true);
+  assert.equal(isSubShardNode(vNodes[2]), true);
   assert.equal(isSubShardNode(vNodes[3]), true);
-  assert.equal(isSubShardNode(vNodes[5]), false);
+  assert.equal(isSubShardNode(vNodes[5]), true);
+  assert.equal(isSubShardNode(vNodes[6]), true);
+  assert.equal(isSubShardNode(vNodes[7]), false);
   const grouped = groupMajorVersions(vNodes);
-  assert.deepEqual(grouped.map(g => g.key), ['v8', 'v7']);
+  assert.deepEqual(grouped.map(g => g.key), ['v8', 'v7', 'v6']);
   assert.equal(grouped[0].primary.id, 'v8-distill');
   assert.equal(grouped[0].children.length, 2);
   assert.equal(grouped[1].primary.id, 'v7-integrated-distill');
+  assert.equal(grouped[1].children.length, 3);
+
+  const collapsed = collapseSubNodesForGraph(vNodes);
+  assert.deepEqual(collapsed.visibleNodes.map(n => n.id), [
+    'v6-span-skeleton',
+    'v7-integrated-distill',
+    'v8-distill',
+  ]);
+  assert.equal(collapsed.hiddenCount, 5);
+  assert.equal(collapsed.collapsedCountByNode.get('v7-integrated-distill'), 3);
+  assert.equal(collapsed.collapsedCountByNode.get('v8-distill'), 2);
+  assert.equal(collapsed.resolveVisible('v8-engine'), 'v7-integrated-distill');
+  assert.equal(collapsed.resolveVisible('v7-distill-engine'), 'v6-span-skeleton');
+
+  // Active v8b-highrank must outrank parked v8-distill in groupMajorVersions
+  const v8Active = [
+    { id: 'v8-distill', title: '百件双流整合蒸馏', status: 'parked', metrics_source: 'runs/v8-distill', contributions: { 'v8-data-s1': 'merge' } },
+    { id: 'v8b-highrank', title: '全层高秩快验版', status: 'bet', metrics_source: 'runs/v8b-highrank' },
+  ];
+  assert.equal(groupMajorVersions(v8Active)[0].primary.id, 'v8b-highrank');
+
+  // Latest failed/stopped run must outrank an older done showcase run in pickDistinctOutputRuns
+  const runs = [
+    { id: 'run-old-v7', kind: 'run', state: 'done', created: 100, request: { output_dir: 'runs/v7-astra-step-distill/showcase' } },
+    { id: 'run-new-v8b', kind: 'run', state: 'failed', created: 500, request: { output_dir: 'runs/v8b-highrank' } },
+  ];
+  assert.equal(pickDistinctOutputRuns(runs)[0].id, 'run-new-v8b');
 });

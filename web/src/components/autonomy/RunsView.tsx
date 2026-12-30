@@ -99,14 +99,17 @@ export function RunsView(props: Props) {
   }, [ticking]);
   const active = initialRun ? data.runs.get(initialRun) : undefined;
   const matches = useMemo(() => matchingRuns(data.ordered, version, state, query), [data, version, state, query]);
-  const versions = new Map(nodes.map(n => {
+  const runNodeIds = new Set(data.ordered.map(r => r.task.node ?? '').filter(Boolean));
+  const versions = new Map<string, string>();
+  for (const n of nodes) {
+    if (!runNodeIds.has(n.id) && version !== n.id) continue;
     const cap = compactVersion(n.title, n.id);
-    return [n.id, cap.tag ? `${cap.tag} · ${cap.name}` : cap.name] as const;
-  }));
+    versions.set(n.id, cap.tag ? `${cap.tag} · ${cap.name}` : cap.name);
+  }
   const states = new Set<TaskState>();
   for (const run of data.ordered) {
     const id = run.task.node ?? '';
-    if (!versions.has(id)) {
+    if (id && !versions.has(id)) {
       const cap = versionInfo(run);
       versions.set(id, cap.tag ? `${cap.tag} · ${cap.name}` : cap.name);
     }
